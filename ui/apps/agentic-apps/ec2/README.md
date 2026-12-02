@@ -283,9 +283,10 @@ no agent or generic AWS command can choose the caller, role, tags or operation.
 - Use the email-key list for tags such as `OwnerEmail` or `Email`, and the user-ID
   list for tags such as `username` or `UserId`. Configure only provisioning-owned
   tags that identify an individual. Team/project labels are not auto-discovered.
-- `CiscoMailAlias` is supported explicitly: put it in the email-key list when it
-  contains the owner's email. If your provisioning uses it for either email or
-  user ID, put it in both lists and configure a trusted user-ID mapping.
+- Tag names are deployment configuration; the app has no organization-specific
+  aliases. For a custom tag that contains either email or user ID, put its exact
+  key in both lists and configure a trusted user-ID mapping. Keep your actual tag
+  names and identity mappings in environment-owned deployment configuration.
 - A user-ID claim must be present in the **verified app JWT**, not just the login
   token or a forwarded header. Current hosts that mint only email can use the
   domain mapping only if their IdP guarantees `user-id@configured-domain` is the
@@ -310,8 +311,8 @@ email domain with your IdP's guaranteed canonical domain in deployment config:
 EC2_REBOOT_ENABLED: "true"
 EC2_REBOOT_PROFILES: "primary"
 EC2_REBOOT_ROLE_NAME: "example-ec2-owned-reboot"
-EC2_REBOOT_OWNER_EMAIL_TAG_KEYS: "CiscoMailAlias,OwnerEmail"
-EC2_REBOOT_OWNER_USER_ID_TAG_KEYS: "CiscoMailAlias,username"
+EC2_REBOOT_OWNER_EMAIL_TAG_KEYS: "OwnerIdentity,OwnerEmail"
+EC2_REBOOT_OWNER_USER_ID_TAG_KEYS: "OwnerIdentity,username"
 EC2_REBOOT_USER_ID_EMAIL_DOMAIN: "example.com"
 ```
 
@@ -351,7 +352,8 @@ mapping unset, and configure the trusted host to mint that verified claim.
    [permission example](deploy/iam/reboot-role-policy.json). Replace the example
    accounts, role and region; do not attach broader policies. The example permits
    `OwnerEmail` against the `OwnerEmail` principal tag, or `username` against
-   `OwnerUserId`. For `CiscoMailAlias`, change the resource-tag key accordingly.
+   `OwnerUserId`. Replace the example resource-tag keys with the exact configured
+   keys used by your deployment.
    Add a statement per configured key/value type; mixed keys need both types.
 3. Add the [source permission](deploy/iam/reboot-source-policy.json) to the dedicated
    dashboard workload role. Both sides must permit `sts:TagSession`. The app sends

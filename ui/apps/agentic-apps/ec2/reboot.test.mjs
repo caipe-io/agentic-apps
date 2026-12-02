@@ -85,19 +85,19 @@ test("session policy grants reboot only for the exact confirmed ARN and owner ta
   assert.deepEqual(policy.Statement[0].Action, ["sts:GetCallerIdentity", "ec2:DescribeInstances"]);
 });
 
-test("configured mail-alias tags accept exact canonical email or an explicitly mapped user ID", async () => {
-  const ownershipSettings = { ...settings, emailTagKeys: ["CiscoMailAlias", "OwnerEmail"], userIdTagKeys: ["CiscoMailAlias", "username"], userIdEmailDomain: "example.com" };
-  for (const [key, value] of [["CiscoMailAlias", identity.email], ["CiscoMailAlias", "test-user"], ["OwnerEmail", identity.email], ["username", "test-user"]]) {
+test("configured ownership tag names accept exact canonical email or an explicitly mapped user ID", async () => {
+  const ownershipSettings = { ...settings, emailTagKeys: ["OwnerIdentity", "OwnerEmail"], userIdTagKeys: ["OwnerIdentity", "username"], userIdEmailDomain: "example.com" };
+  for (const [key, value] of [["OwnerIdentity", identity.email], ["OwnerIdentity", "test-user"], ["OwnerEmail", identity.email], ["username", "test-user"]]) {
     const f = fixture({ ownershipSettings }); f.row.Tags = [{ Key: key, Value: value }];
     const a = await f.service.prepare(target, identity);
     assert.equal((await f.service.confirm(confirm(a), identity)).status, "accepted");
   }
   const f = fixture({ ownershipSettings });
-  f.row.Tags = [{ Key: "CiscoMailAlias", Value: identity.email }, { Key: "username", Value: "other-user" }];
+  f.row.Tags = [{ Key: "OwnerIdentity", Value: identity.email }, { Key: "username", Value: "other-user" }];
   await assert.rejects(f.service.prepare(target, identity), /must agree/);
   assert.ok(!f.calls.includes("RebootInstancesCommand"));
   const changed = fixture({ ownershipSettings });
-  changed.row.Tags = [{ Key: "CiscoMailAlias", Value: identity.email }];
+  changed.row.Tags = [{ Key: "OwnerIdentity", Value: identity.email }];
   const a = await changed.service.prepare(target, identity);
   changed.row.Tags.push({ Key: "username", Value: "other-user" });
   await assert.rejects(changed.service.confirm(confirm(a), identity), /must agree/);
@@ -135,11 +135,11 @@ test("ownership matching rejects missing, conflicting, duplicate, partial and sh
 });
 
 test("session IAM conditions reject ownership conflicts and missing identities at dispatch time", () => {
-  const ownershipSettings = { ...settings, emailTagKeys: ["CiscoMailAlias", "OwnerEmail"], userIdTagKeys: ["CiscoMailAlias", "username"] };
+  const ownershipSettings = { ...settings, emailTagKeys: ["OwnerIdentity", "OwnerEmail"], userIdTagKeys: ["OwnerIdentity", "username"] };
   const caller = { ...identity, userId: "test-user" };
   const policy = ec2RebootSessionPolicy(target, caller, ownershipSettings, "aws");
-  assert.deepEqual(policy.Statement[1].Condition.StringEqualsIfExists, { "ec2:ResourceTag/CiscoMailAlias": [identity.email, "test-user"], "ec2:ResourceTag/OwnerEmail": [identity.email], "ec2:ResourceTag/username": ["test-user"] });
-  assert.deepEqual(policy.Statement[2].Condition.Null, { "ec2:ResourceTag/CiscoMailAlias": "true", "ec2:ResourceTag/OwnerEmail": "true", "ec2:ResourceTag/username": "true" });
+  assert.deepEqual(policy.Statement[1].Condition.StringEqualsIfExists, { "ec2:ResourceTag/OwnerIdentity": [identity.email, "test-user"], "ec2:ResourceTag/OwnerEmail": [identity.email], "ec2:ResourceTag/username": ["test-user"] });
+  assert.deepEqual(policy.Statement[2].Condition.Null, { "ec2:ResourceTag/OwnerIdentity": "true", "ec2:ResourceTag/OwnerEmail": "true", "ec2:ResourceTag/username": "true" });
   const missing = ec2RebootSessionPolicy(target, { ...caller, userId: null }, ownershipSettings, "aws");
   assert.deepEqual(missing.Statement[1].Condition.Null, { "ec2:ResourceTag/username": "true" });
   const longSettings = { ...settings, emailTagKeys: Array.from({ length: 8 }, (_, i) => "x".repeat(120) + i) };
@@ -147,10 +147,10 @@ test("session IAM conditions reject ownership conflicts and missing identities a
 });
 
 test("user-ID configuration requires exactly one explicit trusted identity mapping", () => {
-  const env = { EC2_REBOOT_ENABLED: "true", EC2_REBOOT_PROFILES: "primary", EC2_REBOOT_ROLE_NAME: "example-reboot", EC2_REBOOT_OWNER_EMAIL_TAG_KEYS: "CiscoMailAlias,OwnerEmail", EC2_REBOOT_OWNER_USER_ID_TAG_KEYS: "CiscoMailAlias,username" };
+  const env = { EC2_REBOOT_ENABLED: "true", EC2_REBOOT_PROFILES: "primary", EC2_REBOOT_ROLE_NAME: "example-reboot", EC2_REBOOT_OWNER_EMAIL_TAG_KEYS: "OwnerIdentity,OwnerEmail", EC2_REBOOT_OWNER_USER_ID_TAG_KEYS: "OwnerIdentity,username" };
   assert.throws(() => ec2RebootConfiguration(env, configuration), /trusted signed claim/);
   assert.throws(() => ec2RebootConfiguration({ ...env, EC2_REBOOT_USER_ID_CLAIM: "preferred_username", EC2_REBOOT_USER_ID_EMAIL_DOMAIN: "example.com" }, configuration));
   const configured = ec2RebootConfiguration({ ...env, EC2_REBOOT_USER_ID_EMAIL_DOMAIN: "example.com" }, configuration);
-  assert.deepEqual(configured.emailTagKeys, ["CiscoMailAlias", "OwnerEmail"]);
-  assert.deepEqual(configured.userIdTagKeys, ["CiscoMailAlias", "username"]);
+  assert.deepEqual(configured.emailTagKeys, ["OwnerIdentity", "OwnerEmail"]);
+  assert.deepEqual(configured.userIdTagKeys, ["OwnerIdentity", "username"]);
 });
