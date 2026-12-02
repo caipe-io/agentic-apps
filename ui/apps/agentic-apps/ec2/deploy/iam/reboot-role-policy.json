@@ -1,0 +1,44 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadInstanceIdentity",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeInstances",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "RebootOwnedInstance",
+      "Effect": "Allow",
+      "Action": "ec2:RebootInstances",
+      "Resource": "arn:aws:ec2:us-east-1:222222222222:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:ResourceTag/OwnerEmail": "${aws:PrincipalTag/OwnerEmail}"
+        },
+        "Null": {
+          "aws:PrincipalTag/OwnerEmail": "false"
+        }
+      }
+    },
+    {
+      "Sid": "RebootOwnedInstanceByUserId",
+      "Effect": "Allow",
+      "Action": "ec2:RebootInstances",
+      "Resource": "arn:aws:ec2:us-east-1:222222222222:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:ResourceTag/username": "${aws:PrincipalTag/OwnerUserId}"
+        },
+        "Null": {
+          "aws:PrincipalTag/OwnerUserId": "false"
+        }
+      }
+    }
+  ]
+}

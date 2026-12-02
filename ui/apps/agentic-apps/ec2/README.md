@@ -260,6 +260,122 @@ or a compatible AWS MCP release with identity-tagged, IAM-scoped writes.
 - Validate mutations using mocked inventory/MCP responses. Do not stop a live
   instance as a smoke test; that requires an explicit operation request.
 
+## Optional owner-scoped reboot
+
+Reboot is disabled by default. It uses a dedicated server-side SDK operation;
+no agent or generic AWS command can choose the caller, role, tags or operation.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `EC2_REBOOT_ENABLED` | `false` | Enable the owner-scoped reboot action |
+| `EC2_REBOOT_PROFILES` | Empty | Explicit subset of configured account profiles |
+| `EC2_REBOOT_ROLE_NAME` | Empty | Dedicated target-account role; must differ from the inventory role |
+| `EC2_REBOOT_OWNER_EMAIL_TAG_KEYS` | `OwnerEmail` | Comma-separated exact tag keys containing the canonical lowercase sign-in email |
+| `EC2_REBOOT_OWNER_USER_ID_TAG_KEYS` | Empty | Comma-separated exact tag keys containing the trusted user ID |
+| `EC2_REBOOT_USER_ID_CLAIM` | Empty | Explicit top-level user-ID claim in the host-signed app JWT |
+| `EC2_REBOOT_USER_ID_EMAIL_DOMAIN` | Empty | Explicit domain whose canonical email local part is the trusted user ID; alternative to the claim |
+
+### Ownership rules
+
+- The trusted host must mint the app JWT email from its authenticated identity.
+  Request bodies, forwarded identity headers, display names, instance names, and
+  the UUID subject are never user-ID/email ownership evidence.
+- Use the email-key list for tags such as `OwnerEmail` or `Email`, and the user-ID
+  list for tags such as `username` or `UserId`. Configure only provisioning-owned
+  tags that identify an individual. Team/project labels are not auto-discovered.
+- Tag names are deployment configuration; the app has no organization-specific
+  aliases. For a custom tag that contains either email or user ID, put its exact
+  key in both lists and configure a trusted user-ID mapping. Keep your actual tag
+  names and identity mappings in environment-owned deployment configuration.
+- A user-ID claim must be present in the **verified app JWT**, not just the login
+  token or a forwarded header. Current hosts that mint only email can use the
+  domain mapping only if their IdP guarantees `user-id@configured-domain` is the
+  canonical email. This mapping is disabled by default and checks the entire
+  domain exactly, excluding other domains and subdomains. Configure exactly one
+  mapping; a missing/invalid selected claim never falls back to email inference.
+- Values match exactly. No substring, whitespace trimming, comma-separated lists,
+  group mailboxes or name-prefix matches are accepted. Canonical email is lowercase;
+  user IDs must be lowercase letters/digits plus dot, underscore or hyphen.
+- At least one configured ownership tag must match. Every other configured tag
+  present on the instance must agree with that caller. Conflicts, duplicates and
+  unavailable user-ID mappings fail closed. Unconfigured tags grant no rights.
+  There is no admin or group-ownership bypass.
+- Up to eight unique keys are allowed; a key may accept both email and user ID.
+  Oversized STS session policies fail before role assumption; shorten the key list.
+
+For example, a deployment with canonical emails in the reserved example domain
+can explicitly configure mixed email/user-ID labels as follows. Replace the
+email domain with your IdP's guaranteed canonical domain in deployment config:
+
+```yaml
+EC2_REBOOT_ENABLED: "true"
+EC2_REBOOT_PROFILES: "primary"
+EC2_REBOOT_ROLE_NAME: "example-ec2-owned-reboot"
+EC2_REBOOT_OWNER_EMAIL_TAG_KEYS: "OwnerIdentity,OwnerEmail"
+EC2_REBOOT_OWNER_USER_ID_TAG_KEYS: "OwnerIdentity,username"
+EC2_REBOOT_USER_ID_EMAIL_DOMAIN: "example.com"
+```
+
+Alternatively set `EC2_REBOOT_USER_ID_CLAIM=preferred_username`, leave the domain
+mapping unset, and configure the trusted host to mint that verified claim.
+
+### Execution and audit
+
+- The button appears only on running instances that match the caller's configured
+  ownership rules. Both prepare and confirm check STS identity and live EC2 tags.
+- Confirmation names the account, region, instance and type, requires its exact ID,
+  expires after two minutes, and is bound to the signed subject, email and user ID.
+  Concurrent confirmations consume the same approval once. Approvals are in memory;
+  a restart clears them. Multiple replicas require session affinity for preparation
+  and confirmation; a request reaching a different replica is denied safely.
+- Reboot uses fresh caller-tagged credentials, isolated from the shared inventory
+  credential/cache. A per-operation STS policy restricts reboot to the exact ARN,
+  denies missing ownership, and checks every configured ownership tag at dispatch.
+  This also rejects conflicts introduced after the live lookup. The target role
+  must independently enforce resource-tag versus principal-tag ownership.
+- SDK retries are disabled. A lost response remains unverified and consumes the
+  approval. The browser never resubmits automatically. AWS acceptance does not
+  prove that the OS rebooted or the application recovered; check before retrying.
+- The affected inventory cache is invalidated after confirmation. Audit records
+  include the app request ID, caller subject/email/user ID, account, region,
+  instance, outcome and AWS request ID when available. Collect runtime logs through
+  the normal deployment logging pipeline. CloudTrail records the tagged role session.
+- The existing stop feature and generic AWS MCP permissions are independent.
+
+### Deployment
+
+1. Give the EC2 dashboard its **own workload role** with an exact IRSA service-account
+   trust. Keep its existing inventory assumptions read-only. Do not reuse a broad
+   role shared by MCP servers or other apps for the new reboot trust.
+2. In each enabled target account, create a dedicated reboot role using the
+   [trust example](deploy/iam/reboot-role-trust.json) and
+   [permission example](deploy/iam/reboot-role-policy.json). Replace the example
+   accounts, role and region; do not attach broader policies. The example permits
+   `OwnerEmail` against the `OwnerEmail` principal tag, or `username` against
+   `OwnerUserId`. Replace the example resource-tag keys with the exact configured
+   keys used by your deployment.
+   Add a statement per configured key/value type; mixed keys need both types.
+3. Add the [source permission](deploy/iam/reboot-source-policy.json) to the dedicated
+   dashboard workload role. Both sides must permit `sts:TagSession`. The app sends
+   `OwnerEmail` and, only when verified, `OwnerUserId`; both tag keys are allowlisted.
+4. Protect ownership tags through provisioning/IAM controls. Reboot users must not
+   be able to claim another instance by editing a configured tag. Do not grant tag
+   writes or stop/start/terminate rights to either new policy.
+5. Configure the runtime using the explicit ownership-key lists and identity
+   mapping described above. The same keys must be recognized by both runtime and IAM.
+6. Publish the updated image and app manifest. In the host's existing app policy
+   adapter, allow exact `ec2.reboot` / `POST /api/reboot-request` for intended users,
+   requiring signed `ec2:reboot` scope. Its shipped default is deny. Preserve the
+   declared inventory, investigation and stop routes.
+7. Check positive/negative ownership and IAM behavior in a test deployment. A real
+   reboot requires a specifically authorized target; automated tests mock AWS.
+   Verify two users cannot confirm each other's requests, and conflicting/untagged
+   instances are denied. Disable with `EC2_REBOOT_ENABLED=false` and a denied route.
+
+References: [EC2 reboot authorization](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html),
+[STS session tags and trust](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html),
+[RebootInstances acceptance semantics](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RebootInstances.html).
+
 ## Terraform / GitOps source links
 
 Configure repository URLs and source tag names with `INFRA_SOURCE_CONFIG` or
