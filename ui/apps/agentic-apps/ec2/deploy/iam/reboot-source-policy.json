@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["sts:AssumeRole", "sts:TagSession"],
+      "Resource": "arn:aws:iam::222222222222:role/example-ec2-owned-reboot",
+      "Condition": {
+        "ForAllValues:StringEquals": { "aws:TagKeys": ["OwnerEmail", "OwnerUserId"] },
+        "Null": { "aws:RequestTag/OwnerEmail": "false" }
+      }
+    }
+  ]
+}

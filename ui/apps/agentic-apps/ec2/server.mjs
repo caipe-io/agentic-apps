@@ -10,11 +10,14 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService } from "./sdk-inventory.mjs";
 import { canRequestEc2Stop, createEc2StopRequests, ec2StopConfiguration, EC2_STOP_SCOPE } from "./stop.mjs";
+import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2RebootOwnershipTags, EC2_REBOOT_SCOPE } from "./reboot.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
 const inventory = createAwsInventoryService(configuration);
 const stopSettings = ec2StopConfiguration(process.env, configuration);
 const stops = createEc2StopRequests({ configuration, settings: stopSettings, inventory });
+const rebootSettings = ec2RebootConfiguration(process.env, configuration);
+const reboots = createEc2RebootRequests({ configuration, settings: rebootSettings, inventory });
 const configuredBasePath = String(process.env.EC2_APP_BASE_PATH || "/apps/ec2").replace(/\/+$/, "");
 const verifier = createRequiredAgenticAppJwtVerifier({ appId: "ec2", disabled: process.env.AGENTIC_APP_EC2_JWT_DISABLED === "true" });
 
@@ -29,12 +32,29 @@ const server = createServer(async (request, response) => {
     if (!verified.ok) { sendJson(response, verified.status, { error: "unauthorized" }); return; }
     request.caipeIdentity = verified.identity;
   }
-  const authorization = authorizeAgenticAppRuntimeRequest({ identity: request.caipeIdentity, appId: "ec2", method: request.method, readScope: "ec2:read", invokeScope: url.pathname === "/api/stop-request" ? EC2_STOP_SCOPE : "ec2:agent:invoke", allowDevelopmentBypass: verifier === null });
+  const invokeScope = url.pathname === "/api/reboot-request" ? EC2_REBOOT_SCOPE : url.pathname === "/api/stop-request" ? EC2_STOP_SCOPE : "ec2:agent:invoke";
+  const authorization = authorizeAgenticAppRuntimeRequest({ identity: request.caipeIdentity, appId: "ec2", method: request.method, readScope: "ec2:read", invokeScope, allowDevelopmentBypass: verifier === null });
   if (!authorization.ok) { sendJson(response, authorization.status, { error: authorization.error, requiredScope: authorization.requiredScope }); return; }
 
   const readRequest = ["GET", "HEAD"].includes(request.method);
   if (url.pathname === "/api/context" && readRequest) {
     sendJson(response, 200, { version: "1.0", appId: "ec2", route: configuredBasePath, title: "EC2 instances", agentId: configuration.agentId, mcpServerId: "mcp-aws", domainAnswersRequireMcp: true, suggestedPrompts: ["Which instances should I investigate for cost savings?", "Show the OS and tags for the selected instance.", "Compare instance sizes using current AWS pricing."] });
+  } else if (url.pathname === "/api/reboot-capability" && readRequest) {
+    const caller = ec2RebootCaller(request.caipeIdentity, rebootSettings);
+    sendJson(response, 200, { success: true, data: { allowed: Boolean(caller), profiles: caller ? rebootSettings.profiles : [], ownershipTags: caller ? ec2RebootOwnershipTags(caller, rebootSettings) : [] } });
+  } else if (url.pathname === "/api/reboot-request" && request.method === "POST") {
+    if (!ec2RebootCaller(request.caipeIdentity, rebootSettings)) { sendJson(response, 403, { success: false, error: "Instance reboot is not enabled for this caller." }); return; }
+    try {
+      const input = await readJsonBody(request, 4096);
+      let data;
+      if (input.kind === "prepare") data = await reboots.prepare(input, request.caipeIdentity);
+      else if (input.kind === "confirm") data = await reboots.confirm(input, request.caipeIdentity);
+      else throw new Error("Unknown instance reboot request.");
+      sendJson(response, 200, { success: true, data });
+    } catch (error) {
+      console.warn("[ec2-reboot] Request rejected", { subject: request.caipeIdentity.subject, error: error?.name || "Error" });
+      sendJson(response, 400, { success: false, error: error instanceof Error ? error.message.slice(0, 500) : "Instance reboot request failed." });
+    }
   } else if (url.pathname === "/api/stop-capability" && readRequest) {
     const allowed = canRequestEc2Stop(request.caipeIdentity, stopSettings);
     sendJson(response, 200, { success: true, data: { allowed, profiles: allowed ? stopSettings.profiles : [] } });
@@ -85,7 +105,7 @@ const server = createServer(async (request, response) => {
   } else if ((url.pathname === "/" || url.pathname === "/dashboard") && readRequest) {
     const basePath = resolveAgenticAppRuntimeBasePath(request.headers, configuredBasePath, "ec2");
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    response.end(renderEc2Dashboard({ basePath, appPath: configuredBasePath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, stopEnabled: stopSettings.enabled } }));
+    response.end(renderEc2Dashboard({ basePath, appPath: configuredBasePath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, stopEnabled: stopSettings.enabled, rebootEnabled: rebootSettings.enabled } }));
   } else {
     sendJson(response, 404, { error: "not_found" });
   }
