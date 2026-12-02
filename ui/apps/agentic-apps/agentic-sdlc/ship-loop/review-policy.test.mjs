@@ -76,12 +76,26 @@ test("skills replace the legacy methodology in all runtime prompt copies", async
   for (const prompt of [CONFORMANCE_SKILL, reviewSystem("example/repository"), reviewPrompt("example/repository", "task")]) {
     assert.doesNotMatch(prompt, /caipe-pr-inspection-policy:v2/);
     assert.doesNotMatch(prompt, /Focus on two kinds of actionable findings/);
-    assert.match(prompt, /caipe-pr-review-runtime:v1/);
+    assert.match(prompt, /caipe-pr-review-runtime:v2/);
     assert.match(prompt, /caipe-pr-gateway-skills:v2/);
     assert.match(prompt, /code search is discovery/);
   }
 });
 
+
+test("a completed source review with missing current-head verification is incomplete", async () => {
+  const { CONFORMANCE_SKILL, REVIEW_VERDICT_POLICY } = await import("./src/lib/agentic-sdlc/review-policy.ts");
+  for (const policy of [CONFORMANCE_SKILL, reviewSystem("example/repository"), reviewPrompt("example/repository", "task")]) {
+    assert.equal(policy.split(REVIEW_VERDICT_POLICY).length, 2);
+    assert.match(policy, /Inspect check runs and commit status for the exact reviewed SHA/);
+    assert.match(policy, /Pending, failed, skipped, missing, or stale required evidence must never yield no_findings/);
+    assert.match(policy, /Checks that are optional or inapplicable to this PR do not block no_findings/);
+    assert.match(policy, /Use findings when concrete actionable issues are verified, including earlier findings that still apply/);
+    assert.match(policy, /Verification incomplete/);
+    assert.match(policy, /In task history, record the security and code-style criteria that matter/);
+    assert.match(policy, /changed CI alone, or a retried delivery never justifies another post/);
+  }
+});
 
 test("open findings remain prominent and cannot use a clean headline", async () => {
   const { CONFORMANCE_SKILL } = await import("./src/lib/agentic-sdlc/review-policy.ts");

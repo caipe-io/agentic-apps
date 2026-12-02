@@ -135,9 +135,12 @@ an always-visible extra row. The original header animation remains compact.
 
 ### Agent outcome protocol
 
-When there are new actionable findings, the reviewer publishes a concise GitHub
-**COMMENT** review. An outcome is advisory and separate from non-agent GitHub
-approval, CI, and conformance claims.
+After inspecting an eligible current head, the reviewer publishes one concise
+GitHub **COMMENT** review with material evidence in its **Review details**.
+It checks existing findings against current source and links the original
+threads when those findings still apply. A CI update alone produces no extra
+review. A manual re-review may add a review for a distinct new finding.
+The advisory verdict is separate from non-agent GitHub approval and live CI.
 Never infer no findings from review presence, prose or a passing check.
 
 Configure both reviewer-login and task-ID allowlists. The review must be from
@@ -152,10 +155,12 @@ one marker of this form in the same review body:
 
 Allowed results are `no_findings`, `findings`, and `incomplete`. Task and head
 must agree across both markers and the current PR head. `no_findings` means no
-actionable findings in the completed review scope, not compliance certification
-or merge clearance. Missing required evidence or incomplete inspection should
-produce `incomplete`. Concrete actionable findings should produce `findings`,
-including findings reported in the summary because inline publication failed.
+actionable findings after source inspection and applicable current-head
+verification. Pending, failed, skipped, missing, or stale required evidence
+produces `incomplete` when there are no actionable findings. If essential source
+or prior review history is unavailable, record the limitation in task history.
+Verified actionable findings produce `findings`, including findings reported
+in the summary because inline publication failed.
 The latest submitted trusted report for the current head wins. New commits
 invalidate an earlier report; old prose-only reviews remain reviewed without a
 verdict. A missing allowlist never grants trusted attribution. Review author and
