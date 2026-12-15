@@ -59,6 +59,8 @@ export function validateEc2Response(value, { scope, cacheTtlMs = 28_800_000, cac
     ids.add(row.instanceId);
     if (!["pending", "running", "shutting-down", "terminated", "stopping", "stopped", "unknown"].includes(row.state) || ![row.name, row.platform, row.osVersion, row.architecture, row.cpuManufacturer, row.tenancy, row.lifecycle, row.launchTime].every(optionalText) || ![row.vcpu, row.memoryGiB].every(number) || ![true, false, null].includes(row.gpu)) throw new Error("Invalid EC2 attributes.");
     if (!Array.isArray(row.tags) || row.tags.length > 100 || row.tagCount !== row.tags.length || !row.tags.every((tag) => object(tag) && text(tag.key, 128) && text(tag.value, 256)) || new Set(row.tags.map((tag) => tag.key)).size !== row.tags.length) throw new Error("Invalid complete tag list.");
+    if (row.consoleWizardGroup != null && (typeof row.consoleWizardGroup !== "string" ||
+        !/^launch-wizard-[0-9]{1,12}$/.test(row.consoleWizardGroup))) throw new Error("Invalid EC2 console wizard evidence.");
     if (row.launchTime !== null && !Number.isFinite(Date.parse(row.launchTime))) throw new Error("Invalid EC2 launch time.");
     if (row.pricing !== null) {
       const price = row.pricing;
