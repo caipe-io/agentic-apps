@@ -230,8 +230,10 @@ function initializeEc2Dashboard({ basePath, appPath, configuration }, validateRe
     byId("quickSearch").value = params.get("search")?.slice(0, 256) || "";
     byId("maxCost").setCustomValidity("");
     byId("advancedFilters").open = ["ownerFilter", "tagQuery", "minCost", "maxCost"].some((id) => byId(id).value) || byId("tagStatusFilter").value !== "all";
-    const defaultTab = params.size === 0 && explorer ? "resources" : "search";
-    const tab = params.get("tab") || (requestedInstance || urlControls.slice(3).some(([name]) => params.has(name)) ? "instances" : defaultTab);
+    const ec2Link = requestedInstance || urlControls.some(([name]) => params.has(name));
+    const resourceLanding = appPath === "/apps/aws-resources" && explorer && !ec2Link;
+    const legacyDefault = explorer || ec2Link ? "instances" : "search";
+    const tab = params.get("tab") || (resourceLanding ? "resources" : legacyDefault);
     if (tab === "resources" && !requestedInstance) explorer?.restore(params);
     restoringQuery = true;
     activateTab(requestedInstance && !["instances", "gpu"].includes(tab) ? "instances" : tab);

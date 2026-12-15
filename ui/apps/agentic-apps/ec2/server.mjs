@@ -146,7 +146,9 @@ const server = createServer(async (request, response) => {
   } else if ((url.pathname === "/" || url.pathname === "/dashboard") && readRequest) {
     const basePath = resolveAgenticAppRuntimeBasePath(request.headers, configuredBasePath, "ec2");
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    response.end(renderEc2Dashboard({ basePath, appPath: configuredBasePath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled, resourceExplorer: explorerScope && { ...explorerScope, detailRegions: configuration.regions } } }));
+    const appPath = explorerScope && url.searchParams.get("__grid_app_alias") === "aws-resources"
+      ? "/apps/aws-resources" : configuredBasePath;
+    response.end(renderEc2Dashboard({ basePath, appPath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled, resourceExplorer: explorerScope && { ...explorerScope, detailRegions: configuration.regions } } }));
   } else {
     sendJson(response, 404, { error: "not_found" });
   }

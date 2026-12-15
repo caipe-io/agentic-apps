@@ -56,8 +56,10 @@
 - Expand a row for its ARN. EC2 instances within the app's configured Regions link
   to the existing detail view. The AWS Priority column reflects indexed tag values.
   Rows whose tags were not reported display Unavailable. Inventory is read-only.
-- Existing `/apps/ec2` links remain valid. Share a resource inventory query with
-  `?tab=resources&resourceService=ec2&resourceRegion=us-east-1`.
+- When Grid configures the `aws-resources` public app alias, `/apps/aws-resources`
+  opens All resources and keeps its filters in the URL. Existing `/apps/ec2` links
+  still open EC2 and preserve the account, region, instance, and filter parameters.
+  The authenticated runtime and authorization ID remain `ec2`.
 
 ## Search and links
 
