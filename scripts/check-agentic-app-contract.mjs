@@ -8,7 +8,7 @@ const apps = [
   ["finops", "FinOps Command Center", "/apps/finops"],
   ["weather", "Weather Lab", "/apps/weather"],
   ["litellm", "LiteLLM Usage Dashboard", "/apps/litellm"],
-  ["ec2", "EC2 Instances Dashboard", "/apps/ec2"],
+  ["ec2", "AWS Resource Dashboard", "/apps/ec2"],
   ["secops", "SecOps Review", "/apps/secops"],
   ["oss-repo-management", "OSS Repo Report Card", "/apps/oss-repo-management"],
   ["jira-project-dashboard", "Jira Project Dashboard", "/apps/jira-project-dashboard"],

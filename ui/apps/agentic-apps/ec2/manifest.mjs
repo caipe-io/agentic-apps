@@ -5,8 +5,8 @@ export const EC2_APP_ID = "ec2";
 
 export const EC2_MANIFEST = {
   id: EC2_APP_ID,
-  displayName: "EC2 Instances Dashboard",
-  description: "AWS account and region inventory with instance sizes, OS, tags, on-demand cost estimates, and AWS MCP questions.",
+  displayName: "AWS Resource Dashboard",
+  description: "AWS Resource Explorer inventory and EC2 workload details, cost estimates, and priority reviews.",
   apiVersion: "1.0",
   runtime: { kind: "proxied-next-zone", mountPath: "/apps/ec2", chrome: "iframe" },
   ui: {

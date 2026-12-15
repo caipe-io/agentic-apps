@@ -15,9 +15,12 @@ import { EC2_POWER_SCOPE } from "./power-contract.mjs";
 import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2RebootOwnershipTags, EC2_REBOOT_SCOPE } from "./reboot.mjs";
 import { buildEc2PriorityReview, EC2_PRIORITY_WRITE_SCOPE, parseEc2PriorityChange } from "./priority.mjs";
 import { createEc2PriorityStore, StalePriorityError } from "./priority-store.mjs";
+import { createResourceExplorerInventory, readResourceFilters, resourceExplorerScope } from "./resource-explorer.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
 const inventory = createAwsInventoryService(configuration);
+const explorerScope = resourceExplorerScope(configuration);
+const explorer = explorerScope && createResourceExplorerInventory(configuration, explorerScope);
 const priorityMongo = process.env.EC2_PRIORITY_MONGODB_URI
   ? new MongoClient(process.env.EC2_PRIORITY_MONGODB_URI, { serverSelectionTimeoutMS: 3_000, socketTimeoutMS: 5_000 })
   : null;
@@ -56,7 +59,7 @@ const server = createServer(async (request, response) => {
 
   const readRequest = ["GET", "HEAD"].includes(request.method);
   if (url.pathname === "/api/context" && readRequest) {
-    sendJson(response, 200, { version: "1.0", appId: "ec2", route: configuredBasePath, title: "EC2 instances", agentId: configuration.agentId, mcpServerId: "mcp-aws", domainAnswersRequireMcp: true, suggestedPrompts: ["Which instances should I investigate for cost savings?", "Show the OS and tags for the selected instance.", "Compare instance sizes using current AWS pricing."] });
+    sendJson(response, 200, { version: "1.0", appId: "ec2", route: configuredBasePath, title: "AWS Resource Dashboard", agentId: configuration.agentId, mcpServerId: "mcp-aws", domainAnswersRequireMcp: true, suggestedPrompts: ["Which instances should I investigate for cost savings?", "Show the OS and tags for the selected instance.", "Compare instance sizes using current AWS pricing."] });
   } else if (url.pathname === "/api/reboot-capability" && readRequest) {
     const caller = ec2RebootCaller(request.caipeIdentity, rebootSettings);
     sendJson(response, 200, { success: true, data: { allowed: Boolean(caller), profiles: caller ? rebootSettings.profiles : [], ownershipTags: caller ? ec2RebootOwnershipTags(caller, rebootSettings) : [] } });
@@ -79,6 +82,22 @@ const server = createServer(async (request, response) => {
     await handlePriorityRequest(request, response);
   } else if (url.pathname === "/api/config" && readRequest) {
     sendJson(response, 200, { success: true, data: configuration });
+  } else if (url.pathname === "/api/resources" && readRequest) {
+    if (!explorer) return sendJson(response, 404, { success: false, error: "Resource Explorer is not configured." });
+    let filters;
+    try {
+      filters = readResourceFilters(url.searchParams);
+    } catch (error) {
+      return sendJson(response, 400, { success: false, error: error.message });
+    }
+    try {
+      sendJson(response, 200, { success: true, data: await explorer(filters) });
+    } catch (error) {
+      console.warn("[resource-explorer] Inventory request failed", { error: error?.name || "Error" });
+      const invalidPage = filters.cursor && error?.name === "ValidationException";
+      const message = invalidPage ? "This index page is unavailable. Apply the filters again to restart the results." : "Resource Explorer could not load this inventory. Check the configured view or retry.";
+      sendJson(response, invalidPage ? 400 : 502, { success: false, error: message });
+    }
   } else if (url.pathname === "/api/cache-status" && readRequest) {
     sendJson(response, 200, { success: true, data: inventory.cacheStatus() });
   } else if (["/api/inventory", "/api/instance"].includes(url.pathname) && readRequest) {
@@ -127,7 +146,7 @@ const server = createServer(async (request, response) => {
   } else if ((url.pathname === "/" || url.pathname === "/dashboard") && readRequest) {
     const basePath = resolveAgenticAppRuntimeBasePath(request.headers, configuredBasePath, "ec2");
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    response.end(renderEc2Dashboard({ basePath, appPath: configuredBasePath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled } }));
+    response.end(renderEc2Dashboard({ basePath, appPath: configuredBasePath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled, resourceExplorer: explorerScope && { ...explorerScope, detailRegions: configuration.regions } } }));
   } else {
     sendJson(response, 404, { error: "not_found" });
   }
@@ -135,7 +154,7 @@ const server = createServer(async (request, response) => {
 
 let stopBackgroundRefresh;
 server.listen(Number(process.env.EC2_APP_PORT || "3043"), () => {
-  console.log(`EC2 Instances Dashboard listening on http://localhost:${server.address().port}`);
+  console.log(`AWS Resource Dashboard listening on http://localhost:${server.address().port}`);
   if (configuration.backgroundRefreshEnabled) stopBackgroundRefresh = inventory.startBackgroundRefresh({ onRefresh: (status) => console.log("[ec2] Background cache refresh", { completedScopes: status.completedScopes, totalScopes: status.totalScopes, failures: status.failures, nextRefreshAt: status.nextRefreshAt }) });
 });
 server.on("close", () => {
