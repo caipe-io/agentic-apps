@@ -22,6 +22,16 @@ export function resolveEc2Scope(input, configuration) {
   return { profile: account.profile, accountId: account.accountId || null, region: input.region };
 }
 
+export function resolveEc2Target(input, configuration) {
+  const scope = resolveEc2Scope(input, configuration);
+  if (typeof input.accountId !== "string" || !/^\d{12}$/.test(input.accountId) ||
+      (scope.accountId && scope.accountId !== input.accountId) ||
+      typeof input.instanceId !== "string" || !/^i-[a-f0-9]{8}(?:[a-f0-9]{9})?$/.test(input.instanceId)) {
+    throw new Error("Choose a valid EC2 instance in the configured account and region.");
+  }
+  return { ...scope, accountId: input.accountId, instanceId: input.instanceId };
+}
+
 /** Treat spaces, hyphens, underscores and case consistently across names, IDs and all tags. */
 export function normalizeEc2Search(value) {
   return String(value || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -34,6 +44,7 @@ export function validateEc2Response(value, { scope, cacheTtlMs = 28_800_000, cac
   const optionalText = (entry) => entry === null || text(entry);
   const number = (entry) => entry === null || (typeof entry === "number" && Number.isFinite(entry) && entry >= 0);
   if (!object(value) || value.source !== "aws-sdk" || !["ready", "partial"].includes(value.status) || value.profile !== scope.profile || value.region !== scope.region || !/^\d{12}$/.test(value.accountId) || (scope.accountId && value.accountId !== scope.accountId)) throw new Error("The AWS inventory identity does not match the requested scope.");
+  if (value.priorityStatus !== undefined && !["ready", "disabled", "unavailable"].includes(value.priorityStatus)) throw new Error("Invalid workload priority coverage.");
   const timestamp = Date.parse(value.retrievedAt);
   if (!Number.isFinite(timestamp) || timestamp > Date.now() + 300_000 || timestamp < Date.now() - (value.cache?.stale === true ? cacheMaxStaleMs : cacheTtlMs) - 300_000) throw new Error("The inventory snapshot has expired; refresh live data.");
   if (!Array.isArray(value.instances) || value.instances.length > 20_000 || !Array.isArray(value.warnings) || !value.warnings.every((warning) => text(warning, 2000))) throw new Error("Invalid inventory response.");
@@ -42,6 +53,9 @@ export function validateEc2Response(value, { scope, cacheTtlMs = 28_800_000, cac
   const ids = new Set();
   for (const row of value.instances) {
     if (!object(row) || !/^i-[a-f0-9]{8}(?:[a-f0-9]{9})?$/.test(row.instanceId) || ids.has(row.instanceId) || row.profile !== value.profile || row.region !== value.region || row.accountId !== value.accountId || !/^[a-z0-9-]+\.[a-z0-9]+$/.test(row.instanceType)) throw new Error("Invalid or duplicate EC2 instance.");
+    if (value.priorityStatus === "ready" && row.workloadPriority !== null &&
+        (!object(row.workloadPriority) || !["critical", "essential", "non-essential"].includes(row.workloadPriority.value) ||
+        typeof row.workloadPriority.revision !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(row.workloadPriority.revision))) throw new Error("Invalid workload priority label.");
     ids.add(row.instanceId);
     if (!["pending", "running", "shutting-down", "terminated", "stopping", "stopped", "unknown"].includes(row.state) || ![row.name, row.platform, row.osVersion, row.architecture, row.cpuManufacturer, row.tenancy, row.lifecycle, row.launchTime].every(optionalText) || ![row.vcpu, row.memoryGiB].every(number) || ![true, false, null].includes(row.gpu)) throw new Error("Invalid EC2 attributes.");
     if (!Array.isArray(row.tags) || row.tags.length > 100 || row.tagCount !== row.tags.length || !row.tags.every((tag) => object(tag) && text(tag.key, 128) && text(tag.value, 256)) || new Set(row.tags.map((tag) => tag.key)).size !== row.tags.length) throw new Error("Invalid complete tag list.");

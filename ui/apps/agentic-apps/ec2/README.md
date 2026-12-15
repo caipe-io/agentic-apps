@@ -22,6 +22,9 @@
 | `EC2_BACKGROUND_REFRESH_ENABLED` | `true` | Warm all configured scopes at startup and refresh on schedule; disable only for isolated previews |
 | `AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE` | AWS provider chain | Configure both for IRSA |
 | `AGENTIC_APP_TOKEN_SECRET` | Required by shared verifier | Host-issued app JWT verification |
+| `EC2_PRIORITY_MONGODB_URI` | Unset | Secret connection URI for shared workload priority labels |
+| `EC2_PRIORITY_MONGODB_DATABASE` | `ec2_dashboard` | Database for the `workload_priorities` collection |
+| `EC2_PRIORITY_ALLOWED_SUBJECTS` | Unset | Comma-separated, signed app JWT subjects allowed to edit priority |
 
 - The landing page automatically loads all configured accounts and regions. Account
   and region filters immediately apply cached views within these allowlists. Each configured account is reached through its read-only
@@ -121,6 +124,28 @@
 - **Cost overview** is the fifth tab, showing state-aware reference cost estimates,
   pricing coverage, account/type breakdowns, and the highest-cost named instances.
 
+## Workload priority
+
+- Use **Instances → Priority → Suggested non-essential** to find candidates in
+  the loaded inventory. The hint requires a consistent non-production environment
+  tag and a complete tag list. Explicit priority tags with other values suppress the
+  hint. Cost, stop state, and missing tags do not create a candidate.
+- Open an instance and select **Review with EC2 Agent** for a read-only recommendation,
+  AWS observations, and an owner or dependency check. The agent verifies the account,
+  region, and instance. It returns insufficient evidence if it cannot establish priority.
+- Authorized editors can save **Critical**, **Essential**, or **Non-essential**.
+  Select **Unclassified** to clear the shared label. The inventory uses the confirmed
+  label for priority filtering as soon as it is saved.
+- Labels are dashboard metadata keyed by AWS partition, account, region, and instance.
+  They persist across restarts and are shared by readers with access to that inventory.
+  Saving verifies the target in AWS, and concurrent edits require a reload. Both
+  reviewing and saving leave AWS tags and instance state untouched.
+- Set `EC2_PRIORITY_MONGODB_URI` from a runtime secret with access restricted to the
+  labels database. Set `EC2_PRIORITY_ALLOWED_SUBJECTS` to the signed JWT subjects of
+  the editors. Declare `ec2:priority:write` in the hosted app manifest and allow
+  `ec2.priority.write` on `POST /api/workload-priority` with both `ec2:read` and
+  `ec2:priority:write`. The runtime checks the editor list on every save.
+
 ## Anomalies
 
 - The sixth tab shows configurable snapshot review signals: high monthly on-demand
@@ -219,46 +244,39 @@
   policies must be installed. Missing agent/MCP access produces an unavailable state.
 
 
-## Optional confirmed instance stop
+## Grid administrator power controls
 
-Stop is disabled by default. It depends on
-[caipe-io/ai-platform-engineering#3039](https://github.com/caipe-io/ai-platform-engineering/pull/3039)
-or a compatible AWS MCP release with identity-tagged, IAM-scoped writes.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `EC2_POWER_ENABLED` | `false` | Enable confirmed Stop and Resume |
+| `EC2_POWER_PROFILES` | Empty | Explicit subset of configured profiles with known AWS account IDs |
+| `EC2_POWER_ROLE_NAME` | Empty | Dedicated target-account role, separate from inventory and reboot roles |
+| `EC2_PRIORITY_AWS_TAG_ENABLED` | `false` | Also let administrators explicitly set the AWS `Priority` tag |
 
-- Set EC2_STOP_ENABLED=true, EC2_STOP_PROFILES to explicit configured profiles,
-  and EC2_STOP_ALLOWED_SUBJECTS to explicit stable authenticated subject IDs.
-  Do not use display names or browser-supplied identities.
-- Enable the manifest's exact POST /api/stop-request policy only for the intended
-  deployment. Its default effect is deny; it requires a signed ec2:stop scope.
-  The runtime additionally enforces its subject/profile allowlists for every phase.
-  Keep the two review-request POST routes declared when applying route policies.
-- EC2_STOP_AGENT_ID defaults to the existing EC2 agent. Install the updated agent
-  instructions before enabling the action. Inventory/anomaly investigations stay
-  read-only; the permitted write is an explicitly confirmed, normal one-instance stop.
-- AWS MCP must validate the caller's OAuth2 token, enable only
-  AWS_ALLOWED_WRITE_COMMANDS=ec2.stop-instances, and pass a verified configured
-  identity claim as an STS session tag. IAM must allow the intended role assumption,
-  session tag, and ec2:StopInstances resources/ownership conditions.
-  App scopes and UI visibility do not replace IAM authorization. Do not broaden the
-  dashboard inventory credentials or enable generic writes for this feature.
-- The Stop button appears in running-instance details only for eligible callers and
-  profiles. The runtime reads live instance state before displaying confirmation,
-  then checks it again before issuing the caller-bound execution plan.
-- Confirmation displays the verified name, instance ID, account/profile, region, and
-  type. The user types the exact instance ID. Approvals expire after two minutes and
-  can be consumed once, including concurrent confirmations.
-- Execution uses the existing caller-authorized agent/MCP bridge; the dashboard's
-  SDK role does not stop instances. The plan contains one exact normal stop command.
-  Force, skip-OS-shutdown, termination, restart, multi-instance actions, and automatic
-  stop retries are excluded. The agent response must match the approved scope and
-  cite identity, inventory, and the exact stop command.
-- Acceptance and final stopped state are separate. Live SDK reads verify state;
-  polling is bounded to about one minute, with a read-only Check live status action
-  afterward. Errors and ambiguous outcomes remain visible without resubmitting a stop.
-- Live status checks invalidate the affected fleet/direct snapshot scope. Older
-  in-flight reads cannot put pre-stop state back into the shared cache.
-- Validate mutations using mocked inventory/MCP responses. Do not stop a live
-  instance as a smoke test; that requires an explicit operation request.
+- The deployed CAIPE proxy must sign `is_admin: true` from the authenticated
+  platform role. Add `ec2:power` to the hosted app manifest and enable the
+  exact `POST /api/power-request` action with both `ec2:read` and `ec2:power`.
+  The runtime checks the signed admin claim and both scopes on every request.
+- Stop and Resume apply to one EBS-backed instance. Stop uses a normal AWS
+  shutdown, and Resume starts a stopped instance. Both check live identity and
+  eligible state before preparation and again before a single SDK submission.
+- The confirmation binds the acting admin, operation, and instance. Type the
+  instance ID within two minutes. A request can be consumed once and is never
+  retried automatically. Use **Check live status** to verify the AWS result.
+- Scope the base identity's `sts:AssumeRole` to the dedicated role in the
+  configured accounts. Scope the role to `DescribeInstances`, `StartInstances`,
+  and `StopInstances` on approved resources and regions, plus the STS identity
+  check. A separate session policy narrows the write to the confirmed instance
+  and exact operation. Keep the inventory role read-only.
+- For optional AWS tagging, separately allow `ec2:CreateTags` with tag-key
+  condition `aws:TagKeys = ["Priority"]` and values `Critical`, `Essential`,
+  and `Non-essential`. Tag application has its own confirmation and rechecks
+  the previous live value before writing. The in-app label and the AWS tag
+  remain separately editable. The displayed priority prefers the in-app label.
+- All AI investigations are read-only. To roll back power controls, disable the
+  exact host action and `EC2_POWER_ENABLED`. Restore the previous pinned runtime
+  image if needed. Verify preview with an approved disposable test instance before
+  promoting the same image digest to production.
 
 ## Optional owner-scoped reboot
 

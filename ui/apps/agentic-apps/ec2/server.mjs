@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { createServer } from "node:http";
+import { MongoClient } from "mongodb";
 import { readInfrastructureSourceConfiguration } from "../../_lib/infrastructure-source-config.mjs";
 import { createRequiredAgenticAppJwtVerifier } from "../../_lib/jwt-verify.mjs";
 import { authorizeAgenticAppRuntimeRequest } from "../../_lib/runtime-authorization.mjs";
@@ -9,13 +10,25 @@ import { renderEc2Dashboard } from "./dashboard.mjs";
 import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService } from "./sdk-inventory.mjs";
-import { canRequestEc2Stop, createEc2StopRequests, ec2StopConfiguration, EC2_STOP_SCOPE } from "./stop.mjs";
+import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, Ec2PowerError } from "./power.mjs";
+import { EC2_POWER_SCOPE } from "./power-contract.mjs";
 import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2RebootOwnershipTags, EC2_REBOOT_SCOPE } from "./reboot.mjs";
+import { buildEc2PriorityReview, EC2_PRIORITY_WRITE_SCOPE, parseEc2PriorityChange } from "./priority.mjs";
+import { createEc2PriorityStore, StalePriorityError } from "./priority-store.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
 const inventory = createAwsInventoryService(configuration);
-const stopSettings = ec2StopConfiguration(process.env, configuration);
-const stops = createEc2StopRequests({ configuration, settings: stopSettings, inventory });
+const priorityMongo = process.env.EC2_PRIORITY_MONGODB_URI
+  ? new MongoClient(process.env.EC2_PRIORITY_MONGODB_URI, { serverSelectionTimeoutMS: 3_000, socketTimeoutMS: 5_000 })
+  : null;
+const priorities = priorityMongo && createEc2PriorityStore(
+  priorityMongo.db(process.env.EC2_PRIORITY_MONGODB_DATABASE || "ec2_dashboard").collection("workload_priorities"),
+  configuration.partition,
+);
+const priorityEditors = new Set((process.env.EC2_PRIORITY_ALLOWED_SUBJECTS || "")
+  .split(",").map((subject) => subject.trim()).filter(Boolean));
+const powerSettings = ec2PowerConfiguration(process.env, configuration);
+const power = createEc2PowerRequests({ configuration, settings: powerSettings, inventory });
 const rebootSettings = ec2RebootConfiguration(process.env, configuration);
 const reboots = createEc2RebootRequests({ configuration, settings: rebootSettings, inventory });
 const configuredBasePath = String(process.env.EC2_APP_BASE_PATH || "/apps/ec2").replace(/\/+$/, "");
@@ -32,7 +45,12 @@ const server = createServer(async (request, response) => {
     if (!verified.ok) { sendJson(response, verified.status, { error: "unauthorized" }); return; }
     request.caipeIdentity = verified.identity;
   }
-  const invokeScope = url.pathname === "/api/reboot-request" ? EC2_REBOOT_SCOPE : url.pathname === "/api/stop-request" ? EC2_STOP_SCOPE : "ec2:agent:invoke";
+  const invokeScopes = {
+    "/api/reboot-request": EC2_REBOOT_SCOPE,
+    "/api/power-request": EC2_POWER_SCOPE,
+    "/api/workload-priority": EC2_PRIORITY_WRITE_SCOPE,
+  };
+  const invokeScope = Object.hasOwn(invokeScopes, url.pathname) ? invokeScopes[url.pathname] : "ec2:agent:invoke";
   const authorization = authorizeAgenticAppRuntimeRequest({ identity: request.caipeIdentity, appId: "ec2", method: request.method, readScope: "ec2:read", invokeScope, allowDevelopmentBypass: verifier === null });
   if (!authorization.ok) { sendJson(response, authorization.status, { error: authorization.error, requiredScope: authorization.requiredScope }); return; }
 
@@ -55,20 +73,10 @@ const server = createServer(async (request, response) => {
       console.warn("[ec2-reboot] Request rejected", { subject: request.caipeIdentity.subject, error: error?.name || "Error" });
       sendJson(response, 400, { success: false, error: error instanceof Error ? error.message.slice(0, 500) : "Instance reboot request failed." });
     }
-  } else if (url.pathname === "/api/stop-capability" && readRequest) {
-    const allowed = canRequestEc2Stop(request.caipeIdentity, stopSettings);
-    sendJson(response, 200, { success: true, data: { allowed, profiles: allowed ? stopSettings.profiles : [] } });
-  } else if (url.pathname === "/api/stop-request" && request.method === "POST") {
-    if (!canRequestEc2Stop(request.caipeIdentity, stopSettings)) { sendJson(response, 403, { success: false, error: "Instance stop is not enabled for this caller." }); return; }
-    try {
-      const input = await readJsonBody(request, 4096);
-      let data;
-      if (input.kind === "prepare") data = await stops.prepare(input, request.caipeIdentity);
-      else if (input.kind === "confirm") data = await stops.confirm(input, request.caipeIdentity);
-      else if (input.kind === "status") data = await stops.status(input, request.caipeIdentity);
-      else throw new Error("Unknown instance stop request.");
-      sendJson(response, 200, { success: true, data });
-    } catch (error) { sendJson(response, 400, { success: false, error: error instanceof Error ? error.message : "Instance stop request failed." }); }
+  } else if (url.pathname === "/api/power-request" && request.method === "POST") {
+    await handlePowerRequest(request, response);
+  } else if (url.pathname === "/api/workload-priority" && request.method === "POST") {
+    await handlePriorityRequest(request, response);
   } else if (url.pathname === "/api/config" && readRequest) {
     sendJson(response, 200, { success: true, data: configuration });
   } else if (url.pathname === "/api/cache-status" && readRequest) {
@@ -80,7 +88,17 @@ const server = createServer(async (request, response) => {
       const instanceId = url.pathname === "/api/instance" ? url.searchParams.get("instanceId") || "" : "";
       if (cursor.length > 8192 || /[\u0000-\u001f]/.test(cursor)) throw new Error("Invalid AWS pagination token.");
       if (url.pathname === "/api/instance" && !/^i-[a-f0-9]{8}(?:[a-f0-9]{9})?$/.test(instanceId)) throw new Error("Choose a valid instance ID.");
-      const data = await inventory.read(scope, { cursor, instanceId, refresh: url.searchParams.get("refresh") === "1" });
+      const snapshot = await inventory.read(scope, { cursor, instanceId, refresh: url.searchParams.get("refresh") === "1" });
+      const data = { ...snapshot, priorityStatus: "disabled" };
+      if (priorities) {
+        try {
+          data.instances = await priorities.list(snapshot.instances);
+          data.priorityStatus = "ready";
+        } catch (error) {
+          console.warn("[ec2-priority] Label read failed", { error: error?.name || "Error" });
+          data.priorityStatus = "unavailable";
+        }
+      }
       sendJson(response, 200, { success: true, data });
     } catch (error) {
       console.error("[ec2] AWS inventory request failed", { profile: url.searchParams.get("profile"), region: url.searchParams.get("region"), error: error instanceof Error ? error.name : "UnknownError" });
@@ -96,16 +114,20 @@ const server = createServer(async (request, response) => {
         chunks.push(chunk);
       }
       const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (input?.kind !== "anomalies") throw new Error("Inventory now uses the AWS SDK. Reload the dashboard.");
-      const scope = resolveEc2Scope(input, configuration);
-      sendJson(response, 200, { success: true, data: { ...buildEc2AnomalyRequest(input, scope), agentId: configuration.agentId } });
+      if (input?.kind === "priority" && url.pathname === "/api/anomaly-request") {
+        sendJson(response, 200, { success: true, data: buildEc2PriorityReview(input, configuration) });
+      } else {
+        if (input?.kind !== "anomalies") throw new Error("Inventory now uses the AWS SDK. Reload the dashboard.");
+        const scope = resolveEc2Scope(input, configuration);
+        sendJson(response, 200, { success: true, data: { ...buildEc2AnomalyRequest(input, scope), agentId: configuration.agentId } });
+      }
     } catch (error) {
       sendJson(response, 400, { success: false, error: error instanceof Error ? error.message : "Invalid inventory request." });
     }
   } else if ((url.pathname === "/" || url.pathname === "/dashboard") && readRequest) {
     const basePath = resolveAgenticAppRuntimeBasePath(request.headers, configuredBasePath, "ec2");
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    response.end(renderEc2Dashboard({ basePath, appPath: configuredBasePath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, stopEnabled: stopSettings.enabled, rebootEnabled: rebootSettings.enabled } }));
+    response.end(renderEc2Dashboard({ basePath, appPath: configuredBasePath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled } }));
   } else {
     sendJson(response, 404, { error: "not_found" });
   }
@@ -116,7 +138,100 @@ server.listen(Number(process.env.EC2_APP_PORT || "3043"), () => {
   console.log(`EC2 Instances Dashboard listening on http://localhost:${server.address().port}`);
   if (configuration.backgroundRefreshEnabled) stopBackgroundRefresh = inventory.startBackgroundRefresh({ onRefresh: (status) => console.log("[ec2] Background cache refresh", { completedScopes: status.completedScopes, totalScopes: status.totalScopes, failures: status.failures, nextRefreshAt: status.nextRefreshAt }) });
 });
-server.on("close", () => stopBackgroundRefresh?.());
+server.on("close", () => {
+  stopBackgroundRefresh?.();
+  void priorityMongo?.close();
+});
+
+async function handlePowerRequest(request, response) {
+  const caller = request.caipeIdentity;
+  if (!canManageEc2Power(caller, powerSettings)) {
+    sendJson(response, 403, { success: false, error: "Grid administrator access is required." });
+    return;
+  }
+  if (!hasJsonContentType(request)) {
+    sendJson(response, 415, { success: false, error: "Send a JSON power request." });
+    return;
+  }
+  let input;
+  try { input = await readJsonBody(request, 4096); }
+  catch {
+    sendJson(response, 400, { success: false, error: "Invalid power request." });
+    return;
+  }
+  try {
+    let data;
+    switch (input.kind) {
+      case "capability": data = { profiles: powerSettings.profiles, tagging: powerSettings.tagging }; break;
+      case "prepare": data = await power.prepare(input, caller); break;
+      case "confirm": data = await power.confirm(input, caller); break;
+      case "status": data = await power.status(input, caller); break;
+      default: throw new Ec2PowerError("Unknown power request.");
+    }
+    sendJson(response, 200, { success: true, data });
+  } catch (error) {
+    // AWS errors can expose IAM and network internals. This endpoint reports verified outcomes.
+    console.warn("[ec2-power] Request rejected", { kind: typeof input.kind === "string" ? input.kind.slice(0, 20) : "", error: error?.name || "Error" });
+    const knownInput = ["capability", "prepare", "confirm", "status"].includes(input.kind);
+    sendJson(response, knownInput ? 409 : 400, {
+      success: false, error: error instanceof Ec2PowerError ? error.message : "AWS could not verify this request. Check live state and open the action again.",
+    });
+  }
+}
+
+function hasJsonContentType(request) {
+  return request.headers["content-type"]?.split(";")[0].trim().toLowerCase() === "application/json";
+}
+
+async function handlePriorityRequest(request, response) {
+  const identity = request.caipeIdentity;
+  if (!identity?.scopes?.includes("ec2:read") || !priorityEditors.has(identity.subject)) {
+    sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
+    return;
+  }
+  if (!hasJsonContentType(request)) {
+    sendJson(response, 415, { success: false, error: "Send a JSON priority request." });
+    return;
+  }
+  if (!priorities) {
+    sendJson(response, 503, { success: false, error: "Shared priority storage is unavailable." });
+    return;
+  }
+  let change;
+  try {
+    const input = await readJsonBody(request, 4096);
+    if (input.kind === "capability") {
+      sendJson(response, 200, { success: true });
+      return;
+    }
+    change = parseEc2PriorityChange(input, configuration);
+  } catch (error) {
+    sendJson(response, 400, { success: false, error: error instanceof SyntaxError ? "Invalid JSON priority request." : error.message });
+    return;
+  }
+  try {
+    const { target } = change;
+    const scope = resolveEc2Scope(target, configuration);
+    const data = await inventory.read(scope, { instanceId: target.instanceId, refresh: true });
+    if (data.accountId !== target.accountId || !data.instances.some((row) => row.instanceId === target.instanceId)) {
+      sendJson(response, 404, { success: false, error: "The instance could not be verified in this AWS account and region." });
+      return;
+    }
+    const label = await priorities.save({ ...change, subject: identity.subject });
+    console.info("[ec2-priority] Shared priority updated", {
+      accountId: target.accountId, region: target.region, instanceId: target.instanceId,
+      priority: change.priority, decisionId: identity.decisionId,
+    });
+    sendJson(response, 200, { success: true, data: label });
+  } catch (error) {
+    if (error instanceof StalePriorityError) {
+      sendJson(response, 409, { success: false, error: "The priority changed. Reload the instance and try again." });
+      return;
+    }
+    console.warn("[ec2-priority] Label save failed", { error: error?.name || "Error" });
+    sendJson(response, 503, { success: false, error: "Could not verify the instance or save its priority. Try again." });
+  }
+}
 
 function sendJson(response, status, payload) {
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
