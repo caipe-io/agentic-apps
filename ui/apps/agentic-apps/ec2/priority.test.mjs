@@ -34,10 +34,15 @@ test("agent recommendations are bound to the requested instance and account", ()
   const plan = buildEc2PriorityReview(target, configuration);
   assert.match(plan.prompt, /read-only advisory triage/);
   assert.match(plan.prompt, /sts get-caller-identity/);
+  assert.match(plan.prompt, /return exactly one final JSON object/);
+  assert.ok(plan.prompt.includes(JSON.stringify(plan.responseFormat.schema)));
+  assert.doesNotMatch(plan.prompt, /PublicIpAddress/);
   const assessment = { ...target, requestId: plan.requestId, recommendation: "unknown", observations: ["Workload purpose is unavailable."], nextCheck: "Check with the owner." };
   assert.deepEqual(validateEc2PriorityReview(JSON.stringify(assessment), plan), assessment);
+  assert.deepEqual(validateEc2PriorityReview("Review result\n```json\n" + JSON.stringify(assessment) + "\n```", plan), assessment);
+  assert.throws(() => validateEc2PriorityReview("Workload purpose is unavailable.", plan));
   for (const change of [{ requestId: "other-request" }, { instanceId: "i-abcdef01234567890" },
-    { profile: "secondary" }, { accountId: "222222222222" }, { recommendation: "stop" }, { observations: [] }]) {
+    { profile: "secondary" }, { accountId: "222222222222" }, { recommendation: "stop" }, { observations: [] }, { rawEvidence: "example" }]) {
     assert.throws(() => validateEc2PriorityReview({ ...assessment, ...change }, plan));
   }
 });
