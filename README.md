@@ -24,7 +24,7 @@ remains in the separate `platform-apps-deployment` repository.
 | FinOps Command Center | `/apps/finops` | 3010 | `agent-finops` | Cached AWS cost analytics · [configuration](ui/apps/agentic-apps/finops/README.md) |
 | Weather Lab | `/apps/weather` | 3020 | `agent-weather-agent` | Open-Meteo forecast and air-quality data |
 | Agentic SDLC | `/apps/agentic-sdlc` | 3030 | `agent-agentic-sdlc` | Repository delivery and ship-loop workflows |
-| EC2 Instances Dashboard | `/apps/ec2` | 3043 | `agent-ec2` | Account/region EC2 inventory, sizing, OS, tags, and on-demand estimates via AWS SDK; MCP agent investigations |
+| AWS Resource Dashboard | `/apps/ec2` | 3043 | `agent-ec2` | Account/region EC2 inventory, sizing, OS, tags, and on-demand estimates via AWS SDK; MCP agent investigations |
 | LiteLLM Usage Dashboard | `/apps/litellm` | 3042 | `agent-litellm` | LiteLLM usage, spend, model, and virtual-key operations |
 | OSS Repo Report Card | `/apps/oss-repo-management` | 3040 | `agent-oss-repo-report-card` | Repository health and OSS readiness evidence |
 | Jira Project Dashboard | `/apps/jira-project-dashboard` | 3041 | `agent-jira-agent` | Jira project and delivery metrics |

@@ -1,4 +1,4 @@
-# EC2 Instances Dashboard
+# AWS Resource Dashboard
 
 - Route: `/apps/ec2`; port: `3043`; dedicated agent: `agent-ec2`.
 - Inventory uses the server-side AWS SDK v3 with complete service pagination.
@@ -12,6 +12,8 @@
 | --- | --- | --- |
 | `EC2_APP_PORT` | `3043` | Runtime port |
 | `EC2_APP_BASE_PATH` | `/apps/ec2` | Hosted mount |
+| `AWS_RESOURCE_EXPLORER_PROFILE` | Unset | One account from the configured EC2 profile allowlist for All resources |
+| `AWS_RESOURCE_EXPLORER_REGION` | Unset | Region with the account's existing Resource Explorer default view |
 | `EC2_AGENT_ID` | `agent-ec2` | Must match the host app's agent binding |
 | `EC2_AWS_ACCOUNT_LIST` | `AWS_ACCOUNT_LIST` | Canonical `profile:account_id` pairs matching AWS MCP |
 | `EC2_AWS_REGIONS` | `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1` | Comma-separated permitted regions |
@@ -41,6 +43,21 @@
 - Deploy the runtime, import `deploy/caipe/agentic-app.json`, and configure the agent
   using `agent.yaml`. Reuse the organization-owned AWS MCP endpoint for investigations.
 - Deployment-specific identities and branding belong in deployment configuration.
+
+## All resources
+
+- Configure both Resource Explorer settings to enable All resources. The app queries
+  the existing default view through the configured account's read-only role. The
+  role needs Resource Explorer search access and permission to read the view.
+  The app restricts both the query and returned resources to that account.
+- Browse indexed resources across services with server-side paging. Filter by service,
+  region, or AWS Priority tag. Text search uses Resource Explorer search and labels
+  truncated results. The displayed timestamp is when AWS last indexed the resource.
+- Expand a row for its ARN. EC2 instances within the app's configured Regions link
+  to the existing detail view. The AWS Priority column reflects indexed tag values.
+  Rows whose tags were not reported display Unavailable. Inventory is read-only.
+- Existing `/apps/ec2` links remain valid. Share a resource inventory query with
+  `?tab=resources&resourceService=ec2&resourceRegion=us-east-1`.
 
 ## Search and links
 

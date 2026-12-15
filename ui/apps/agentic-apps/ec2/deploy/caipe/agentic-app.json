@@ -1,7 +1,7 @@
 {
   "id": "ec2",
-  "name": "EC2 Instances Dashboard",
-  "description": "AWS EC2 inventory, sizing, OS, tags, cost estimates, and optional owner-scoped reboot.",
+  "name": "AWS Resource Dashboard",
+  "description": "AWS Resource Explorer inventory and EC2 workload details, cost estimates, and priority reviews.",
   "runtime": { "type": "remote", "target": "http://agentic-app-ec2:3043", "mountPath": "/apps/ec2" },
   "visibility": "private",
   "createdBy": "deployment-owner",
