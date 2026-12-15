@@ -75,6 +75,11 @@
 
 - Combine hardware/state, exact instance type, AWS size suffix, owner/user, tag presence,
   independent tag key/value expressions, and minimum/maximum modeled monthly USD cost.
+- Use the Launch Wizard filter to find instances with the AWS Launch Wizard
+  `LaunchWizardResourceGroupID` tag, an attached `launch-wizard-N` security group,
+  or either signal. An attached group can be reused and only establishes an association.
+  Instance details show the evidence, and shared views preserve
+  `launchWizard=tag`, `launchWizard=security-group`, or `launchWizard=any`.
 - Owner/user values come from configurable tags, not verified AWS creator identities.
   Key aliases ignore case/separators; owner values preserve punctuation and ignore case.
   “No owner tag” requires a complete tag list. Ownership is shown in inventory/details.

@@ -5,6 +5,7 @@ import { PricingClient, GetProductsCommand } from "@aws-sdk/client-pricing";
 import { fromNodeProviderChain, fromTemporaryCredentials, fromTokenFile } from "@aws-sdk/credential-providers";
 
 import { createAwsScopeCredentials } from "../../_lib/aws-scope-credentials.mjs";
+import { ec2ConsoleWizardGroup } from "./launch-wizard.mjs";
 
 const EIGHT_HOURS = 8 * 60 * 60 * 1000;
 const errorSummary = (error) => String(error?.name || "AWS request failed").slice(0, 160);
@@ -317,7 +318,7 @@ export function createAwsInventoryService(configuration, { clientsForScope = cre
     const instances = raw.map((row) => {
       const type = typeMap.get(row.InstanceType);
       const tags = (row.Tags || []).map((tag) => ({ key: String(tag.Key || ""), value: String(tag.Value || "") }));
-      return { instanceId: row.InstanceId, name: tags.find((tag) => tag.key === "Name")?.value || null, instanceType: row.InstanceType, state: row.State?.Name || "unknown", platform: row.PlatformDetails || null, osVersion: osMap.get(row.InstanceId) || null, architecture: row.Architecture || null, tenancy: row.Placement?.Tenancy || null, lifecycle: row.InstanceLifecycle || null, launchTime: row.LaunchTime ? new Date(row.LaunchTime).toISOString() : null, vcpu: type?.VCpuInfo?.DefaultVCpus ?? null, memoryGiB: type?.MemoryInfo?.SizeInMiB ? type.MemoryInfo.SizeInMiB / 1024 : null, cpuManufacturer: type?.ProcessorInfo?.Manufacturer || null, gpu: gpuPresent(type), tagCount: tags.length, tags, pricing: prices.get(row.InstanceType + ":" + row.PlatformDetails) || null, accountId: identity.Account, profile: scope.profile, region: scope.region, retrievedAt };
+      return { instanceId: row.InstanceId, name: tags.find((tag) => tag.key === "Name")?.value || null, instanceType: row.InstanceType, state: row.State?.Name || "unknown", platform: row.PlatformDetails || null, osVersion: osMap.get(row.InstanceId) || null, architecture: row.Architecture || null, tenancy: row.Placement?.Tenancy || null, lifecycle: row.InstanceLifecycle || null, launchTime: row.LaunchTime ? new Date(row.LaunchTime).toISOString() : null, vcpu: type?.VCpuInfo?.DefaultVCpus ?? null, memoryGiB: type?.MemoryInfo?.SizeInMiB ? type.MemoryInfo.SizeInMiB / 1024 : null, cpuManufacturer: type?.ProcessorInfo?.Manufacturer || null, gpu: gpuPresent(type), tagCount: tags.length, tags, consoleWizardGroup: ec2ConsoleWizardGroup(row), pricing: prices.get(row.InstanceType + ":" + row.PlatformDetails) || null, accountId: identity.Account, profile: scope.profile, region: scope.region, retrievedAt };
     });
     return { status: nextToken ? "partial" : "ready", source: "aws-sdk", profile: scope.profile, accountId: identity.Account, region: scope.region, retrievedAt, complete: !nextToken, nextToken: nextToken || null, pages, instances, warnings: [...warnings], evidence };
   }
