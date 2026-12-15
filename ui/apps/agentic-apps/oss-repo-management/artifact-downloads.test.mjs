@@ -4,6 +4,7 @@ import test from "node:test";
 import { aggregatePackageDownloads, createGhcrDownloadReader, fetchGhcrDownloads, fetchReleaseAssetDownloads, packageLinks, parsePackageDownloads } from "./artifact-downloads.mjs";
 import { artifactDownloadsMarkdown, renderArtifactDownloadTrend } from "./artifact-download-view.mjs";
 import { buildOssRepoMarkdownReport } from "./markdown-report.mjs";
+import { escapeMarkdown } from "./markdown-text.mjs";
 
 const html = (points = [["2026-08-01", 0], ["2026-08-02", 20]]) => '<span>Total downloads</span><h3 title="12345">12K</h3><div aria-label="Downloads for the last 30 days"><svg>' + points.map(([date, count]) => `<rect data-date="${date}" data-merge-count="${count}"></rect>`).join("") + '</svg></div>';
 const link = name => `<a href="/orgs/example/packages/container/package/${name}">Package</a>`;
@@ -147,7 +148,9 @@ test("view and export preserve source limits and old saved reports remain readab
 });
 
 test("browser-export serialization includes the artifact Markdown helper", () => {
-  const render = new Function(reconcileSecurityPolicy.toString() + "\n" + artifactDownloadsMarkdown.toString() + "\n" + buildOssRepoMarkdownReport.toString() + "\nreturn buildOssRepoMarkdownReport;")();
+  const render = new Function([
+    reconcileSecurityPolicy, escapeMarkdown, artifactDownloadsMarkdown, buildOssRepoMarkdownReport,
+  ].map((helper) => helper.toString()).join("\n") + "\nreturn buildOssRepoMarkdownReport;")();
   const markdown = render({ repo: "example/project", artifactDownloads: { ghcr: { points: [{ date: "2026-08-02", value: 10, complete: true }], fetchedAt: "2026-08-02T12:00:00Z" }, releases: { releases: [] } } });
   assert.match(markdown, /Daily GHCR container pulls/);
   assert.match(markdown, /2026-08-02 \| 10/);

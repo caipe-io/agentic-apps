@@ -20,6 +20,7 @@ import {
   normalizeRepoName,
 } from "./github-dashboard.mjs";
 import { buildOssRepoMarkdownReport } from "./markdown-report.mjs";
+import { escapeMarkdown } from "./markdown-text.mjs";
 import { adoptionSnapshotForRepo, loadAdoptionSnapshots } from "./adoption-metrics.mjs";
 import { createQueryNavigation } from "../../_lib/query-navigation.mjs";
 import { createOssReportNavigation, OSS_REPORT_SECTIONS } from "./report-navigation.mjs";
@@ -381,6 +382,7 @@ function renderDashboard({ compact, basePath }) {
       const basePath = ${JSON.stringify(basePath)};
       const state = { dashboard: null, activityEventCount: 0, runs: loadRunHistory(), staleDays: 30, loadedAt: null };
       ${reconcileSecurityPolicy.toString()}
+      ${escapeMarkdown.toString()}
       ${buildOssRepoMarkdownReport.toString()}
       ${createQueryNavigation.toString()}
       const OSS_REPORT_SECTIONS = ${JSON.stringify(OSS_REPORT_SECTIONS)};
