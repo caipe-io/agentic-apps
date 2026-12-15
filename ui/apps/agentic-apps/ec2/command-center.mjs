@@ -1,0 +1,1033 @@
+import { renderAgenticAppConversationClient } from "../../_lib/conversation-client.mjs";
+import { renderMicrofrontendClient } from "../../_lib/microfrontend-client.mjs";
+import { EC2_LIFECYCLES } from "./labels.mjs";
+import { EC2_PRIORITIES, validateEc2PriorityReview } from "./priority.mjs";
+import { runEc2PriorityReview } from "./priority-ui.mjs";
+
+const SPARK = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>`;
+
+/** Search-first landing page: live fleet scan, waste recommendations, agent labeling and instance power. */
+export function renderCommandCenter({ basePath, appPath, compact, configuration }) {
+  const config = JSON.stringify({ basePath, appPath, compact, configuration }).replaceAll("<", "\\u003c");
+  const lifecycleOptions = Object.entries(EC2_LIFECYCLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
+  const priorityOptions = Object.entries(EC2_PRIORITIES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}</style></head><body${compact ? ' class="compact"' : ""}>
+<header class="top"><div class="wrap top-inner">
+  <div class="wordmark"><span class="mark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></span>AWS Resource Dashboard</div>
+  <div class="agents" id="agents" aria-label="Agents"></div>
+  <p class="scan small" id="scan" role="status"></p>
+  <a class="classic small" id="classic">Classic view</a>
+</div></header>
+<main class="wrap">
+  <section class="hero" aria-labelledby="hero-title">
+    <h1 id="hero-title">Find any AWS resource. <span>Let agents do the labeling and cleanup.</span></h1>
+    <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
+      <svg viewBox="0 0 24 24" class="i" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <label for="q" class="sr-only">Search resources</label>
+      <input id="q" type="search" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Try “idle in us-east-2”, “no owner”, “waste over $200”, an instance ID or a tag value">
+      <span class="kbd" aria-hidden="true">/</span>
+      <button class="primary" type="submit">${SPARK}Search</button>
+    </form>
+    <div class="hero-row">
+      <div class="suggestions" id="suggestions" aria-label="Example searches"><span class="small faint">Try</span></div>
+      <div class="segmented" role="group" aria-label="Resource scope" id="scope">
+        <button type="button" data-scope="workloads" aria-pressed="true">Workloads</button>
+        <button type="button" data-scope="ec2" aria-pressed="false">EC2 instances</button>
+        <a id="all-resources" class="seg-link" hidden>All resources</a>
+      </div>
+    </div>
+    <p class="interpret" id="interpret" role="status"></p>
+  </section>
+  <p class="banner" id="banner" role="alert" hidden></p>
+  <section class="kpis" id="kpis" aria-label="Summary"></section>
+  <section class="card waste" aria-labelledby="waste-title">
+    <div class="waste-top">
+      <div>
+        <h2 id="waste-title">${SPARK}AI waste recommendations</h2>
+        <p>The waste agent ranks idle, oversized and orphaned resources by monthly savings, using 14 days of CloudWatch CPU, EBS state and on-demand prices.</p>
+      </div>
+      <div class="waste-total">
+        <div><div class="big num" id="waste-big"></div><div class="small muted" id="waste-meta"></div></div>
+        <button type="button" class="primary" id="waste-agents">${SPARK}Label all with agents</button>
+      </div>
+    </div>
+    <div class="waste-grid">
+      <div><div class="waste-cards" id="waste-cards"></div><div class="more" id="waste-more"></div></div>
+      <aside class="waste-side" aria-label="Waste breakdown">
+        <div><h3 class="chart-title">Recoverable waste by category</h3><p class="chart-sub">Open recommendations in view, $/month</p><div class="bars" id="chart-cat"></div></div>
+        <div><h3 class="chart-title">Spend and waste by owner</h3><p class="chart-sub">Top owners in view, $/month</p><div class="bars" id="chart-owner"></div>
+          <div class="legend"><span><i class="sw-c1"></i>Spend</span><span><i class="sw-c2"></i>Of which waste</span></div></div>
+      </aside>
+    </div>
+  </section>
+  <div class="layout">
+    <section class="card" aria-labelledby="results-title">
+      <div class="results-head">
+        <div><h2 id="results-title">Resources</h2><p class="small muted" id="count" role="status"></p></div>
+        <div class="filters" role="group" aria-label="Quick filters" id="quick">
+          <button type="button" data-quick="all" aria-pressed="true">All</button>
+          <button type="button" data-quick="labels" aria-pressed="false">Needs labels</button>
+          <button type="button" data-quick="waste" aria-pressed="false">Has waste</button>
+          <button type="button" data-quick="owner" aria-pressed="false">Check with owner</button>
+          <label class="sr-only" for="sort">Sort by</label>
+          <select id="sort"><option value="waste">Sort: savings</option><option value="cost">Sort: cost</option><option value="name">Sort: name</option></select>
+        </div>
+      </div>
+      <div class="table-wrap" role="region" aria-labelledby="results-title" tabindex="0">
+        <table>
+          <thead><tr>
+            <th scope="col"><input type="checkbox" id="select-all" aria-label="Select all shown resources"></th>
+            <th scope="col">Resource</th><th scope="col">Owner</th><th scope="col">Priority · Lifecycle</th>
+            <th scope="col">CPU · 14 days</th><th scope="col">Cost · savings /mo</th><th scope="col"><span class="sr-only">Actions</span></th>
+          </tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <p class="empty-state" id="empty" hidden></p>
+      </div>
+      <div class="more" id="rows-more"></div>
+    </section>
+    <aside class="rail">
+      <section class="card" aria-labelledby="life-title">
+        <div class="card-head"><div><h2 id="life-title">Lifecycle labels</h2><p>Resources in view by lifecycle</p></div></div>
+        <div class="card-body"><div class="stack" id="life-stack"></div><div class="legend" id="life-legend"></div></div>
+      </section>
+      <section class="card" aria-labelledby="cover-title">
+        <div class="card-head"><div><h2 id="cover-title">Coverage by account</h2><p>Scan status per account across regions</p></div></div>
+        <div class="card-body"><ul class="accounts" id="accounts"></ul></div>
+      </section>
+      <section class="card" aria-labelledby="feed-title">
+        <div class="card-head"><div><h2 id="feed-title">Agent activity</h2><p>This session, newest first</p></div></div>
+        <ol class="feed" id="feed"></ol>
+      </section>
+    </aside>
+  </div>
+</main>
+<div class="bulkbar" id="bulkbar" role="region" aria-label="Bulk actions" hidden>
+  <strong id="bulk-count"></strong>
+  <button type="button" class="primary" id="bulk-agents">${SPARK}Label with agents</button>
+  <label class="sr-only" for="bulk-life">Set lifecycle on selected</label>
+  <select id="bulk-life"><option value="">Set lifecycle…</option>${lifecycleOptions}</select>
+  <button type="button" class="ghost" id="bulk-clear">Clear</button>
+</div>
+<dialog class="modal" id="run-dialog" aria-labelledby="run-title">
+  <div class="d-head"><div><h1 id="run-title">Agent labeling run</h1><p class="small muted" id="run-sub"></p></div>
+    <form method="dialog"><button type="submit" id="run-close" autofocus>Close</button></form></div>
+  <div class="d-body">
+    <ol class="pipeline" id="pipeline" aria-label="Agent steps"></ol>
+    <p class="small muted" id="run-status" role="status"></p>
+    <div id="proposals" hidden>
+      <div class="proposal-bar">
+        <div class="filters">
+          <label class="check-label"><input type="checkbox" id="approve-all"> Approve all</label>
+          <button type="button" id="approve-high">Approve high confidence only</button>
+        </div>
+        <p class="small muted" id="proposal-summary"></p>
+      </div>
+      <div class="table-wrap boxed">
+        <table class="ptable">
+          <thead><tr><th scope="col"><span class="sr-only">Approve</span></th><th scope="col">Resource</th><th scope="col">Owner</th><th scope="col">Priority</th><th scope="col">Lifecycle</th><th scope="col">Confidence</th></tr></thead>
+          <tbody id="proposal-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="d-foot"><p class="small muted" id="approval-count" role="status"></p><button class="primary" type="button" id="apply" disabled>Save labels</button></div>
+</dialog>
+<dialog class="modal narrow" id="power-dialog" aria-labelledby="power-title">
+  <div class="d-head"><div><h1 id="power-title"></h1><p class="small muted" id="power-sub"></p></div></div>
+  <form class="d-body" id="power-form">
+    <div class="target" id="power-target"></div>
+    <ul class="checks" id="power-checks"></ul>
+    <label class="field" id="power-life-field">Lifecycle label after stopping
+      <select id="power-life"><option value="">Keep current label</option>${lifecycleOptions}</select></label>
+    <label class="field">Type the instance ID to confirm<input id="power-confirm" autocomplete="off" spellcheck="false" required></label>
+    <p class="dry" id="power-status" role="status"></p>
+  </form>
+  <div class="d-foot"><p class="small muted" id="power-foot"></p>
+    <div class="actions"><button type="button" id="power-cancel" autofocus>Cancel</button><button type="submit" form="power-form" class="danger" id="power-submit" disabled></button></div></div>
+</dialog>
+<dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
+  <div class="d-head"><div><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1><p class="meta" id="detail-id"></p></div>
+    <form method="dialog"><button type="submit" autofocus>Close</button></form></div>
+  <div class="d-body" id="detail-body"></div>
+  <form class="d-foot" id="label-form">
+    <label class="field">Owner<input id="label-owner" maxlength="120" autocomplete="off"></label>
+    <label class="field" id="label-priority-field">Priority<select id="label-priority"><option value="">Unclassified</option>${priorityOptions}</select></label>
+    <label class="field">Lifecycle<select id="label-life"><option value="">None</option>${lifecycleOptions}</select></label>
+    <button class="primary" type="submit" id="label-save">Save labels</button>
+    <p class="small muted" id="label-status" role="status"></p>
+  </form>
+</dialog>
+<div id="tip" role="presentation" hidden></div>
+<section aria-label="Notifications"><ol id="toasts" aria-live="polite"></ol></section>
+${renderMicrofrontendClient("ec2")}${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()});</script></body></html>`;
+}
+
+/** Serialized into the browser: everything below runs client-side only. */
+export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview) {
+  const { basePath, appPath, configuration } = boot;
+  const route = (path) => (basePath === "/" ? "" : basePath) + path;
+  const $ = (id) => document.getElementById(id);
+  const money = (value) => value === null || value === undefined ? "—" : "$" + Math.round(value).toLocaleString("en-US");
+  const accountLabel = new Map(configuration.accounts.map((account) => [account.profile, account.label || account.profile]));
+  const LIFE_COLORS = { delete: "var(--crit)", "recheck-6m": "var(--c1)", "check-owner": "var(--warn)", none: "var(--c0)" };
+  const TYPE_LABEL = { "ec2-instance": "EC2 instance", "ebs-volume": "EBS volume", "elastic-ip": "Elastic IP" };
+  const PAGE = 60;
+  const state = { data: null, resources: [], byKey: new Map(), query: "", parsed: null, scope: "workloads", quick: "all", sort: "waste", selected: new Set(), shown: PAGE, wasteShown: 6, feed: [], busy: new Set() };
+
+  function h(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key === "text") node.textContent = value;
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else if (key === "style") node.style.cssText = value;
+      else node.setAttribute(key, value === true ? "" : value);
+    }
+    for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(child instanceof Node ? child : String(child));
+    return node;
+  }
+  function svg(tag, attrs = {}, ...children) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
+  }
+  async function readJson(response, fallback) {
+    // Provided by the shared conversation client.
+    // eslint-disable-next-line no-undef
+    return readAgenticAppJsonResponse(response, fallback);
+  }
+  async function post(path, body, fallback) {
+    const response = await fetch(route(path), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return (await readJson(response, fallback)).data;
+  }
+
+  // ---------- Notifications and activity ----------
+  function toast(message, action) {
+    const item = h("li", {}, h("p", { text: message }), action ? h("button", { type: "button", text: action.label, onclick: () => { item.remove(); action.run(); } }) : null, h("button", { type: "button", class: "ghost", "aria-label": "Dismiss", text: "×", onclick: () => item.remove() }));
+    $("toasts").append(item);
+    setTimeout(() => item.remove(), action ? 12_000 : 6_000);
+  }
+  function activity(agent, message) {
+    state.feed.unshift({ agent, message, at: new Date() });
+    state.feed = state.feed.slice(0, 30);
+    renderFeed();
+  }
+  function renderFeed() {
+    const time = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    $("feed").replaceChildren(...(state.feed.length ? state.feed : [{ agent: "—", message: "No agent activity yet in this session.", at: null }]).map((entry) =>
+      h("li", {}, h("span", { class: "avatar", "aria-hidden": "true", text: entry.agent.slice(0, 2).toUpperCase() }), h("div", {}, h("p", {}, h("strong", { text: entry.agent === "—" ? "" : entry.agent + " " }), entry.message), entry.at ? h("time", { datetime: entry.at.toISOString(), text: time.format(entry.at) }) : null))));
+  }
+  function setAgent(name, busy) {
+    if (busy) state.busy.add(name); else state.busy.delete(name);
+    renderAgents();
+  }
+  function renderAgents() {
+    $("agents").replaceChildren(...["Inventory agent", "Waste agent", "Labeling agent", "Priority agent"].map((name) =>
+      h("span", { class: "agent-chip", "data-busy": state.busy.has(name) || null }, h("span", { class: "dot", "aria-hidden": "true" }), name)));
+  }
+
+  // ---------- Data model ----------
+  function normalize(data) {
+    const findings = new Map();
+    for (const finding of data.findings) {
+      const key = finding.resource.accountId + ":" + finding.resource.region + ":" + finding.resource.resourceId;
+      findings.set(key, [...(findings.get(key) || []), finding]);
+    }
+    const ownerKeys = data.ownerTagKeys.map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    const tagOwner = (tags) => tags?.find((tag) => ownerKeys.includes(tag.key.toLowerCase().replace(/[^a-z0-9]/g, "")) && tag.value.trim())?.value.trim() || null;
+    const common = (row, type, resourceId, extra) => {
+      const key = row.accountId + ":" + row.region + ":" + resourceId;
+      const labels = row.workloadLabels || null;
+      const labelOwner = labels?.owner || null;
+      const owner = labelOwner || tagOwner(row.tags);
+      const list = (findings.get(key) || []).sort((a, b) => (b.savingsUsd || 0) - (a.savingsUsd || 0));
+      return { key, type, resourceId, name: row.name || null, accountId: row.accountId, profile: row.profile, region: row.region, tags: row.tags || [],
+        owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null, lifecycle: labels?.lifecycle || null, reviewAt: labels?.reviewAt || null, labelRevision: labels?.revision || null,
+        findings: list, savings: list.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0), ...extra };
+    };
+    const resources = [
+      ...data.instances.filter((row) => row.state !== "terminated").map((row) => common(row, "ec2-instance", row.instanceId, {
+        state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
+        launchTime: row.launchTime, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
+        monthly: row.state === "running" && Number.isFinite(row.pricing?.hourlyUsd) ? row.pricing.hourlyUsd * 730 : row.state === "running" ? null : 0, priced: Number.isFinite(row.pricing?.hourlyUsd) })),
+      ...data.volumes.map((row) => common(row, "ebs-volume", row.volumeId, { state: row.state, sizeGiB: row.sizeGiB, volumeType: row.volumeType, createdAt: row.createdAt, monthly: row.findings?.[0]?.monthlyUsd ?? null })),
+      ...data.addresses.filter((row) => !row.associated).map((row) => common(row, "elastic-ip", row.allocationId, { name: row.publicIp, state: "unassociated", monthly: 3.6 })),
+    ];
+    for (const resource of resources) if (resource.type !== "ec2-instance") resource.monthly = resource.findings[0]?.monthlyUsd ?? resource.monthly;
+    state.resources = resources;
+    state.byKey = new Map(resources.map((resource) => [resource.key, resource]));
+    state.proposals = new Map(data.proposals.map((proposal) => [proposal.id, proposal]));
+  }
+
+  // ---------- Search ----------
+  const SUGGESTIONS = ["idle", "waste over $100", "no owner", "stopped over 30 days", "unattached volumes", "lifecycle delete", "gpu"];
+  function parseQuery(raw) {
+    const parsed = { types: new Set(), regions: new Set(), accounts: new Set(), priorities: new Set(), lifecycles: new Set(), flags: new Set(), states: new Set(), minWaste: null, owner: null, terms: [] };
+    let q = " " + raw.toLowerCase().trim() + " ";
+    const take = (pattern, fn) => { q = q.replace(pattern, (...match) => { fn(...match); return " "; }); };
+    take(/\b(?:waste|savings?)\s*(?:over|above|>|more than)\s*\$?(\d+(?:\.\d+)?)/g, (_, amount) => { parsed.minWaste = Number(amount); });
+    take(/\b(?:owned by|owner[:=]?)\s+([\w.@+-]+)/g, (_, owner) => { parsed.owner = owner; });
+    take(/\b(?:no|without|missing)\s+owners?\b|\bunowned\b/g, () => parsed.flags.add("noOwner"));
+    take(/\b(?:no|without|missing)\s+priority\b|\bunclassified\b/g, () => parsed.flags.add("noPriority"));
+    take(/\b(?:no|without|missing)\s+lifecycle\b/g, () => parsed.flags.add("noLifecycle"));
+    take(/\b(?:lifecycle\s+)?(delete|recheck(?:\s+in\s+6\s+months)?|check\s+with\s+owner)\b/g, (_, value) => parsed.lifecycles.add(value.startsWith("delete") ? "delete" : value.startsWith("recheck") ? "recheck-6m" : "check-owner"));
+    take(/\bstopped\s+(?:over|for|more than)\s+(\d+)\s*days?\b|\blong[- ]stopped\b/g, () => parsed.flags.add("stoppedLong"));
+    take(/\b(non[- ]?essential|essential|critical)\b/g, (_, value) => parsed.priorities.add(value.replace(/[- ]/g, "") === "nonessential" ? "non-essential" : value));
+    take(/\b(idle|oversized|wasteful|waste|gpu)\b/g, (_, value) => parsed.flags.add(value === "wasteful" ? "waste" : value));
+    take(/\b(running|stopped|pending|stopping)\b/g, (_, value) => parsed.states.add(value));
+    take(/\b(?:unattached\s+)?(volumes?|ebs|disks?)\b/g, () => parsed.types.add("ebs-volume"));
+    take(/\b(?:elastic\s+ips?|eips?|ip\s+addresses|addresses)\b/g, () => parsed.types.add("elastic-ip"));
+    take(/\b(?:ec2|instances?|vms?|servers?)\b/g, () => parsed.types.add("ec2-instance"));
+    for (const region of configuration.regions) take(new RegExp("\\b" + region + "\\b", "g"), () => parsed.regions.add(region));
+    for (const account of configuration.accounts) {
+      const label = String(account.label || account.profile).toLowerCase();
+      for (const name of new Set([account.profile.toLowerCase(), label, account.accountId])) if (name) take(new RegExp("(?:^|\\s)" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?=\\s)", "g"), () => parsed.accounts.add(account.profile));
+    }
+    take(/\b(in|on|with|and|the|show|me|find|all|any|over|resources?|accounts?|account|region)\b/g, () => {});
+    parsed.terms = q.split(/\s+/).filter(Boolean);
+    return parsed;
+  }
+  function interpretChips(parsed) {
+    const chips = [];
+    const add = (label) => chips.push(h("span", { class: "tok", text: label }));
+    parsed.types.forEach((type) => add(TYPE_LABEL[type]));
+    parsed.states.forEach((value) => add("state " + value));
+    parsed.regions.forEach((value) => add(value));
+    parsed.accounts.forEach((value) => add("account " + accountLabel.get(value)));
+    parsed.priorities.forEach((value) => add("priority " + PRIORITIES[value]));
+    parsed.lifecycles.forEach((value) => add("lifecycle " + LIFECYCLES[value]));
+    const flagLabels = { noOwner: "no owner", noPriority: "no priority", noLifecycle: "no lifecycle", idle: "idle", oversized: "oversized", waste: "has waste", gpu: "GPU", stoppedLong: "stopped 30+ days" };
+    parsed.flags.forEach((flag) => add(flagLabels[flag]));
+    if (parsed.minWaste !== null) add("savings ≥ " + money(parsed.minWaste));
+    if (parsed.owner) add("owner " + parsed.owner);
+    parsed.terms.forEach((term) => add("“" + term + "”"));
+    return chips;
+  }
+  const textIndex = new WeakMap();
+  function haystack(resource) {
+    if (!textIndex.has(resource)) textIndex.set(resource, [resource.resourceId, resource.name, resource.owner, resource.instanceType, resource.platform, resource.region, accountLabel.get(resource.profile), resource.accountId, ...resource.tags.flatMap((tag) => [tag.key, tag.value])].filter(Boolean).join(" ").toLowerCase());
+    return textIndex.get(resource);
+  }
+  function matches(resource, parsed) {
+    if (state.scope === "ec2" && resource.type !== "ec2-instance") return false;
+    if (parsed.types.size && !parsed.types.has(resource.type)) return false;
+    if (parsed.states.size && !parsed.states.has(resource.state)) return false;
+    if (parsed.regions.size && !parsed.regions.has(resource.region)) return false;
+    if (parsed.accounts.size && !parsed.accounts.has(resource.profile)) return false;
+    if (parsed.priorities.size && !parsed.priorities.has(resource.priority)) return false;
+    if (parsed.lifecycles.size && !parsed.lifecycles.has(resource.lifecycle)) return false;
+    const kinds = new Set(resource.findings.map((finding) => finding.kind));
+    for (const flag of parsed.flags) {
+      if (flag === "noOwner" && resource.owner) return false;
+      if (flag === "noPriority" && (resource.type !== "ec2-instance" || resource.priority)) return false;
+      if (flag === "noLifecycle" && resource.lifecycle) return false;
+      if (flag === "idle" && !kinds.has("idle")) return false;
+      if (flag === "oversized" && !kinds.has("oversized")) return false;
+      if (flag === "stoppedLong" && !kinds.has("stopped-long")) return false;
+      if (flag === "waste" && !resource.findings.length) return false;
+      if (flag === "gpu" && !resource.gpu) return false;
+    }
+    if (parsed.minWaste !== null && resource.savings < parsed.minWaste) return false;
+    if (parsed.owner && !String(resource.owner || "").toLowerCase().includes(parsed.owner)) return false;
+    const text = haystack(resource);
+    return parsed.terms.every((term) => text.includes(term));
+  }
+  function quickMatch(resource) {
+    if (state.quick === "labels") return !resource.owner || !resource.lifecycle || (resource.type === "ec2-instance" && !resource.priority);
+    if (state.quick === "waste") return resource.findings.length > 0;
+    if (state.quick === "owner") return resource.lifecycle === "check-owner";
+    return true;
+  }
+  function view() {
+    const parsed = state.parsed || parseQuery("");
+    const rows = state.resources.filter((resource) => matches(resource, parsed));
+    return { parsed, rows, table: rows.filter(quickMatch).sort(sorter()) };
+  }
+  function sorter() {
+    if (state.sort === "name") return (a, b) => (a.name || a.resourceId).localeCompare(b.name || b.resourceId);
+    if (state.sort === "cost") return (a, b) => (b.monthly || 0) - (a.monthly || 0);
+    return (a, b) => b.savings - a.savings || (b.monthly || 0) - (a.monthly || 0);
+  }
+
+  // ---------- Rendering ----------
+  function render() {
+    if (!state.data) return;
+    const current = view();
+    $("interpret").replaceChildren(...(state.query ? [h("span", { class: "spark", text: "Showing" }), ...interpretChips(current.parsed), h("span", { text: current.rows.length.toLocaleString("en-US") + " matches" })] : []));
+    renderKpis(current.rows);
+    renderWaste(current.rows);
+    renderTable(current.table);
+    renderLifecycle(current.rows);
+    renderAccounts();
+    renderBulk();
+  }
+  function tile(title, value, sub, extra, accent) {
+    return h("article", { class: "card tile" + (accent ? " accent" : "") }, h("h2", { text: title }), h("p", { class: "value num" }, value), sub ? h("p", { class: "sub", text: sub }) : null, extra || null);
+  }
+  function meter(label, part, total) {
+    const percent = total ? Math.round((part / total) * 100) : 0;
+    return h("div", {}, h("span", { text: label }), h("span", { class: "meter", role: "img", "aria-label": label + " " + percent + "%" }, h("span", { style: "width:" + percent + "%" })), h("span", { class: "num", text: percent + "%" }));
+  }
+  function renderKpis(rows) {
+    const instances = rows.filter((row) => row.type === "ec2-instance");
+    const running = instances.filter((row) => row.state === "running");
+    const spend = rows.reduce((sum, row) => sum + (row.monthly || 0), 0);
+    const unpriced = running.filter((row) => !row.priced).length;
+    const waste = rows.reduce((sum, row) => sum + row.savings, 0);
+    const owned = rows.filter((row) => row.owner).length;
+    const prioritized = instances.filter((row) => row.priority).length;
+    const lifecycled = rows.filter((row) => row.lifecycle).length;
+    $("kpis").replaceChildren(
+      tile("Monthly spend in view", h("span", { text: money(spend) }), "On-demand list price" + (unpriced ? "; " + unpriced + " running instances unpriced" : "")),
+      tile("Recoverable waste", h("span", { text: money(waste) }, h("small", { text: " /mo" })), spend ? Math.round((waste / Math.max(spend, waste)) * 100) + "% of spend in view" : "From open findings", null, true),
+      tile("Resources tracked", h("span", { text: rows.length.toLocaleString("en-US") }), running.length + " running · " + instances.filter((row) => row.state === "stopped").length + " stopped instances · " + (rows.length - instances.length) + " orphaned"),
+      tile("Label coverage", h("span", { text: rows.length ? Math.round((owned / rows.length) * 100) + "%" : "—" }, h("small", { text: " owned" })), null,
+        h("div", { class: "coverage" }, meter("Owner", owned, rows.length), meter("Priority", prioritized, instances.length), meter("Lifecycle", lifecycled, rows.length))),
+    );
+  }
+  function wasteCard(finding) {
+    const resource = state.byKey.get(finding.resource.accountId + ":" + finding.resource.region + ":" + finding.resource.resourceId);
+    const level = finding.confidence >= 0.85 ? "high" : finding.confidence >= 0.65 ? "medium" : "low";
+    const actions = [];
+    if (resource && canPower(resource) && finding.action === "stop" && resource.state === "running") actions.push(h("button", { type: "button", class: "danger", onclick: () => openPower(resource, "stop") }, "Stop instance"));
+    if (resource && !resource.lifecycle) actions.push(h("button", { type: "button", onclick: () => startRun([resource]) }, SPARK_NODE(), "Label with agents"));
+    if (resource) actions.push(h("button", { type: "button", class: "ghost", onclick: () => openDetail(resource) }, "Details"));
+    return h("article", { class: "rec" },
+      h("div", { class: "rec-top" }, h("div", {}, h("p", { class: "rec-cat", text: finding.title }), h("h3", { text: finding.resource.name || finding.resource.resourceId })),
+        h("div", { class: "rec-save" }, h("strong", { class: "num", text: finding.savingsUsd ? money(finding.savingsUsd) : "—" }), h("span", { text: finding.savingsUsd ? "per month" : "savings unknown" }))),
+      h("p", { class: "rec-res small muted", text: [TYPE_LABEL[finding.resource.type], finding.resource.resourceId, accountLabel.get(finding.resource.profile), finding.resource.region].join(" · ") }),
+      h("p", { class: "rec-detail", text: finding.evidence.join(" ") }),
+      h("div", { class: "conf" }, h("span", { class: "pill", "data-level": level, text: level + " confidence" }), h("span", { text: resource?.lifecycle ? "Lifecycle: " + LIFECYCLES[resource.lifecycle] : "Suggests " + LIFECYCLES[finding.lifecycle] })),
+      actions.length ? h("div", { class: "actions" }, actions) : null);
+  }
+  function SPARK_NODE() {
+    return svg("svg", { viewBox: "0 0 24 24", class: "i", "aria-hidden": "true" }, svg("path", { d: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" }));
+  }
+  function renderWaste(rows) {
+    const findings = rows.flatMap((row) => row.findings).sort((a, b) => (b.savingsUsd || 0) - (a.savingsUsd || 0));
+    const total = findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0);
+    $("waste-big").replaceChildren(money(total), h("small", { text: " /mo" }));
+    $("waste-meta").textContent = findings.length + " recommendations · " + findings.filter((finding) => finding.confidence >= 0.85).length + " high confidence";
+    const scanning = state.data.scanning && !findings.length;
+    $("waste-cards").replaceChildren(...(findings.length ? findings.slice(0, state.wasteShown).map(wasteCard) : [h("p", { class: "empty-state", text: scanning ? "The waste agent is scanning CloudWatch, EBS and Elastic IPs…" : "No waste found in this view." })]));
+    $("waste-more").replaceChildren(...(findings.length > state.wasteShown ? [h("button", { type: "button", onclick: () => { state.wasteShown += 12; render(); } }, "Show " + Math.min(12, findings.length - state.wasteShown) + " more of " + findings.length)] : []));
+    const categories = new Map();
+    for (const finding of findings) categories.set(finding.title, (categories.get(finding.title) || 0) + (finding.savingsUsd || 0));
+    const maxCategory = Math.max(1, ...categories.values());
+    $("chart-cat").replaceChildren(...[...categories].sort((a, b) => b[1] - a[1]).map(([label, value]) =>
+      barRow(label, [{ value, color: "var(--c2)", label: "Waste" }], maxCategory, money(value))));
+    const owners = new Map();
+    for (const row of rows) {
+      const owner = row.owner || "Unowned";
+      const entry = owners.get(owner) || { spend: 0, waste: 0 };
+      entry.spend += row.monthly || 0; entry.waste += row.savings;
+      owners.set(owner, entry);
+    }
+    const top = [...owners].sort((a, b) => b[1].spend - a[1].spend).slice(0, 6);
+    const maxOwner = Math.max(1, ...top.map(([, value]) => Math.max(value.spend, value.waste)));
+    $("chart-owner").replaceChildren(...top.map(([owner, value]) => barRow(owner, [
+      { value: Math.max(0, value.spend - value.waste), color: "var(--c1)", label: "Spend" },
+      { value: Math.min(value.waste, Math.max(value.spend, value.waste)), color: "var(--c2)", label: "Waste" },
+    ], maxOwner, money(value.spend))));
+  }
+  function barRow(label, segments, max, valueText) {
+    const track = h("span", { class: "track", "aria-hidden": "true" }, ...segments.filter((segment) => segment.value > 0).map((segment) => h("span", { style: "width:" + Math.max(0.5, (segment.value / max) * 100) + "%;background:" + segment.color })));
+    const row = h("div", { class: "bar-row", role: "img", "aria-label": label + ": " + segments.map((segment) => segment.label + " " + money(segment.value)).join(", ") }, h("span", { class: "lab", text: label }), track, h("span", { class: "val", text: valueText }));
+    row.addEventListener("pointermove", (event) => showTip(event, label + " · " + segments.map((segment) => segment.label + " " + money(segment.value)).join(" · ")));
+    row.addEventListener("pointerleave", hideTip);
+    return row;
+  }
+  function showTip(event, text) { const tip = $("tip"); tip.textContent = text; tip.hidden = false; tip.style.left = Math.min(innerWidth - 270, event.clientX + 14) + "px"; tip.style.top = event.clientY + 14 + "px"; }
+  function hideTip() { $("tip").hidden = true; }
+  function sparkline(usage) {
+    if (!usage?.daily?.length) return h("span", { class: "faint", text: "No CPU data" });
+    const values = usage.daily; const width = 84; const height = 22; const max = Math.max(10, ...values);
+    const points = values.map((value, index) => [(index / Math.max(1, values.length - 1)) * width, height - (value / max) * height]);
+    const line = svg("svg", { viewBox: "0 0 " + width + " " + height, width, height, class: "spark-line", "aria-hidden": "true" },
+      svg("polyline", { points: points.map((point) => point.join(",")).join(" "), fill: "none", stroke: "var(--c1)", "stroke-width": "2", "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    return h("span", { class: "usage" }, line, h("span", { text: "avg " + usage.avgCpu + "%" + (usage.peakCpu !== null ? " · peak " + Math.round(usage.peakCpu) + "%" : "") }));
+  }
+  function priorityBadge(resource) {
+    if (resource.type !== "ec2-instance") return null;
+    return resource.priority ? h("span", { class: "badge", "data-priority": resource.priority, text: PRIORITIES[resource.priority] }) : h("span", { class: "badge empty", text: "No priority" });
+  }
+  function lifecycleBadge(resource) {
+    if (!resource.lifecycle) return h("span", { class: "badge empty", text: "No lifecycle" });
+    return h("span", { class: "life" }, h("i", { style: "background:" + LIFE_COLORS[resource.lifecycle] }), LIFECYCLES[resource.lifecycle] + (resource.reviewAt ? " · " + resource.reviewAt : ""));
+  }
+  function stateBadge(resource) {
+    return h("span", { class: "state", "data-state": resource.state }, h("i", { "aria-hidden": "true" }), resource.state);
+  }
+  function canPower(resource) {
+    return resource.type === "ec2-instance" && state.data.canManagePower && state.data.powerProfiles.includes(resource.profile);
+  }
+  function renderTable(rows) {
+    const visible = rows.slice(0, state.shown);
+    $("count").textContent = rows.length.toLocaleString("en-US") + " resources" + (rows.length > visible.length ? ", showing " + visible.length : "");
+    $("empty").hidden = rows.length > 0;
+    $("empty").textContent = state.data.scanning && !state.resources.length ? "Agents are scanning your accounts. Resources appear as each account and region finishes." : "No matches. Try a broader search.";
+    $("rows").replaceChildren(...visible.map((resource) => {
+      const selected = state.selected.has(resource.key);
+      const actions = [];
+      if (canPower(resource) && resource.state === "running") actions.push(h("button", { type: "button", class: "danger", onclick: () => openPower(resource, "stop") }, "Stop"));
+      if (canPower(resource) && resource.state === "stopped") actions.push(h("button", { type: "button", onclick: () => openPower(resource, "resume") }, "Start"));
+      return h("tr", { "data-selected": selected || null },
+        h("td", {}, h("input", { type: "checkbox", checked: selected, "aria-label": "Select " + (resource.name || resource.resourceId), onchange: (event) => { if (event.target.checked) state.selected.add(resource.key); else state.selected.delete(resource.key); render(); } })),
+        h("th", { scope: "row" }, h("div", { class: "rname" }, h("button", { type: "button", onclick: () => openDetail(resource), text: resource.name || resource.resourceId }),
+          h("span", { class: "meta", text: [TYPE_LABEL[resource.type], resource.instanceType || (resource.sizeGiB ? resource.sizeGiB + " GiB " + resource.volumeType : null), accountLabel.get(resource.profile), resource.region].filter(Boolean).join(" · ") }), stateBadge(resource))),
+        h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner ? h("span", { text: resource.owner }) : h("span", { class: "flag", text: "⚑ No owner" }), resource.owner ? h("span", { class: "meta", text: resource.ownerSource === "label" ? "Label" : "AWS tag" }) : null)),
+        h("td", { "data-label": "Labels" }, h("div", { class: "tags-cell" }, priorityBadge(resource), lifecycleBadge(resource))),
+        h("td", { "data-label": "CPU" }, resource.type === "ec2-instance" ? (resource.state === "running" ? sparkline(resource.usage) : h("span", { class: "faint", text: "Not running" })) : h("span", { class: "faint", text: "—" })),
+        h("td", { "data-label": "Cost" }, h("div", { class: "cost-cell" }, h("span", { class: "num", text: resource.monthly === null ? "Unpriced" : money(resource.monthly) }), resource.savings ? h("span", { class: "save num", text: "save " + money(resource.savings) }) : null)),
+        h("td", {}, h("div", { class: "row-actions" }, actions)));
+    }));
+    $("rows-more").replaceChildren(...(rows.length > state.shown ? [h("button", { type: "button", onclick: () => { state.shown += PAGE * 2; render(); } }, "Show more")] : []));
+    const all = $("select-all");
+    all.checked = visible.length > 0 && visible.every((resource) => state.selected.has(resource.key));
+    all.indeterminate = !all.checked && visible.some((resource) => state.selected.has(resource.key));
+    all.onchange = () => { for (const resource of visible) { if (all.checked) state.selected.add(resource.key); else state.selected.delete(resource.key); } render(); };
+  }
+  function renderLifecycle(rows) {
+    const counts = { delete: 0, "recheck-6m": 0, "check-owner": 0, none: 0 };
+    for (const row of rows) counts[row.lifecycle || "none"] += 1;
+    const total = rows.length || 1;
+    const labels = { ...LIFECYCLES, none: "No lifecycle" };
+    $("life-stack").replaceChildren(...Object.entries(counts).filter(([, count]) => count).map(([key, count]) => {
+      const part = h("span", { style: "flex:" + count + ";background:" + LIFE_COLORS[key], "aria-label": labels[key] + " " + count, role: "img" }, count / total > 0.08 ? String(count) : "");
+      part.addEventListener("pointermove", (event) => showTip(event, labels[key] + ": " + count)); part.addEventListener("pointerleave", hideTip);
+      part.addEventListener("click", () => { setQuery(key === "none" ? "no lifecycle" : "lifecycle " + (key === "delete" ? "delete" : key === "recheck-6m" ? "recheck" : "check with owner")); });
+      return part;
+    }));
+    $("life-legend").replaceChildren(...Object.entries(counts).map(([key, count]) => h("span", {}, h("i", { style: "background:" + LIFE_COLORS[key] }), labels[key] + " " + count)));
+  }
+  function renderAccounts() {
+    const byProfile = new Map();
+    for (const scope of state.data.scopes) {
+      const entry = byProfile.get(scope.profile) || { scopes: [], instances: 0 };
+      entry.scopes.push(scope); entry.instances += scope.instanceCount;
+      byProfile.set(scope.profile, entry);
+    }
+    $("accounts").replaceChildren(...[...byProfile].map(([profile, entry]) => {
+      const ready = entry.scopes.filter((scope) => scope.status === "ready").length;
+      const failed = entry.scopes.filter((scope) => ["error", "stale"].includes(scope.status));
+      const status = failed.length ? "warn" : ready === entry.scopes.length ? "ok" : "busy";
+      const note = failed.length ? failed.map((scope) => scope.region + ": " + scope.error).join("; ") : entry.scopes.flatMap((scope) => scope.warnings).slice(0, 2).join(" ");
+      return h("li", { "data-status": status, title: note || null }, h("span", { class: "ck", "data-level": status === "ok" ? "ok" : status === "warn" ? "warn" : "info", "aria-hidden": "true", text: status === "ok" ? "✓" : status === "warn" ? "!" : "…" }),
+        h("span", {}, h("strong", { text: accountLabel.get(profile) }), h("span", { class: "meta", text: " " + entry.instances + " instances · " + ready + "/" + entry.scopes.length + " regions" + (state.data.powerProfiles.includes(profile) ? " · stop enabled" : "") })),
+        note ? h("span", { class: "meta warnline", text: note }) : null);
+    }));
+  }
+  function renderBulk() {
+    const count = state.selected.size;
+    $("bulkbar").hidden = count === 0;
+    $("bulk-count").textContent = count + " selected";
+    $("bulk-life").disabled = !state.data.canEditLabels;
+  }
+  function renderScan() {
+    const data = state.data;
+    if (!data) { $("scan").textContent = "Connecting…"; return; }
+    const ready = data.scopes.filter((scope) => ["ready", "stale"].includes(scope.status)).length;
+    const time = data.completedAt ? new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(data.completedAt)) : null;
+    $("scan").replaceChildren(data.scanning ? h("span", { class: "pulse", "aria-hidden": "true" }) : "", data.scanning ? "Scanning " + ready + "/" + data.scopes.length + " account regions" : time ? "Scanned at " + time : "Waiting for first scan", " ",
+      h("button", { type: "button", class: "ghost small", disabled: data.scanning || null, onclick: () => load(true) }, "Rescan"));
+    setAgent("Inventory agent", data.scanning);
+    setAgent("Waste agent", data.scanning);
+  }
+
+  // ---------- Loading ----------
+  let pollTimer;
+  async function load(refresh = false) {
+    clearTimeout(pollTimer);
+    try {
+      const response = await fetch(route("/api/overview" + (refresh ? "?refresh=1" : "")), { credentials: "same-origin", headers: { accept: "application/json" } });
+      const payload = await readJson(response, "The AWS overview is unavailable.");
+      const wasScanning = state.data?.scanning;
+      state.data = payload.data;
+      normalize(state.data);
+      $("banner").hidden = true;
+      if (state.data.labelStatus === "unavailable") { $("banner").hidden = false; $("banner").textContent = "Shared labels could not be read. Owner, priority and lifecycle labels may be missing."; }
+      if (refresh) activity("Inventory agent", "started a fresh scan of " + state.data.scopes.length + " account regions.");
+      if (wasScanning && !state.data.scanning) activity("Waste agent", "found " + state.data.findings.length + " recommendations worth " + money(state.data.findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0)) + "/month.");
+      renderScan(); render();
+      if (state.data.scanning) pollTimer = setTimeout(() => load(false), 5000);
+    } catch (error) {
+      $("banner").hidden = false; $("banner").textContent = error.message;
+      pollTimer = setTimeout(() => load(false), 15_000);
+    }
+  }
+
+  // ---------- Detail sheet ----------
+  let detailResource;
+  function cpuChart(usage) {
+    if (!usage?.daily?.length) return h("p", { class: "muted small", text: "No CloudWatch CPU data for the last 14 days." });
+    const width = 460; const height = 140; const pad = 24; const max = Math.max(10, Math.ceil(Math.max(...usage.daily) / 10) * 10);
+    const step = (width - pad) / usage.daily.length;
+    const bars = usage.daily.map((value, index) => {
+      const barHeight = Math.max(1, (value / max) * (height - 22));
+      const bar = svg("rect", { x: pad + index * step + 1, y: height - 18 - barHeight, width: Math.max(2, step - 3), height: barHeight, rx: 3, fill: "var(--c1)" });
+      bar.append(svg("title", {}, "Day " + (index + 1) + ": " + value + "% average CPU"));
+      return bar;
+    });
+    const grid = [0, max / 2, max].map((value) => [svg("line", { x1: pad, x2: width, y1: height - 18 - (value / max) * (height - 22), y2: height - 18 - (value / max) * (height - 22), stroke: "var(--line)", "stroke-width": 1 }), svg("text", { x: 0, y: height - 14 - (value / max) * (height - 22), fill: "var(--muted)", "font-size": 10 }, value + "%")]).flat();
+    return h("div", { class: "chart" }, svg("svg", { viewBox: "0 0 " + width + " " + height, role: "img", "aria-label": "Daily average CPU over " + usage.daily.length + " days: average " + usage.avgCpu + "%, highest day " + usage.maxDailyAvg + "%" }, ...grid, ...bars),
+      h("p", { class: "small muted", text: "Daily average CPU. Mean " + usage.avgCpu + "%, busiest day " + usage.maxDailyAvg + "%" + (usage.peakCpu !== null ? ", peak " + usage.peakCpu + "%." : ".") }));
+  }
+  function openDetail(resource) {
+    detailResource = resource;
+    $("detail-kind").textContent = TYPE_LABEL[resource.type] + " · " + accountLabel.get(resource.profile) + " · " + resource.region;
+    $("detail-title").textContent = resource.name || resource.resourceId;
+    $("detail-id").textContent = resource.resourceId + " · account " + resource.accountId;
+    const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
+      resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
+      resource.platform ? ["Platform", [resource.platform, resource.osVersion].filter(Boolean).join(" · ")] : null,
+      resource.sizeGiB ? ["Volume", resource.sizeGiB + " GiB " + resource.volumeType] : null,
+      resource.launchTime ? ["Launched", resource.launchTime.slice(0, 10)] : null,
+      resource.stoppedAt ? ["Stopped", resource.stoppedAt.slice(0, 10)] : null,
+      ["Monthly cost", resource.monthly === null ? "Unpriced" : money(resource.monthly) + " on-demand"],
+      resource.lifecycle ? ["Lifecycle", LIFECYCLES[resource.lifecycle] + (resource.reviewAt ? ", review on " + resource.reviewAt : "")] : null].filter(Boolean);
+    const body = [h("dl", { class: "kv" }, ...facts.flatMap(([key, value]) => [h("dt", { text: key }), h("dd", { text: value })]))];
+    for (const finding of resource.findings) body.push(h("div", { class: "rec-box" }, h("strong", { text: finding.title + (finding.savingsUsd ? " · save " + money(finding.savingsUsd) + "/mo" : "") }), h("p", { class: "small", text: finding.evidence.join(" ") }), h("p", { class: "small muted", text: "Rule: " + finding.rule })));
+    if (resource.type === "ec2-instance") body.push(h("section", { class: "section" }, h("h2", { text: "CPU · last 14 days" }), cpuChart(resource.usage)));
+    const actions = [];
+    if (canPower(resource) && resource.state === "running") actions.push(h("button", { type: "button", class: "danger", onclick: () => openPower(resource, "stop") }, "Stop instance"));
+    if (canPower(resource) && resource.state === "stopped") actions.push(h("button", { type: "button", onclick: () => openPower(resource, "resume") }, "Start instance"));
+    if (resource.type === "ec2-instance") actions.push(h("button", { type: "button", onclick: () => startRun([resource]) }, SPARK_NODE(), "Ask agents for labels"));
+    if (resource.type === "ec2-instance" && !canPower(resource)) body.push(h("p", { class: "small muted", text: state.data.powerProfiles.includes(resource.profile) ? "Your access does not include instance power controls." : "Stop and start are available only in non-production accounts." }));
+    if (actions.length) body.push(h("div", { class: "actions" }, actions));
+    if (resource.tags.length) body.push(h("details", {}, h("summary", { class: "small muted", text: resource.tags.length + " AWS tags" }), h("dl", { class: "kv small" }, ...resource.tags.flatMap((tag) => [h("dt", { text: tag.key }), h("dd", { text: tag.value })]))));
+    $("detail-body").replaceChildren(...body);
+    $("label-owner").value = resource.ownerSource === "label" ? resource.owner : "";
+    $("label-owner").placeholder = resource.ownerSource === "tag" ? resource.owner + " (from AWS tag)" : "Team or person";
+    $("label-priority-field").hidden = resource.type !== "ec2-instance";
+    $("label-priority").value = resource.priority || "";
+    $("label-life").value = resource.lifecycle || "";
+    const editable = state.data.canEditLabels;
+    for (const id of ["label-owner", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
+    $("label-status").textContent = editable ? "" : state.data.labelStatus === "disabled" ? "Shared labels are not configured." : "Your access does not include label editing.";
+    if (!$("detail").open) $("detail").showModal();
+  }
+  $("label-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const resource = detailResource; if (!resource) return;
+    const item = itemFor(resource);
+    const owner = $("label-owner").value.trim();
+    if ((owner || null) !== (resource.ownerSource === "label" ? resource.owner : null)) item.owner = owner || null;
+    if (($("label-life").value || null) !== resource.lifecycle) item.lifecycle = $("label-life").value || null;
+    if (resource.type === "ec2-instance" && ($("label-priority").value || null) !== resource.priority) Object.assign(item, { priority: $("label-priority").value || null, priorityRevision: resource.priorityRevision });
+    if (!["owner", "lifecycle", "priority"].some((key) => Object.hasOwn(item, key))) { $("label-status").textContent = "Nothing changed."; return; }
+    if (item.priority === null && !resource.priorityRevision) delete item.priority;
+    $("label-save").disabled = true; $("label-status").textContent = "Saving…";
+    const [result] = await saveLabels([item]);
+    $("label-save").disabled = false;
+    $("label-status").textContent = result?.error || "Saved.";
+    if (!result?.error) { render(); openDetail(state.byKey.get(resource.key)); }
+  });
+
+  // ---------- Label saving ----------
+  function itemFor(resource) {
+    return { profile: resource.profile, region: resource.region, accountId: resource.accountId, resourceId: resource.resourceId, revision: resource.labelRevision };
+  }
+  async function saveLabels(items) {
+    const results = [];
+    for (let offset = 0; offset < items.length; offset += 50) {
+      try {
+        const data = await post("/api/workload-priority", { kind: "labels", items: items.slice(offset, offset + 50) }, "Labels could not be saved.");
+        results.push(...data.results);
+      } catch (error) {
+        results.push(...items.slice(offset, offset + 50).map((item) => ({ ...item, error: error.message })));
+      }
+    }
+    for (const result of results) {
+      const resource = state.byKey.get(result.accountId + ":" + result.region + ":" + result.resourceId);
+      if (!resource || result.error) continue;
+      if (result.labels) {
+        Object.assign(resource, { lifecycle: result.labels.lifecycle, reviewAt: result.labels.reviewAt, labelRevision: result.labels.revision });
+        if (result.labels.owner) Object.assign(resource, { owner: result.labels.owner, ownerSource: "label" });
+        else if (resource.ownerSource === "label") Object.assign(resource, { owner: null, ownerSource: null });
+      }
+      if (Object.hasOwn(result, "priority")) Object.assign(resource, { priority: result.priority?.value || null, priorityRevision: result.priority?.revision || null });
+      textIndex.delete(resource);
+    }
+    return results;
+  }
+  $("bulk-life").addEventListener("change", async () => {
+    const value = $("bulk-life").value; if (!value) return;
+    const items = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean).map((resource) => ({ ...itemFor(resource), lifecycle: value }));
+    $("bulk-life").disabled = true;
+    const results = await saveLabels(items);
+    $("bulk-life").value = "";
+    const failed = results.filter((result) => result.error);
+    toast("Set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources" + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
+    activity("Labeling agent", "set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources.");
+    render();
+  });
+  $("bulk-clear").addEventListener("click", () => { state.selected.clear(); render(); });
+  $("bulk-agents").addEventListener("click", () => startRun([...state.selected].map((key) => state.byKey.get(key)).filter(Boolean)));
+  $("waste-agents").addEventListener("click", () => startRun(view().rows));
+
+  // ---------- Agent labeling run ----------
+  let run;
+  const STEPS = [["inventory", "Inventory agent", "Read live resources and tags"], ["waste", "Waste agent", "Match CPU, EBS and IP findings"], ["owner", "Labeling agent", "Owner from tags and name patterns"], ["priority", "Priority agent", "EC2 agent reviews unclear priorities"], ["review", "You", "Approve, edit and save"]];
+  function setStep(key, status, detail) { run.steps[key] = { status, detail }; renderSteps(); }
+  function renderSteps() {
+    $("pipeline").replaceChildren(...STEPS.map(([key, agent, label]) => {
+      const step = run.steps[key] || { status: "waiting" };
+      return h("li", { class: "step", "data-status": step.status }, h("b", {}, h("span", { class: "st", "aria-hidden": "true" }), agent), h("span", { text: step.detail || label }));
+    }));
+  }
+  function confidenceLevel(value) { return value >= 0.85 ? "high" : value >= 0.65 ? "medium" : "low"; }
+  async function startRun(resources) {
+    if (!resources.length) { toast("Nothing to label in this view."); return; }
+    run?.controller.abort();
+    const controller = new AbortController();
+    const proposals = resources.map((resource) => ({ resource, proposal: state.proposals.get(resource.key) })).filter((entry) => entry.proposal);
+    run = { controller, steps: {}, rows: [] };
+    $("run-sub").textContent = resources.length.toLocaleString("en-US") + " resources in scope · nothing is saved until you approve";
+    $("proposals").hidden = true; $("apply").disabled = true; $("approval-count").textContent = "";
+    renderSteps();
+    if (!$("run-dialog").open) $("run-dialog").showModal();
+    setAgent("Labeling agent", true);
+    setStep("inventory", "done", resources.length + " resources from the latest scan");
+    setStep("waste", "done", resources.filter((resource) => resource.findings.length).length + " with waste findings");
+    setStep("owner", "done", proposals.filter((entry) => entry.proposal.owner).length + " owners and " + proposals.filter((entry) => entry.proposal.lifecycle).length + " lifecycles proposed");
+    const unclear = proposals.filter((entry) => entry.proposal.priority && !entry.proposal.priority.value).slice(0, 5);
+    const reviews = new Map();
+    if (unclear.length) {
+      setStep("priority", "running", "Reviewing " + unclear.length + " instances with the EC2 agent…");
+      setAgent("Priority agent", true);
+      const queue = [...unclear]; let done = 0;
+      const worker = async () => {
+        while (queue.length && !controller.signal.aborted) {
+          const { resource } = queue.shift();
+          try {
+            const review = await runReview(resource, controller.signal, {
+              requestPlan: (body, signal) => fetch(route("/api/anomaly-request"), { method: "POST", credentials: "same-origin", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((response) => readJson(response, "Priority review is unavailable.")).then((payload) => payload.data),
+              // eslint-disable-next-line no-undef
+              invoke: invokeAgenticApp, validateReview,
+            });
+            reviews.set(resource.key, review);
+          } catch (error) { if (!controller.signal.aborted) reviews.set(resource.key, { error: error.message }); }
+          done += 1;
+          if (!controller.signal.aborted) setStep("priority", "running", "Reviewed " + done + " of " + unclear.length + " instances…");
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      setAgent("Priority agent", false);
+      if (controller.signal.aborted) return;
+      const answered = [...reviews.values()].filter((review) => review.recommendation && review.recommendation !== "unknown").length;
+      setStep("priority", "done", answered + " of " + unclear.length + " got an agent recommendation");
+      activity("Priority agent", "reviewed " + unclear.length + " instances; " + answered + " got a recommendation.");
+    } else setStep("priority", "done", "No unclear priorities to review");
+    setAgent("Labeling agent", false);
+    run.rows = proposals.map(({ resource, proposal }) => {
+      const review = reviews.get(resource.key);
+      const priority = proposal.priority?.value ? proposal.priority
+        : review?.recommendation && review.recommendation !== "unknown" ? { value: review.recommendation, confidence: 0.75, reason: "EC2 agent: " + review.observations.join(" "), source: "agent" }
+        : proposal.priority ? { value: null, confidence: 0, reason: review?.error || (review ? "EC2 agent: " + review.observations.join(" ") : proposal.priority.reason) } : null;
+      const fields = { owner: proposal.owner || null, priority, lifecycle: proposal.lifecycle || null };
+      const scores = Object.values(fields).filter((field) => field?.value).map((field) => field.confidence);
+      const confidence = scores.length ? Math.min(...scores) : 0;
+      return { resource, fields, confidence, approved: false, values: { owner: fields.owner?.value || "", priority: fields.priority?.value || "", lifecycle: fields.lifecycle?.value || "" } };
+    }).filter((row) => Object.values(row.values).some(Boolean));
+    setStep("review", "running", run.rows.length + " resources with proposals");
+    activity("Labeling agent", "proposed labels for " + run.rows.length + " of " + resources.length + " resources.");
+    renderProposals();
+  }
+  function renderProposals() {
+    $("proposals").hidden = false;
+    const editable = state.data.canEditLabels;
+    $("proposal-rows").replaceChildren(...(run.rows.length ? run.rows.map((row) => {
+      const { resource } = row;
+      const reasons = Object.entries(row.fields).filter(([, field]) => field).map(([key, field]) => h("li", { text: key[0].toUpperCase() + key.slice(1) + ": " + field.reason }));
+      const select = (key, options) => {
+        const control = h("select", { "aria-label": key + " for " + (resource.name || resource.resourceId), disabled: !editable || null, onchange: (event) => { row.values[key] = event.target.value; row.approved = true; renderApproval(); renderProposals(); } },
+          h("option", { value: "", text: key === "priority" ? "No change" : "No change" }), ...Object.entries(options).map(([value, label]) => h("option", { value, text: label, selected: row.values[key] === value || null })));
+        if (row.values[key]) control.classList.add("changed");
+        return control;
+      };
+      const ownerInput = h("input", { value: row.values.owner, placeholder: resource.owner || "No owner", "aria-label": "Owner for " + (resource.name || resource.resourceId), disabled: !editable || null, oninput: (event) => { row.values.owner = event.target.value; row.approved = true; renderApproval(); } });
+      if (row.values.owner) ownerInput.classList.add("changed");
+      return h("tr", {},
+        h("td", {}, h("input", { type: "checkbox", checked: row.approved, disabled: !editable || null, "aria-label": "Approve " + (resource.name || resource.resourceId), onchange: (event) => { row.approved = event.target.checked; renderApproval(); } })),
+        h("th", { scope: "row" }, h("div", { class: "rname" }, h("span", { text: resource.name || resource.resourceId }), h("span", { class: "meta", text: TYPE_LABEL[resource.type] + " · " + accountLabel.get(resource.profile) + " · " + resource.region })),
+          h("details", { class: "why" }, h("summary", { text: "Why" }), h("ul", {}, reasons))),
+        h("td", {}, ownerInput, h("span", { class: "cur", text: "Now: " + (resource.owner || "none") })),
+        h("td", {}, resource.type === "ec2-instance" ? [select("priority", PRIORITIES), h("span", { class: "cur", text: "Now: " + (PRIORITIES[resource.priority] || "none") + (row.fields.priority?.source === "agent" ? " · from EC2 agent" : "") })] : h("span", { class: "faint", text: "—" })),
+        h("td", {}, select("lifecycle", LIFECYCLES), h("span", { class: "cur", text: "Now: " + (LIFECYCLES[resource.lifecycle] || "none") })),
+        h("td", {}, h("span", { class: "pill", "data-level": confidenceLevel(row.confidence), text: Math.round(row.confidence * 100) + "%" })));
+    }) : [h("tr", {}, h("td", { colspan: 6, class: "empty-state", text: "Every resource in scope already has labels, or there was no signal to propose from." }))]));
+    $("proposal-summary").textContent = editable ? run.rows.filter((row) => row.confidence >= 0.85).length + " high confidence" : state.data.labelStatus === "disabled" ? "Shared labels are not configured, so proposals are read-only." : "Your access does not include label editing; proposals are read-only.";
+    $("approve-all").disabled = !editable; $("approve-high").disabled = !editable;
+    renderApproval();
+  }
+  function renderApproval() {
+    const approved = run.rows.filter((row) => row.approved);
+    $("approval-count").textContent = approved.length + " of " + run.rows.length + " approved";
+    $("apply").disabled = !approved.length || !state.data.canEditLabels;
+    $("approve-all").checked = run.rows.length > 0 && approved.length === run.rows.length;
+  }
+  $("approve-all").addEventListener("change", () => { for (const row of run.rows) row.approved = $("approve-all").checked; renderProposals(); });
+  $("approve-high").addEventListener("click", () => { for (const row of run.rows) row.approved = row.confidence >= 0.85; renderProposals(); });
+  $("run-dialog").addEventListener("close", () => { run?.controller.abort(); setAgent("Priority agent", false); setAgent("Labeling agent", false); });
+  $("apply").addEventListener("click", async () => {
+    const items = run.rows.filter((row) => row.approved).map(({ resource, values }) => {
+      const item = itemFor(resource);
+      if (values.owner.trim() && values.owner.trim() !== resource.owner) item.owner = values.owner.trim();
+      if (values.lifecycle && values.lifecycle !== resource.lifecycle) item.lifecycle = values.lifecycle;
+      if (resource.type === "ec2-instance" && values.priority && values.priority !== resource.priority) Object.assign(item, { priority: values.priority, priorityRevision: resource.priorityRevision });
+      return item;
+    }).filter((item) => ["owner", "lifecycle", "priority"].some((key) => Object.hasOwn(item, key)));
+    if (!items.length) { $("run-status").textContent = "The approved rows match the current labels."; return; }
+    $("apply").disabled = true; $("run-status").textContent = "Saving " + items.length + " label changes…";
+    const results = await saveLabels(items);
+    const failed = results.filter((result) => result.error);
+    setStep("review", "done", (results.length - failed.length) + " saved" + (failed.length ? ", " + failed.length + " failed" : ""));
+    $("run-status").textContent = failed.length ? failed.length + " changes failed. First error: " + failed[0].error : "Saved labels on " + results.length + " resources.";
+    activity("Labeling agent", "saved labels on " + (results.length - failed.length) + " resources after your approval.");
+    toast("Saved labels on " + (results.length - failed.length) + " resources" + (failed.length ? "; " + failed.length + " failed." : "."));
+    run.rows = run.rows.filter((row) => !row.approved || failed.some((result) => result.resourceId === row.resource.resourceId));
+    state.selected.clear();
+    render(); renderProposals();
+  });
+
+  // ---------- Instance power ----------
+  let power;
+  function check(level, text) { return h("li", {}, h("span", { class: "ck", "data-level": level, "aria-hidden": "true", text: { ok: "✓", warn: "!", block: "×", info: "i" }[level] }), h("span", { text })); }
+  async function openPower(resource, action) {
+    power?.controller.abort();
+    const controller = new AbortController();
+    power = { resource, action, controller, approval: null, working: false };
+    const verb = action === "stop" ? "Stop" : "Start";
+    $("power-title").textContent = verb + " " + (resource.name || resource.resourceId);
+    $("power-sub").textContent = resource.resourceId + " · " + accountLabel.get(resource.profile) + " · " + resource.region;
+    $("power-submit").textContent = verb + " instance";
+    $("power-submit").className = action === "stop" ? "danger" : "primary";
+    $("power-submit").disabled = true;
+    $("power-confirm").value = ""; $("power-confirm").disabled = true;
+    $("power-life-field").hidden = action !== "stop" || !state.data.canEditLabels;
+    $("power-life").value = "";
+    $("power-foot").textContent = action === "stop" ? "Stopping keeps EBS volumes and the instance can be started again. Instance store data is lost." : "Starting resumes on-demand billing.";
+    const checks = [];
+    if (resource.priority === "critical") checks.push(check("warn", "Priority is Critical. Confirm with the owner before stopping."));
+    else if (resource.priority === "essential") checks.push(check("warn", "Priority is Essential. Continued operation may be required."));
+    else if (resource.priority) checks.push(check("ok", "Priority is " + PRIORITIES[resource.priority] + "."));
+    else checks.push(check("info", "No priority label yet."));
+    checks.push(resource.owner ? check("info", "Owner: " + resource.owner + ".") : check("warn", "No owner. Nobody may expect this change."));
+    const asg = resource.tags.find((tag) => tag.key === "aws:autoscaling:groupName");
+    if (asg && action === "stop") checks.push(check("warn", "Managed by Auto Scaling group " + asg.value + ", which may replace a stopped instance."));
+    const idle = resource.findings.find((finding) => finding.kind === "idle");
+    if (idle) checks.push(check("ok", idle.evidence[0]));
+    $("power-checks").replaceChildren(...checks);
+    $("power-target").replaceChildren(h("div", { class: "target-head" }, h("h2", { text: "Checking live state with AWS…" })));
+    $("power-status").textContent = "";
+    if (!$("power-dialog").open) $("power-dialog").showModal();
+    try {
+      const approval = await post("/api/power-request", { kind: "prepare", action, profile: resource.profile, accountId: resource.accountId, region: resource.region, instanceId: resource.resourceId }, "Power controls are unavailable.");
+      if (controller.signal.aborted) return;
+      power.approval = approval;
+      $("power-target").replaceChildren(h("div", { class: "target-head" }, h("h2", { text: approval.target.name }), h("span", { class: "verdict", "data-ok": "", text: "Live state: " + approval.target.state })),
+        h("p", { class: "small muted", text: "Confirmation expires at " + new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(approval.expiresAt)) + "." }));
+      $("power-confirm").disabled = false; $("power-confirm").focus();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      $("power-target").replaceChildren(h("div", { class: "target-head" }, h("h2", { text: "Cannot " + verb.toLowerCase() + " this instance" }), h("span", { class: "verdict", text: error.message })));
+    }
+  }
+  $("power-confirm").addEventListener("input", () => { $("power-submit").disabled = !power?.approval || power.working || $("power-confirm").value.trim() !== power.resource.resourceId; });
+  $("power-cancel").addEventListener("click", () => { if (!power?.working) $("power-dialog").close(); });
+  $("power-dialog").addEventListener("cancel", (event) => { if (power?.working) event.preventDefault(); });
+  $("power-dialog").addEventListener("close", () => { if (!power?.working) power?.controller.abort(); });
+  $("power-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!power?.approval || power.working) return;
+    const { resource, action, approval } = power;
+    const lifecycle = $("power-life").value;
+    power.working = true; $("power-submit").disabled = true; $("power-confirm").disabled = true; $("power-cancel").disabled = true;
+    $("power-status").textContent = "Sending the request to AWS…";
+    try {
+      const result = await post("/api/power-request", { kind: "confirm", requestId: approval.requestId, confirmation: $("power-confirm").value.trim() }, "AWS did not accept the request.");
+      activity("You", (action === "stop" ? "stopped " : "started ") + (resource.name || resource.resourceId) + " (" + result.status + ").");
+      resource.state = action === "stop" ? "stopping" : "pending";
+      render();
+      $("power-status").textContent = "AWS accepted the request. Waiting for the instance to reach " + result.targetState + "…";
+      if (lifecycle) await saveLabels([{ ...itemFor(resource), lifecycle }]);
+      const deadline = Date.now() + 180_000;
+      let live;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        try {
+          live = await post("/api/power-request", { kind: "status", profile: resource.profile, accountId: resource.accountId, region: resource.region, instanceId: resource.resourceId }, "Live status is unavailable.");
+          resource.state = live.state; render();
+          $("power-status").textContent = "Live state: " + live.state + ".";
+          if (live.state === result.targetState) break;
+        } catch (error) { $("power-status").textContent = error.message; }
+      }
+      power.working = false; $("power-cancel").disabled = false; $("power-cancel").textContent = "Close";
+      if (live?.state === result.targetState) {
+        $("power-dialog").close();
+        toast((resource.name || resource.resourceId) + " is " + live.state + ".", action === "stop" ? { label: "Start again", run: () => openPower(resource, "resume") } : null);
+        if (action === "stop") { resource.findings = resource.findings.filter((finding) => finding.kind !== "idle" && finding.kind !== "oversized"); resource.savings = resource.findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0); resource.monthly = 0; }
+        render();
+      } else $("power-status").textContent = "The instance has not reached " + result.targetState + " yet. Check again from the table in a minute.";
+    } catch (error) {
+      power.working = false; $("power-cancel").disabled = false;
+      $("power-status").textContent = error.message;
+    }
+  });
+
+  // ---------- Search wiring ----------
+  function setQuery(value) {
+    $("q").value = value; state.query = value.trim(); state.parsed = parseQuery(state.query); state.shown = PAGE; state.wasteShown = 6;
+    const hash = state.query ? "#q=" + encodeURIComponent(state.query) : "";
+    if (location.hash !== hash) history.replaceState(null, "", location.pathname + location.search + hash);
+    render();
+  }
+  $("search-form").addEventListener("submit", (event) => { event.preventDefault(); setQuery($("q").value); });
+  let inputTimer;
+  $("q").addEventListener("input", () => { clearTimeout(inputTimer); inputTimer = setTimeout(() => setQuery($("q").value), 250); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "/" && !event.metaKey && !event.ctrlKey && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) && !document.querySelector("dialog[open]")) { event.preventDefault(); $("q").focus(); }
+  });
+  $("suggestions").append(...SUGGESTIONS.map((text) => h("button", { type: "button", onclick: () => setQuery(text), text })));
+  for (const button of $("scope").querySelectorAll("button")) button.addEventListener("click", () => {
+    state.scope = button.dataset.scope;
+    for (const other of $("scope").querySelectorAll("button")) other.setAttribute("aria-pressed", String(other === button));
+    render();
+  });
+  for (const button of $("quick").querySelectorAll("button")) button.addEventListener("click", () => {
+    state.quick = button.dataset.quick; state.shown = PAGE;
+    for (const other of $("quick").querySelectorAll("button")) other.setAttribute("aria-pressed", String(other === button));
+    render();
+  });
+  $("sort").addEventListener("change", () => { state.sort = $("sort").value; render(); });
+  // Light-dismiss fallback where closedby is unsupported.
+  if (!("closedBy" in HTMLDialogElement.prototype)) $("detail").addEventListener("click", (event) => { if (event.target === $("detail")) $("detail").close(); });
+
+  const classic = new URL(location.href); classic.searchParams.set("view", "classic"); classic.hash = "";
+  $("classic").href = classic.pathname + classic.search;
+  if (configuration.resourceExplorer) { const all = new URL(classic); all.searchParams.set("tab", "resources"); $("all-resources").href = all.pathname + all.search; $("all-resources").hidden = false; }
+  renderAgents(); renderFeed(); renderScan();
+  const initial = new URLSearchParams(location.hash.slice(1)).get("q");
+  if (initial) { $("q").value = initial.slice(0, 200); state.query = initial.slice(0, 200); state.parsed = parseQuery(state.query); }
+  void load(false);
+}
+
+const STYLES = `
+:root{color-scheme:light dark;
+--bg:light-dark(hsl(220 18% 96%),hsl(230 25% 5%));--surface:light-dark(#fff,hsl(230 25% 8%));--text:light-dark(hsl(224 71% 4%),hsl(210 40% 98%));
+--muted:light-dark(hsl(220 12% 39%),hsl(215 20% 68%));--line:light-dark(hsl(220 13% 87%),hsl(230 20% 17%));--track:light-dark(hsl(220 14% 94%),hsl(230 20% 12%));
+--accent:light-dark(hsl(173 80% 30%),hsl(173 70% 45%));
+--raised:color-mix(in oklab,var(--surface) 94%,var(--text));--raised-2:color-mix(in oklab,var(--surface) 88%,var(--text));--line-2:color-mix(in oklab,var(--line) 70%,var(--text));
+--faint:color-mix(in oklab,var(--muted) 80%,var(--surface));--accent-ink:color-mix(in oklab,var(--accent) 70%,var(--text));--accent-wash:color-mix(in oklab,var(--accent) 13%,var(--surface));
+--c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c0:light-dark(#b7bfcc,#4b5468);
+--good:#0aac23;--warn:light-dark(#b97f00,#fbb315);--crit:#dc3c3d;--radius:14px;
+font:calc(14px * var(--app-font-scale,1))/1.5 Inter,ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--text)}
+:root[data-caipe-theme=light]{color-scheme:light}:root[data-caipe-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;background:radial-gradient(900px 420px at 18% -8%,color-mix(in oklab,var(--accent) 14%,transparent),transparent 70%),radial-gradient(700px 380px at 92% 0%,color-mix(in oklab,var(--c1) 10%,transparent),transparent 70%),var(--bg)}
+[hidden]{display:none!important}h1,h2,h3,h4,p,ol,ul,dl,dd{margin:0}ol,ul{padding:0;list-style:none}
+button,input,select{font:inherit;color:inherit}button,input:not([type=checkbox]),select{border:1px solid var(--line-2);border-radius:9px;background:var(--raised);padding:7px 11px}
+button{font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;justify-content:center}button:disabled{opacity:.45;cursor:default}
+button:hover:not(:disabled){border-color:var(--accent);background:var(--raised-2)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0;vertical-align:middle}input::placeholder{color:var(--faint)}
+a{color:var(--accent-ink)}svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.primary{background:var(--accent);color:var(--on-accent,#04201c);border-color:var(--accent)}.primary:hover:not(:disabled){background:color-mix(in oklab,var(--accent) 85%,white);border-color:var(--accent)}
+.ghost{background:transparent;border-color:transparent;color:var(--muted)}.ghost:hover:not(:disabled){color:var(--text);background:var(--raised)}
+.danger{color:light-dark(#9b1c1c,#ffd2d2);border-color:color-mix(in oklab,var(--crit) 55%,var(--surface));background:color-mix(in oklab,var(--crit) 10%,var(--surface))}.danger:hover:not(:disabled){border-color:var(--crit);background:color-mix(in oklab,var(--crit) 18%,var(--surface))}
+.small{font-size:12px}.muted{color:var(--muted)}.faint{color:var(--faint)}.num{font-variant-numeric:tabular-nums}
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wrap{max-width:1360px;margin-inline:auto;padding-inline:clamp(14px,3vw,36px)}
+.top{position:sticky;top:0;z-index:5;border-bottom:1px solid var(--line);background:color-mix(in oklab,var(--bg) 85%,transparent);backdrop-filter:blur(10px)}
+.top-inner{min-height:56px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}.wordmark{display:flex;align-items:center;gap:10px;font-weight:700}
+.mark{display:grid;place-items:center;width:30px;height:30px;color:var(--accent-ink);background:var(--accent-wash);border:1px solid color-mix(in oklab,var(--accent) 40%,var(--line));border-radius:9px}
+.agents{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}.agent-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:3px 9px;border:1px solid var(--line);border-radius:99px;background:var(--surface)}
+.agent-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--good)}.agent-chip[data-busy]{color:var(--accent-ink);border-color:var(--accent)}.agent-chip[data-busy] .dot{background:var(--accent);animation:pulse 1s ease-in-out infinite}
+.scan{display:flex;align-items:center;gap:6px;color:var(--muted)}.scan .pulse{width:8px;height:8px;border-radius:50%;background:var(--accent);animation:pulse 1s infinite}.scan button{padding:2px 8px}
+.classic{white-space:nowrap}
+@media(max-width:1080px){.agents{display:none}.scan{margin-left:auto}}
+.hero{padding-block:30px 16px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}.hero h1{font-size:clamp(24px,3.4vw,38px);letter-spacing:-.035em;line-height:1.1}
+.hero h1 span{background:linear-gradient(90deg,var(--accent),var(--c1));-webkit-background-clip:text;background-clip:text;color:transparent}
+.searchbox{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 16px;background:linear-gradient(var(--surface),var(--surface)) padding-box,linear-gradient(120deg,var(--accent),var(--c1) 60%,var(--line)) border-box;border:1.5px solid transparent;border-radius:16px;box-shadow:0 14px 50px -22px color-mix(in oklab,var(--accent) 60%,transparent)}
+.searchbox:focus-within{box-shadow:0 0 0 4px color-mix(in oklab,var(--accent) 20%,transparent)}.searchbox>svg{width:22px;height:22px;color:var(--accent-ink)}
+.searchbox input{flex:1;min-width:0;width:0;border:0;background:transparent;font-size:17px;padding:10px 4px}.searchbox input:focus-visible{outline:none}
+.kbd{font:12px ui-monospace,monospace;color:var(--faint);border:1px solid var(--line-2);border-radius:6px;padding:1px 6px}.searchbox .primary{padding:10px 16px;border-radius:11px}
+.hero-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}.suggestions{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.suggestions button{font-size:12px;font-weight:500;padding:4px 11px;border-radius:99px;background:var(--surface);color:var(--muted)}.suggestions button:hover{color:var(--text)}
+.segmented{display:inline-flex;align-items:center;padding:3px;background:var(--surface);border:1px solid var(--line);border-radius:11px}.segmented button,.seg-link{border:0;background:transparent;border-radius:8px;padding:6px 12px;color:var(--muted);font-size:13px;font-weight:600;text-decoration:none}
+.segmented button[aria-pressed=true]{background:var(--raised-2);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-2)}.seg-link:hover{color:var(--text)}
+.interpret{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:26px;font-size:13px;color:var(--muted)}.interpret .tok{padding:2px 9px;border-radius:99px;background:var(--accent-wash);border:1px solid color-mix(in oklab,var(--accent) 40%,var(--line));color:var(--accent-ink);font-size:12px}
+.banner{margin-bottom:12px;padding:10px 14px;border-radius:12px;border:1px solid color-mix(in oklab,var(--warn) 50%,var(--line));background:color-mix(in oklab,var(--warn) 10%,var(--surface))}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}.card-head{display:flex;justify-content:space-between;gap:10px;padding:14px 16px 10px}.card-head h2{font-size:15px}.card-head p{font-size:12px;color:var(--muted)}.card-body{padding:4px 16px 16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.tile{padding:14px 16px;display:grid;gap:6px;align-content:start;min-width:0}
+.tile h2{font-size:12px;font-weight:600;color:var(--muted)}.tile .value{font-size:28px;font-weight:700;letter-spacing:-.03em;line-height:1.1}.tile .value small{font-size:14px;color:var(--muted);letter-spacing:0}.tile .sub{font-size:12px;color:var(--muted)}
+.tile.accent{background:linear-gradient(160deg,var(--accent-wash),var(--surface) 70%);border-color:color-mix(in oklab,var(--accent) 45%,var(--line))}.tile.accent .value{color:var(--accent-ink)}
+.meter{display:block;height:6px;border-radius:99px;background:var(--track);overflow:hidden}.meter>span{display:block;height:100%;border-radius:99px;background:var(--c1)}
+.coverage{display:grid;gap:5px}.coverage>div{display:grid;grid-template-columns:62px 1fr 34px;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+.waste{margin-top:14px;overflow:hidden;background:linear-gradient(var(--surface),var(--surface)) padding-box,linear-gradient(115deg,var(--accent),var(--c2) 55%,var(--line)) border-box;border:1px solid transparent}
+.waste-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line);background:linear-gradient(90deg,var(--accent-wash),transparent 60%)}
+.waste-top h2{font-size:18px;display:flex;align-items:center;gap:8px}.waste-top h2 svg{color:var(--accent-ink);width:20px;height:20px}.waste-top p{font-size:13px;color:var(--muted);max-width:75ch}
+.waste-total{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.waste-total .big{font-size:30px;font-weight:750;letter-spacing:-.03em;color:var(--accent-ink);line-height:1}.waste-total .big small{font-size:13px;color:var(--muted)}
+.waste-grid{display:grid;grid-template-columns:minmax(0,1fr) 330px}.waste-cards{padding:14px 16px 16px;display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));align-content:start}
+.waste-side{border-left:1px solid var(--line);padding:14px 16px 16px;display:grid;gap:18px;align-content:start}
+.rec{display:grid;gap:8px;padding:13px;border:1px solid var(--line);border-radius:12px;background:var(--raised);align-content:start;min-width:0}.rec-top{display:flex;justify-content:space-between;gap:8px}
+.rec-cat{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}.rec h3{font-size:15px;overflow-wrap:anywhere}.rec-save{text-align:right;flex:none}
+.rec-save strong{display:block;font-size:19px;color:var(--accent-ink);line-height:1.15}.rec-save span{font-size:11px;color:var(--muted)}.rec-res{overflow-wrap:anywhere}.rec-detail{font-size:12px;color:var(--muted)}
+.conf{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px;color:var(--muted)}.actions{display:flex;flex-wrap:wrap;gap:6px}.rec .actions button{font-size:12px;padding:5px 10px}
+.more{padding:0 16px 14px;display:flex;gap:10px}.chart-title{font-size:13px}.chart-sub{font-size:11px;color:var(--muted);margin-bottom:10px}.bars{display:grid;gap:7px}
+.bar-row{display:grid;grid-template-columns:124px 1fr 60px;align-items:center;gap:8px;font-size:12px}.bar-row .lab{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar-row .val{text-align:right;font-variant-numeric:tabular-nums}
+.track{height:12px;display:flex;gap:2px}.track>span{display:block;height:100%;min-width:2px}.track>span:last-child{border-radius:0 4px 4px 0}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;color:var(--muted);margin-top:10px}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}.sw-c1{background:var(--c1)}.sw-c2{background:var(--c2)}
+.stack{display:flex;gap:2px;height:26px;cursor:pointer}.stack>span{display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff;min-width:3px;overflow:hidden}.stack>span:first-child{border-radius:6px 0 0 6px}.stack>span:last-child{border-radius:0 6px 6px 0}.stack>span:only-child{border-radius:6px}
+#tip{position:fixed;z-index:50;pointer-events:none;max-width:260px;padding:6px 9px;font-size:12px;background:var(--raised-2);border:1px solid var(--line-2);border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0/.3)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;margin-top:14px;padding-bottom:90px;align-items:start}.rail{display:grid;gap:14px}
+@media(max-width:1120px){.layout,.waste-grid{grid-template-columns:minmax(0,1fr)}.waste-side{border-left:0;border-top:1px solid var(--line)}}
+.results-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}.results-head h2{font-size:16px}
+.filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.filters button{font-size:12px;padding:4px 10px;border-radius:99px;background:transparent}.filters button[aria-pressed=true]{color:var(--accent-ink);background:var(--accent-wash);border-color:var(--accent)}.filters select{font-size:12px;padding:4px 8px}
+.table-wrap{overflow:auto;container-type:inline-size;max-height:900px}.boxed{margin-top:10px;border:1px solid var(--line);border-radius:12px;max-height:55dvh}
+table{width:100%;border-collapse:separate;border-spacing:0}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);vertical-align:middle}
+thead th{color:var(--muted);font-weight:600;font-size:12px;background:var(--raised);white-space:nowrap;position:sticky;top:0;z-index:1}tbody tr:last-child>*{border-bottom:0}
+tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody tr[data-selected]>*{background:var(--accent-wash)}th:first-child,td:first-child{padding-inline:16px 4px;width:34px}
+.rname{display:grid;gap:1px;min-width:170px}.rname button{justify-self:start;padding:0;border:0;background:none;font-weight:650;text-align:left;white-space:normal;overflow-wrap:anywhere}.rname button:hover{background:none;color:var(--accent-ink)}
+.meta{color:var(--faint);font-size:12px;font-weight:400}.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;color:var(--muted);background:var(--track)}
+.badge[data-priority=non-essential]{color:var(--accent-ink);background:var(--accent-wash)}.badge[data-priority=essential]{color:light-dark(#7a5200,#ffe3a1);background:color-mix(in oklab,var(--warn) 18%,var(--surface))}.badge[data-priority=critical]{color:light-dark(#9b1c1c,#ffc1ce);background:color-mix(in oklab,var(--crit) 16%,var(--surface))}
+.badge.empty{color:var(--faint);background:transparent;border:1px dashed var(--line-2)}.life{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}.life i{width:9px;height:9px;border-radius:3px}
+.state{display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:3px}.state i{width:8px;height:8px;border-radius:50%;background:var(--c0)}.state[data-state=running] i{background:var(--good)}.state[data-state=stopping] i,.state[data-state=pending] i{background:var(--warn);animation:pulse 1s infinite}
+.owner-cell{display:grid;gap:1px;min-width:120px;overflow-wrap:anywhere}.flag{color:light-dark(#8a5a00,#ffd98a);font-size:12px}.usage{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:12px;color:var(--muted)}
+.save{color:var(--accent-ink);font-weight:650;font-size:12px}.tags-cell,.cost-cell{display:grid;gap:5px;justify-items:start}.row-actions{display:flex;gap:6px;justify-content:flex-end}.row-actions button{font-size:12px;padding:5px 9px}
+.empty-state{padding:30px;text-align:center;color:var(--muted)}
+@container (width < 760px){table,thead,tbody,tr,th,td{display:block}thead{display:none}tbody tr{padding:10px 14px;border-bottom:1px solid var(--line)}tbody th,tbody td{border:0;padding:4px 0;width:auto}tbody td[data-label]::before{content:attr(data-label) " · ";color:var(--faint);font-size:12px}tbody td:first-child{float:right}.row-actions{justify-content:flex-start}}
+.accounts{display:grid;gap:8px}.accounts li{display:grid;grid-template-columns:22px 1fr;gap:4px 8px;font-size:13px;align-items:start}.warnline{grid-column:2;color:light-dark(#8a5a00,#ffd98a)}
+.bulkbar{position:fixed;left:50%;bottom:18px;translate:-50% 0;z-index:6;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 10px 9px 16px;border-radius:14px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 18px 50px -10px rgb(0 0 0/.45);max-width:calc(100vw - 24px)}
+.feed{display:grid;gap:2px;padding:0 8px 10px}.feed li{display:grid;grid-template-columns:28px 1fr;gap:9px;padding:8px;border-radius:9px}.feed li:first-child{background:var(--accent-wash)}
+.avatar{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:11px;font-weight:800;color:var(--on-accent,#04201c);background:var(--accent)}.feed p{font-size:12.5px}.feed time{font-size:11px;color:var(--faint)}
+dialog{border:1px solid var(--line-2);border-radius:16px;background:var(--surface);color:var(--text);padding:0;max-height:calc(100dvh - 24px)}dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/.6);backdrop-filter:blur(2px);overflow:hidden;overscroll-behavior:contain}
+.modal{width:min(1080px,calc(100% - 24px))}.modal.narrow{width:min(640px,calc(100% - 24px))}
+.d-head,.d-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:15px 20px;flex:none}.d-head{border-bottom:1px solid var(--line)}.d-head h1{font-size:20px;letter-spacing:-.02em;overflow-wrap:anywhere}.d-foot{border-top:1px solid var(--line);background:var(--raised)}
+.d-body{padding:16px 20px;display:grid;gap:14px;overflow:auto;overscroll-behavior:contain;align-content:start}
+.sheet{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(540px,100%);border-radius:16px 0 0 16px;border-right:0}.sheet .d-body{flex:1}.sheet .d-foot{align-items:end}.sheet .d-foot .field{flex:1 1 140px}
+@media(prefers-reduced-motion:no-preference){.sheet[open]{animation:slide-in .22s ease-out}.modal[open]{animation:rise .18s ease-out}}
+@keyframes slide-in{from{translate:40px 0;opacity:.4}}@keyframes rise{from{translate:0 10px;opacity:.6}}@keyframes pulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+.pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.step{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--raised);display:grid;gap:3px}
+.step b{font-size:13px;display:flex;align-items:center;gap:6px}.step span{font-size:12px;color:var(--muted)}.step .st{width:9px;height:9px;border-radius:50%;background:var(--c0)}
+.step[data-status=running]{border-color:var(--accent)}.step[data-status=running] .st{background:var(--accent);animation:pulse .8s infinite}.step[data-status=done] .st{background:var(--good)}
+.proposal-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}.check-label{display:inline-flex;align-items:center;gap:8px;min-height:36px;font-size:13px;cursor:pointer}
+.ptable td,.ptable th{vertical-align:top}.ptable select,.ptable input:not([type=checkbox]){width:100%;min-width:130px;font-size:13px;padding:6px 8px;background:var(--bg);border-color:var(--line)}.ptable .changed{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.cur{display:block;font-size:11px;color:var(--faint);margin-top:3px}.pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.pill[data-level=high]{color:light-dark(#0b5d1a,#b7f5c0);background:color-mix(in oklab,var(--good) 16%,var(--surface))}.pill[data-level=medium]{color:light-dark(#7a5200,#ffe3a1);background:color-mix(in oklab,var(--warn) 18%,var(--surface))}.pill[data-level=low]{color:light-dark(#9b1c1c,#ffc1c1);background:color-mix(in oklab,var(--crit) 14%,var(--surface))}
+.why{margin-top:6px;font-size:12px;color:var(--muted);max-width:340px}.why summary{cursor:pointer;color:var(--accent-ink)}.why ul{display:grid;gap:3px;margin-top:6px}.why li::before{content:"› ";color:var(--faint)}
+.checks{display:grid;gap:6px}.checks li{display:grid;grid-template-columns:22px 1fr;gap:8px;font-size:13px}
+.ck{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-size:12px;font-weight:800}.ck[data-level=ok]{background:color-mix(in oklab,var(--good) 18%,var(--surface));color:light-dark(#0b5d1a,#8de59a)}
+.ck[data-level=warn]{background:color-mix(in oklab,var(--warn) 20%,var(--surface));color:light-dark(#7a5200,var(--warn))}.ck[data-level=block]{background:color-mix(in oklab,var(--crit) 18%,var(--surface));color:light-dark(#9b1c1c,#ff9c9c)}.ck[data-level=info]{background:color-mix(in oklab,var(--c1) 16%,var(--surface));color:light-dark(#1b4f8f,#9cc6ff)}
+.target{padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--raised);display:grid;gap:6px}.target-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.target-head h2{font-size:15px}
+.verdict{font-size:12px;font-weight:700;color:light-dark(#9b1c1c,#ff9c9c)}.verdict[data-ok]{color:light-dark(#0b5d1a,#8de59a)}
+.field{display:grid;gap:5px;font-size:12px;font-weight:600;color:var(--muted)}.field input,.field select{font-weight:400;color:var(--text);background:var(--bg)}.dry{font-size:13px;min-height:20px}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:8px 12px;font-size:13px;overflow-wrap:anywhere}.kv dt{color:var(--muted)}.section h2{font-size:12px;margin-bottom:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.rec-box{padding:12px 14px;border-radius:12px;border:1px solid color-mix(in oklab,var(--accent) 45%,var(--line));background:linear-gradient(160deg,var(--accent-wash),var(--raised) 75%);display:grid;gap:6px}.chart svg{width:100%;height:auto;display:block}
+#toasts{position:fixed;right:18px;bottom:18px;z-index:40;display:grid;gap:8px;width:min(380px,calc(100vw - 24px))}#toasts li{display:flex;align-items:flex-start;gap:8px;padding:11px 12px;border-radius:12px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 14px 40px -10px rgb(0 0 0/.45);font-size:13px}#toasts li p{flex:1}#toasts li button{font-size:12px;padding:4px 9px}
+@media(pointer:coarse){button,input:not([type=checkbox]),select{min-height:44px}}
+@media(max-width:640px){.searchbox input{font-size:16px}.kbd{display:none}.bulkbar{left:12px;right:12px;translate:none}.sheet .d-foot{flex-direction:column;align-items:stretch}}
+body.compact .hero{padding-block:18px 10px}
+`;

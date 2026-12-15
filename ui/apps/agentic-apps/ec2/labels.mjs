@@ -1,0 +1,117 @@
+import { randomUUID } from "node:crypto";
+import { resolveEc2Scope } from "./inventory.mjs";
+import { EC2_PRIORITIES } from "./priority.mjs";
+
+/** Dashboard lifecycle labels. Values are stored as keys; AWS tags are never written. */
+export const EC2_LIFECYCLES = {
+  delete: "DELETE",
+  "recheck-6m": "Recheck in 6 months",
+  "check-owner": "Check with owner",
+};
+
+const RESOURCE_ID = /^(?:i-[a-f0-9]{8}(?:[a-f0-9]{9})?|vol-[a-f0-9]{8}(?:[a-f0-9]{9})?|eipalloc-[a-f0-9]{8}(?:[a-f0-9]{9})?)$/;
+const REVISION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const OWNER = /^[\p{L}\p{N}][\p{L}\p{N} .,@&()'/_+-]{0,119}$/u;
+export const EC2_LABEL_BATCH_LIMIT = 50;
+
+export class StaleLabelError extends Error {}
+
+export function resourceKind(resourceId) {
+  return resourceId.startsWith("i-") ? "instance" : resourceId.startsWith("vol-") ? "volume" : "address";
+}
+
+export function resolveEc2LabelTarget(input, configuration) {
+  const scope = resolveEc2Scope(input, configuration);
+  if (typeof input.accountId !== "string" || !/^\d{12}$/.test(input.accountId) ||
+      (scope.accountId && scope.accountId !== input.accountId) ||
+      typeof input.resourceId !== "string" || !RESOURCE_ID.test(input.resourceId)) {
+    throw new Error("Choose a valid EC2 instance, EBS volume or Elastic IP in a configured account and region.");
+  }
+  return { ...scope, accountId: input.accountId, resourceId: input.resourceId };
+}
+
+/** One bulk request: each item may change owner, lifecycle and (instances only) priority. */
+export function parseEc2LabelBatch(input, configuration) {
+  if (!Array.isArray(input.items) || !input.items.length || input.items.length > EC2_LABEL_BATCH_LIMIT) {
+    throw new Error("Apply between 1 and " + EC2_LABEL_BATCH_LIMIT + " label changes at a time.");
+  }
+  const seen = new Set();
+  return input.items.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid label change.");
+    const target = resolveEc2LabelTarget(item, configuration);
+    const key = [target.accountId, target.region, target.resourceId].join(":");
+    if (seen.has(key)) throw new Error("Each resource can appear once per request.");
+    seen.add(key);
+    const change = { target };
+    if (Object.hasOwn(item, "owner")) {
+      if (item.owner !== null && (typeof item.owner !== "string" || !OWNER.test(item.owner.trim()))) throw new Error("Owners use up to 120 letters, numbers and common punctuation.");
+      change.owner = item.owner === null ? null : item.owner.trim();
+    }
+    if (Object.hasOwn(item, "lifecycle")) {
+      if (item.lifecycle !== null && (typeof item.lifecycle !== "string" || !Object.hasOwn(EC2_LIFECYCLES, item.lifecycle))) throw new Error("Choose DELETE, Recheck in 6 months or Check with owner.");
+      change.lifecycle = item.lifecycle;
+    }
+    if (Object.hasOwn(item, "priority")) {
+      if (resourceKind(target.resourceId) !== "instance") throw new Error("Priority applies to EC2 instances only.");
+      if (item.priority !== null && (typeof item.priority !== "string" || !Object.hasOwn(EC2_PRIORITIES, item.priority))) throw new Error("Choose a valid priority.");
+      if (!(item.priorityRevision === null || (typeof item.priorityRevision === "string" && REVISION.test(item.priorityRevision)))) throw new Error("Reload the resource before changing its priority.");
+      change.priority = item.priority;
+      change.priorityRevision = item.priorityRevision;
+    }
+    if (!(item.revision === null || (typeof item.revision === "string" && REVISION.test(item.revision)))) throw new Error("Reload the resource before changing its labels.");
+    change.revision = item.revision;
+    if (!["owner", "lifecycle", "priority"].some((field) => Object.hasOwn(change, field))) throw new Error("Each item needs at least one label change.");
+    return change;
+  });
+}
+
+export function recheckDate(now = Date.now()) {
+  const date = new Date(now);
+  date.setUTCMonth(date.getUTCMonth() + 6);
+  return date.toISOString().slice(0, 10);
+}
+
+function labelKey(partition, target) {
+  return [partition, target.accountId, target.region, target.resourceId ?? target.instanceId].join(":");
+}
+
+/** Owner and lifecycle labels with optimistic revisions, next to the existing priority labels. */
+export function createEc2LabelStore(collection, partition, { now = Date.now } = {}) {
+  return {
+    async list(rows) {
+      const labels = new Map();
+      for (let offset = 0; offset < rows.length; offset += 1000) {
+        const ids = rows.slice(offset, offset + 1000).map((row) => labelKey(partition, row));
+        for await (const label of collection.find({ _id: { $in: ids } }, { projection: { owner: 1, lifecycle: 1, reviewAt: 1, revision: 1, updatedAt: 1 } })) {
+          labels.set(label._id, { owner: label.owner ?? null, lifecycle: label.lifecycle ?? null, reviewAt: label.reviewAt ?? null, revision: label.revision, updatedAt: label.updatedAt instanceof Date ? label.updatedAt.toISOString() : null });
+        }
+      }
+      return rows.map((row) => ({ ...row, workloadLabels: labels.get(labelKey(partition, row)) ?? null }));
+    },
+
+    /** Fields left undefined keep their stored value; a recheck label always restarts its six-month clock. */
+    async save({ target, owner, lifecycle, revision, subject }) {
+      const _id = labelKey(partition, target);
+      const changes = { revision: randomUUID(), updatedBy: subject, updatedAt: new Date(now()) };
+      if (owner !== undefined) changes.owner = owner;
+      if (lifecycle !== undefined) {
+        changes.lifecycle = lifecycle;
+        changes.reviewAt = lifecycle === "recheck-6m" ? recheckDate(now()) : null;
+      }
+      let stored;
+      if (revision === null) {
+        stored = { _id, owner: null, lifecycle: null, reviewAt: null, ...changes };
+        try { await collection.insertOne(stored); }
+        catch (error) {
+          if (error?.code === 11000) throw new StaleLabelError();
+          throw error;
+        }
+      } else {
+        stored = await collection.findOneAndUpdate({ _id, revision }, { $set: changes }, { returnDocument: "after" });
+        if (stored && Object.hasOwn(stored, "value") && Object.hasOwn(stored, "ok")) stored = stored.value;
+        if (!stored) throw new StaleLabelError();
+      }
+      return { owner: stored.owner ?? null, lifecycle: stored.lifecycle ?? null, reviewAt: stored.reviewAt ?? null, revision: stored.revision, updatedAt: changes.updatedAt.toISOString() };
+    },
+  };
+}
