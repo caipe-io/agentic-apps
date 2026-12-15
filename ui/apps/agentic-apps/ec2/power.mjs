@@ -24,11 +24,14 @@ export function ec2PowerConfiguration(env, configuration) {
     !/^[\w+=,.@-]{1,64}$/.test(roleName) || [configuration.crossAccountRoleName, env.EC2_REBOOT_ROLE_NAME].includes(roleName))) {
     throw new Error("EC2 power controls require explicit account profiles and a dedicated AWS role.");
   }
-  return { enabled, profiles, roleName, tagging: env.EC2_PRIORITY_AWS_TAG_ENABLED === "true" };
+  const subjects = [...new Set((env.EC2_POWER_ALLOWED_SUBJECTS || "").split(",").map((value) => value.trim()).filter(Boolean))];
+  return { enabled, profiles, roleName, subjects, tagging: env.EC2_PRIORITY_AWS_TAG_ENABLED === "true" };
 }
 
+/** Grid administrators, or subjects named in EC2_POWER_ALLOWED_SUBJECTS, with the host-granted power scope. */
 export function canManageEc2Power(identity, settings) {
-  return Boolean(settings.enabled && identity?.subject && identity.raw?.is_admin === true &&
+  const allowed = identity?.raw?.is_admin === true || Boolean(identity?.subject && settings.subjects?.includes(identity.subject));
+  return Boolean(settings.enabled && identity?.subject && allowed &&
     identity.scopes?.includes("ec2:read") && identity.scopes.includes(EC2_POWER_SCOPE));
 }
 
@@ -68,7 +71,7 @@ export function createEc2PowerRequests({
   const approvals = new Map();
   const operations = new Map();
   function authorize(identity) {
-    if (!canManageEc2Power(identity, settings)) throw new Ec2PowerError("Grid administrator access is required.");
+    if (!canManageEc2Power(identity, settings)) throw new Ec2PowerError("Instance power access is required.");
   }
 
   async function readTarget(clients, scope) {

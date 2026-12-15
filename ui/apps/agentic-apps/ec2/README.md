@@ -6,6 +6,45 @@
 - Reuses the canonical app JWT, authorization, iframe context bridge, and authorized
   conversation creation plus `/api/v1/chat/invoke` flow. AWS credentials stay on the server.
 
+## Landing page: search, waste and agent labels
+
+The default route renders a search-first overview of every configured account and
+region. `?view=classic` keeps the earlier tabbed dashboard, including All
+resources.
+
+- **Fleet scan.** A background scan reads each account and region with at most two
+  scopes at a time. It reuses the cached instance inventory and adds 14 days of
+  daily CloudWatch `CPUUtilization` (`GetMetricData`), EBS volumes
+  (`DescribeVolumes`) and Elastic IPs (`DescribeAddresses`). It repeats on the
+  inventory cache lifetime; **Rescan** starts one early. A failed scope keeps its
+  last good result and shows the error. `GET /api/overview` returns the merged
+  result, waste findings, label proposals and the caller's edit and power access.
+- **Waste rules** (`waste.mjs`), all labeled as rules in the UI:
+  idle running instance (busiest day under 5% CPU over at least 7 days; saves the
+  on-demand rate × 730 h), oversized instance (8+ vCPU, average under 15%, peak
+  under 30%; half the rate), instance stopped 30+ days (attached EBS still billed),
+  unattached EBS volume and unassociated Elastic IP. EBS and Elastic IP prices are
+  us-east-1 list estimates.
+- **Labels.** Owner and Lifecycle (`DELETE`, `Recheck in 6 months`,
+  `Check with owner`) are in-app labels in the `workload_labels` collection of the
+  priority database, next to `workload_priorities`. They never write AWS tags.
+  `Recheck in 6 months` stores a review date. Bulk saves use
+  `POST /api/workload-priority` with `kind: "labels"` (up to 50 items, each with
+  its own revision), so the existing `ec2.priority.write` action and
+  `EC2_PRIORITY_ALLOWED_SUBJECTS` allowlist govern every label write. Each
+  resource must appear in the latest fleet scan.
+- **Agents.** Owner proposals come from owner tags and shared name prefixes;
+  lifecycle proposals from waste findings; priority proposals from explicit
+  priority or environment tags. Up to five instances with no priority signal are
+  reviewed by the EC2 agent with the existing `ec2.priority-review.v1` schema.
+  Nothing is saved until a person approves rows in the review table.
+- **Stop and Start** reuse the power controls below, one instance at a time with
+  the typed instance ID. The page only offers them for `EC2_POWER_PROFILES`.
+
+Add these read permissions to the inventory role in every scanned account:
+`cloudwatch:GetMetricData`, `ec2:DescribeVolumes` and `ec2:DescribeAddresses`.
+Without them the page still loads and lists the missing data per account.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -56,8 +95,10 @@
 - Expand a row for its ARN. EC2 instances within the app's configured Regions link
   to the existing detail view. The AWS Priority column reflects indexed tag values.
   Rows whose tags were not reported display Unavailable. Inventory is read-only.
-- Existing `/apps/ec2` links remain valid. Share a resource inventory query with
-  `?tab=resources&resourceService=ec2&resourceRegion=us-east-1`.
+- When Grid configures the `aws-resources` public app alias, `/apps/aws-resources`
+  opens All resources and keeps its filters in the URL. Existing `/apps/ec2` links
+  still open EC2 and preserve the account, region, instance, and filter parameters.
+  The authenticated runtime and authorization ID remain `ec2`.
 
 ## Search and links
 
@@ -269,11 +310,13 @@
 | `EC2_POWER_PROFILES` | Empty | Explicit subset of configured profiles with known AWS account IDs |
 | `EC2_POWER_ROLE_NAME` | Empty | Dedicated target-account role, separate from inventory and reboot roles |
 | `EC2_PRIORITY_AWS_TAG_ENABLED` | `false` | Also let administrators explicitly set the AWS `Priority` tag |
+| `EC2_POWER_ALLOWED_SUBJECTS` | Empty | Signed JWT subjects allowed to use power controls without the admin claim |
 
 - The deployed CAIPE proxy must sign `is_admin: true` from the authenticated
   platform role. Add `ec2:power` to the hosted app manifest and enable the
   exact `POST /api/power-request` action with both `ec2:read` and `ec2:power`.
-  The runtime checks the signed admin claim and both scopes on every request.
+  The runtime checks the signed admin claim, or a subject listed in
+  `EC2_POWER_ALLOWED_SUBJECTS`, and both scopes on every request.
 - Stop and Resume apply to one EBS-backed instance. Stop uses a normal AWS
   shutdown, and Resume starts a stopped instance. Both check live identity and
   eligible state before preparation and again before a single SDK submission.

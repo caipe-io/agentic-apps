@@ -7,6 +7,7 @@
     "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
   },
   "dependencies": {
+    "@aws-sdk/client-cloudwatch": "3.1156.0",
     "@aws-sdk/client-ec2": "3.1156.0",
     "@aws-sdk/client-pricing": "3.1156.0",
     "@aws-sdk/client-resource-explorer-2": "3.1156.0",
