@@ -1,6 +1,7 @@
 // assisted-by Codex
 import { reconcileSecurityPolicy } from "./security-policy.mjs";
 import { artifactDownloadsMarkdown } from "./artifact-download-view.mjs";
+import { escapeMarkdown } from "./markdown-text.mjs";
 
 export function buildOssRepoMarkdownReport(dashboard, { reportOrigin = "live" } = {}) {
   const value = reconcileSecurityPolicy(dashboard);
@@ -196,14 +197,8 @@ export function buildOssRepoMarkdownReport(dashboard, { reportOrigin = "live" } 
     return input ? "Present" : "Not detected";
   }
 
-  function escapeMarkdown(input) {
-    return String(input ?? "").replace(/([\\`*_{}\[\]<>])/g, "\\$1");
-  }
-
   function cell(input) {
-    return escapeMarkdown(input == null || input === "" ? "—" : input)
-      .replace(/\|/g, "\\|")
-      .replace(/\r?\n/g, " ");
+    return escapeMarkdown(input == null || input === "" ? "—" : input);
   }
 
   function row(label, value) {
@@ -245,13 +240,13 @@ export function buildOssRepoMarkdownReport(dashboard, { reportOrigin = "live" } 
     const name = escapeMarkdown(framework?.name || "Framework");
     const focus = escapeMarkdown(framework?.focus || "");
     const url = safeHttpUrl(framework?.url);
-    return url ? `- [${name}](${url}) — ${focus}` : `- ${name} — ${focus}`;
+    return url ? `- [${name}](<${url}>) — ${focus}` : `- ${name} — ${focus}`;
   }
 
   function safeHttpUrl(input) {
     try {
       const url = new URL(String(input || ""));
-      return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+      return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password ? url.href : "";
     } catch {
       return "";
     }

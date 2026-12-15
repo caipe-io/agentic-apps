@@ -51,3 +51,24 @@ test("labels cached snapshots and handles missing evidence", () => {
   assert.match(report, /No readiness evidence available/);
   assert.match(report, /No standard MAINTAINERS file detected/);
 });
+
+test("keeps repository text literal inside paragraphs, tables and link labels", () => {
+  const report = buildOssRepoMarkdownReport({
+    repo: "example/project",
+    generatedAt: "2026-08-26T12:00:00Z",
+    summary: "# Draft\r\nnotes for <example> & [reference]",
+    repository: { description: "example\\folder|notes\nnext row" },
+    artifactDownloads: { releases: { releases: [{ release: "release\\branch|notes", value: 3, assetCount: 1 }] } },
+    frameworks: [
+      { name: "Example [guide]", focus: "project health", url: "https://example.test/guide_(project)" },
+      { name: "Example mirror", url: "ftp://example.test/guide" },
+    ],
+  });
+
+  assert.ok(report.includes("&#35; Draft notes for &#60;example&#62; &#38; &#91;reference&#93;"));
+  assert.ok(report.includes("| Description | example&#92;folder&#124;notes next row |"));
+  assert.ok(report.includes("| release&#92;branch&#124;notes | 3 | 1 |"));
+  assert.ok(report.includes("- [Example &#91;guide&#93;](<https://example.test/guide_(project)>)"));
+  assert.ok(report.includes("- Example mirror —"));
+  assert.ok(!report.includes("ftp://example.test/guide"));
+});

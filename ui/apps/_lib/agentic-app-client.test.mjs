@@ -108,10 +108,7 @@ test("includes gateway status and content type for non-JSON errors", async () =>
 });
 
 test("renders the shared browser helper as an inline script", () => {
-  const html = renderAgenticAppConversationClient();
-  assert.match(html, /^<script>/);
-  assert.match(html, /createAgenticAppConversation/);
-  assert.match(html, /<\/script>$/);
+  assert.equal(renderAgenticAppConversationClient(), `<script>${agenticAppConversationClientSource}</script>`);
 });
 
 test("renders a same-origin versioned microfrontend client", () => {
