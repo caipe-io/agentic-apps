@@ -461,6 +461,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function stateBadge(resource) {
     return h("span", { class: "state", "data-state": resource.state }, h("i", { "aria-hidden": "true" }), resource.state);
   }
+  function accessHint() {
+    return state.data.viewer?.subject ? " Ask an administrator to allow your user ID " + state.data.viewer.subject + "." : "";
+  }
   function canPower(resource) {
     return resource.type === "ec2-instance" && state.data.canManagePower && state.data.powerProfiles.includes(resource.profile);
   }
@@ -595,7 +598,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (canPower(resource) && resource.state === "running") actions.push(h("button", { type: "button", class: "danger", onclick: () => openPower(resource, "stop") }, "Stop instance"));
     if (canPower(resource) && resource.state === "stopped") actions.push(h("button", { type: "button", onclick: () => openPower(resource, "resume") }, "Start instance"));
     if (resource.type === "ec2-instance") actions.push(h("button", { type: "button", onclick: () => startRun([resource]) }, SPARK_NODE(), "Ask agents for labels"));
-    if (resource.type === "ec2-instance" && !canPower(resource)) body.push(h("p", { class: "small muted", text: state.data.powerProfiles.includes(resource.profile) ? "Your access does not include instance power controls." : "Stop and start are available only in non-production accounts." }));
+    if (resource.type === "ec2-instance" && !canPower(resource)) body.push(h("p", { class: "small muted", text: state.data.powerProfiles.includes(resource.profile) ? "Your access does not include instance power controls." + accessHint() : "Stop and start are available only in non-production accounts." }));
     if (actions.length) body.push(h("div", { class: "actions" }, actions));
     if (resource.tags.length) body.push(h("details", {}, h("summary", { class: "small muted", text: resource.tags.length + " AWS tags" }), h("dl", { class: "kv small" }, ...resource.tags.flatMap((tag) => [h("dt", { text: tag.key }), h("dd", { text: tag.value })]))));
     $("detail-body").replaceChildren(...body);
@@ -606,7 +609,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("label-life").value = resource.lifecycle || "";
     const editable = state.data.canEditLabels;
     for (const id of ["label-owner", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
-    $("label-status").textContent = editable ? "" : state.data.labelStatus === "disabled" ? "Shared labels are not configured." : "Your access does not include label editing.";
+    $("label-status").textContent = editable ? "" : state.data.labelStatus === "disabled" ? "Shared labels are not configured." : "Your access does not include label editing." + accessHint();
     if (!$("detail").open) $("detail").showModal();
   }
   $("label-form").addEventListener("submit", async (event) => {
@@ -759,7 +762,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         h("td", {}, select("lifecycle", LIFECYCLES), h("span", { class: "cur", text: "Now: " + (LIFECYCLES[resource.lifecycle] || "none") })),
         h("td", {}, h("span", { class: "pill", "data-level": confidenceLevel(row.confidence), text: Math.round(row.confidence * 100) + "%" })));
     }) : [h("tr", {}, h("td", { colspan: 6, class: "empty-state", text: "Every resource in scope already has labels, or there was no signal to propose from." }))]));
-    $("proposal-summary").textContent = editable ? run.rows.filter((row) => row.confidence >= 0.85).length + " high confidence" : state.data.labelStatus === "disabled" ? "Shared labels are not configured, so proposals are read-only." : "Your access does not include label editing; proposals are read-only.";
+    $("proposal-summary").textContent = editable ? run.rows.filter((row) => row.confidence >= 0.85).length + " high confidence" : state.data.labelStatus === "disabled" ? "Shared labels are not configured, so proposals are read-only." : "Your access does not include label editing; proposals are read-only." + accessHint();
     $("approve-all").disabled = !editable; $("approve-high").disabled = !editable;
     renderApproval();
   }

@@ -331,6 +331,7 @@ async function handleOverview(request, response, url) {
     powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
     canEditLabels: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE) && priorityEditors.has(request.caipeIdentity.subject)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings),
+    viewer: { subject: request.caipeIdentity?.subject || null },
   } });
 }
 
