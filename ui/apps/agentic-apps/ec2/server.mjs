@@ -9,7 +9,11 @@ import { resolveAgenticAppRuntimeBasePath, resolveAgenticAppSurface } from "../.
 import { renderEc2Dashboard } from "./dashboard.mjs";
 import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
-import { createAwsInventoryService } from "./sdk-inventory.mjs";
+import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
+import { createFleetScan } from "./fleet-scan.mjs";
+import { createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBatch, resourceKind, StaleLabelError } from "./labels.mjs";
+import { proposeLabels, WASTE_RULES } from "./waste.mjs";
+import { renderCommandCenter } from "./command-center.mjs";
 import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, Ec2PowerError } from "./power.mjs";
 import { EC2_POWER_SCOPE } from "./power-contract.mjs";
 import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2RebootOwnershipTags, EC2_REBOOT_SCOPE } from "./reboot.mjs";
@@ -24,10 +28,10 @@ const explorer = explorerScope && createResourceExplorerInventory(configuration,
 const priorityMongo = process.env.EC2_PRIORITY_MONGODB_URI
   ? new MongoClient(process.env.EC2_PRIORITY_MONGODB_URI, { serverSelectionTimeoutMS: 3_000, socketTimeoutMS: 5_000 })
   : null;
-const priorities = priorityMongo && createEc2PriorityStore(
-  priorityMongo.db(process.env.EC2_PRIORITY_MONGODB_DATABASE || "ec2_dashboard").collection("workload_priorities"),
-  configuration.partition,
-);
+const labelDatabase = priorityMongo?.db(process.env.EC2_PRIORITY_MONGODB_DATABASE || "ec2_dashboard");
+const priorities = labelDatabase && createEc2PriorityStore(labelDatabase.collection("workload_priorities"), configuration.partition);
+const labels = labelDatabase && createEc2LabelStore(labelDatabase.collection("workload_labels"), configuration.partition);
+const fleet = createFleetScan(configuration, { inventory, clientsForScope: createAwsScopeClients(configuration) });
 const priorityEditors = new Set((process.env.EC2_PRIORITY_ALLOWED_SUBJECTS || "")
   .split(",").map((subject) => subject.trim()).filter(Boolean));
 const powerSettings = ec2PowerConfiguration(process.env, configuration);
@@ -98,6 +102,8 @@ const server = createServer(async (request, response) => {
       const message = invalidPage ? "This index page is unavailable. Apply the filters again to restart the results." : "Resource Explorer could not load this inventory. Check the configured view or retry.";
       sendJson(response, invalidPage ? 400 : 502, { success: false, error: message });
     }
+  } else if (url.pathname === "/api/overview" && readRequest) {
+    await handleOverview(request, response, url);
   } else if (url.pathname === "/api/cache-status" && readRequest) {
     sendJson(response, 200, { success: true, data: inventory.cacheStatus() });
   } else if (["/api/inventory", "/api/instance"].includes(url.pathname) && readRequest) {
@@ -148,19 +154,32 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     const appPath = explorerScope && url.searchParams.get("__grid_app_alias") === "aws-resources"
       ? "/apps/aws-resources" : configuredBasePath;
-    response.end(renderEc2Dashboard({ basePath, appPath, compact: resolveAgenticAppSurface(request.headers) === "hosted", configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled, resourceExplorer: explorerScope && { ...explorerScope, detailRegions: configuration.regions } } }));
+    const compact = resolveAgenticAppSurface(request.headers) === "hosted";
+    if (url.searchParams.get("view") === "classic") {
+      response.end(renderEc2Dashboard({ basePath, appPath, compact, configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled, resourceExplorer: explorerScope && { ...explorerScope, detailRegions: configuration.regions } } }));
+    } else {
+      response.end(renderCommandCenter({ basePath, appPath, compact, configuration: {
+        accounts: configuration.accounts.map(({ profile, accountId, label }) => ({ profile, accountId, label: label || profile })),
+        regions: configuration.regions, agentId: configuration.agentId,
+        powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
+        labelsEnabled: Boolean(labels), resourceExplorer: Boolean(explorerScope),
+      } }));
+    }
   } else {
     sendJson(response, 404, { error: "not_found" });
   }
 });
 
 let stopBackgroundRefresh;
+let stopFleetScan;
 server.listen(Number(process.env.EC2_APP_PORT || "3043"), () => {
   console.log(`AWS Resource Dashboard listening on http://localhost:${server.address().port}`);
+  if (configuration.backgroundRefreshEnabled) stopFleetScan = fleet.start();
   if (configuration.backgroundRefreshEnabled) stopBackgroundRefresh = inventory.startBackgroundRefresh({ onRefresh: (status) => console.log("[ec2] Background cache refresh", { completedScopes: status.completedScopes, totalScopes: status.totalScopes, failures: status.failures, nextRefreshAt: status.nextRefreshAt }) });
 });
 server.on("close", () => {
   stopBackgroundRefresh?.();
+  stopFleetScan?.();
   void priorityMongo?.close();
 });
 
@@ -186,7 +205,7 @@ async function handlePowerRequest(request, response) {
       case "capability": data = { profiles: powerSettings.profiles, tagging: powerSettings.tagging }; break;
       case "prepare": data = await power.prepare(input, caller); break;
       case "confirm": data = await power.confirm(input, caller); break;
-      case "status": data = await power.status(input, caller); break;
+      case "status": data = await power.status(input, caller); fleet.applyInstanceState(data, data.state); break;
       default: throw new Ec2PowerError("Unknown power request.");
     }
     sendJson(response, 200, { success: true, data });
@@ -220,9 +239,13 @@ async function handlePriorityRequest(request, response) {
   }
   let change;
   try {
-    const input = await readJsonBody(request, 4096);
+    const input = await readJsonBody(request, 65_536);
     if (input.kind === "capability") {
-      sendJson(response, 200, { success: true });
+      sendJson(response, 200, { success: true, data: { labels: Boolean(labels) } });
+      return;
+    }
+    if (input.kind === "labels") {
+      await saveLabelBatch(input, identity, response);
       return;
     }
     change = parseEc2PriorityChange(input, configuration);
@@ -252,6 +275,64 @@ async function handlePriorityRequest(request, response) {
     console.warn("[ec2-priority] Label save failed", { error: error?.name || "Error" });
     sendJson(response, 503, { success: false, error: "Could not verify the instance or save its priority. Try again." });
   }
+}
+
+/** Bulk owner, lifecycle and priority labels. Each item succeeds or fails on its own revision. */
+async function saveLabelBatch(input, identity, response) {
+  if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
+  let changes;
+  try { changes = parseEc2LabelBatch(input, configuration); }
+  catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
+  const results = [];
+  for (const change of changes) {
+    const { target } = change;
+    const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
+    if (!fleet.hasResource(target)) { results.push({ ...result, error: "The resource is not in the latest scan of this account and region." }); continue; }
+    try {
+      if (Object.hasOwn(change, "owner") || Object.hasOwn(change, "lifecycle")) {
+        result.labels = await labels.save({ target, owner: change.owner, lifecycle: change.lifecycle, revision: change.revision, subject: identity.subject });
+      }
+      if (Object.hasOwn(change, "priority") && resourceKind(target.resourceId) === "instance") {
+        result.priority = await priorities.save({ target: { ...target, instanceId: target.resourceId }, priority: change.priority, revision: change.priorityRevision, subject: identity.subject });
+      }
+    } catch (error) {
+      if (!(error instanceof StaleLabelError || error instanceof StalePriorityError)) console.warn("[ec2-labels] Label save failed", { error: error?.name || "Error" });
+      result.error = error instanceof StaleLabelError || error instanceof StalePriorityError ? "Someone else changed these labels. Reload and try again." : "Could not save these labels. Try again.";
+    }
+    results.push(result);
+  }
+  console.info("[ec2-labels] Bulk labels saved", { subject: identity.subject, decisionId: identity.decisionId, saved: results.filter((item) => !item.error).length, failed: results.filter((item) => item.error).length });
+  sendJson(response, 200, { success: true, data: { results } });
+}
+
+async function handleOverview(request, response, url) {
+  if (url.searchParams.get("refresh") === "1") void fleet.scan({ force: !fleet.snapshot().scanning });
+  else void fleet.scan();
+  const snapshot = fleet.snapshot();
+  let labelStatus = labels ? "ready" : "disabled";
+  let { instances, volumes, addresses } = snapshot;
+  if (labels) {
+    try {
+      const ref = (row, resourceId) => ({ ...row, resourceId });
+      [instances, volumes, addresses] = await Promise.all([
+        priorities.list(instances).then((rows) => labels.list(rows.map((row) => ref(row, row.instanceId)))),
+        labels.list(volumes.map((row) => ref(row, row.volumeId))),
+        labels.list(addresses.map((row) => ref(row, row.allocationId))),
+      ]);
+    } catch (error) {
+      console.warn("[ec2-labels] Label read failed", { error: error?.name || "Error" });
+      labelStatus = "unavailable";
+    }
+  }
+  const proposals = proposeLabels({ instances, volumes, addresses, findings: snapshot.findings }, configuration.ownerTagKeys);
+  sendJson(response, 200, { success: true, data: {
+    ...snapshot, instances, volumes, addresses, proposals, labelStatus,
+    rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys,
+    powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
+    canEditLabels: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE) && priorityEditors.has(request.caipeIdentity.subject)),
+    canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings),
+    viewer: { subject: request.caipeIdentity?.subject || null },
+  } });
 }
 
 function sendJson(response, status, payload) {

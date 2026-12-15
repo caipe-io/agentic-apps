@@ -1,0 +1,154 @@
+import { GetMetricDataCommand } from "@aws-sdk/client-cloudwatch";
+import { DescribeAddressesCommand, DescribeVolumesCommand } from "@aws-sdk/client-ec2";
+import { findWaste, summarizeCpu } from "./waste.mjs";
+
+const DAY = 86_400_000;
+const USAGE_DAYS = 14;
+const errorSummary = (error) => String(error?.name || "AWS request failed").slice(0, 120);
+
+/** Fleet-wide waste scan: inventory pages from the shared cache, plus CPU, EBS and Elastic IP facts per scope. */
+export function createFleetScan(configuration, { inventory, clientsForScope, now = Date.now, log = console } = {}) {
+  const scopes = configuration.accounts.flatMap((account) => configuration.regions.map((region) => ({ profile: account.profile, accountId: account.accountId || null, region })));
+  const results = new Map(scopes.map((scope) => [key(scope), { ...scope, status: "pending", scannedAt: null, warnings: [], instances: [], volumes: [], addresses: [], findings: [] }]));
+  const ttl = configuration.cacheTtlMs;
+  let running = null;
+  let startedAt = null;
+  let completedAt = null;
+  let timer;
+
+  function key(scope) { return scope.profile + ":" + scope.region; }
+
+  async function readInstances(scope) {
+    const rows = []; let cursor = ""; let pages = 0; const warnings = [];
+    do {
+      const page = await inventory.read(scope, { cursor });
+      rows.push(...page.instances); warnings.push(...page.warnings);
+      cursor = page.nextToken || ""; pages += 1;
+    } while (cursor && pages < 200);
+    return { rows, warnings, accountId: rows[0]?.accountId || scope.accountId };
+  }
+
+  async function readUsage(clients, instances, signal) {
+    const usage = new Map();
+    const running = instances.filter((row) => row.state === "running");
+    const end = new Date(Math.floor(now() / DAY) * DAY);
+    const start = new Date(end.getTime() - USAGE_DAYS * DAY);
+    for (let offset = 0; offset < running.length; offset += 250) {
+      const batch = running.slice(offset, offset + 250);
+      const queries = batch.flatMap((row, index) => ["Average", "Maximum"].map((stat) => ({
+        Id: (stat === "Average" ? "a" : "m") + index,
+        MetricStat: { Metric: { Namespace: "AWS/EC2", MetricName: "CPUUtilization", Dimensions: [{ Name: "InstanceId", Value: row.instanceId }] }, Period: 86_400, Stat: stat },
+        ReturnData: true,
+      })));
+      const series = new Map(); let token; let pages = 0;
+      do {
+        const page = await clients.cloudwatch.send(new GetMetricDataCommand({ MetricDataQueries: queries, StartTime: start, EndTime: end, ScanBy: "TimestampAscending", ...(token ? { NextToken: token } : {}) }), { abortSignal: signal });
+        for (const result of page.MetricDataResults || []) series.set(result.Id, [...(series.get(result.Id) || []), ...(result.Values || [])]);
+        token = page.NextToken; pages += 1;
+      } while (token && pages < 20);
+      batch.forEach((row, index) => {
+        const summary = summarizeCpu(series.get("a" + index) || [], series.get("m" + index) || []);
+        if (summary) usage.set(row.instanceId, summary);
+      });
+    }
+    return usage;
+  }
+
+  async function readVolumes(clients, scope, accountId, signal) {
+    const volumes = []; let token; let pages = 0;
+    do {
+      const page = await clients.ec2.send(new DescribeVolumesCommand({ MaxResults: 500, ...(token ? { NextToken: token } : {}) }), { abortSignal: signal });
+      for (const volume of page.Volumes || []) volumes.push({
+        volumeId: volume.VolumeId, name: volume.Tags?.find((tag) => tag.Key === "Name")?.Value || null,
+        state: volume.State, volumeType: volume.VolumeType, sizeGiB: volume.Size ?? 0,
+        createdAt: volume.CreateTime ? new Date(volume.CreateTime).toISOString() : null,
+        attachedTo: (volume.Attachments || []).map((item) => item.InstanceId).filter(Boolean),
+        tags: (volume.Tags || []).map((tag) => ({ key: String(tag.Key || ""), value: String(tag.Value || "") })),
+        accountId, profile: scope.profile, region: scope.region,
+      });
+      token = page.NextToken; pages += 1;
+    } while (token && pages < 40);
+    return volumes;
+  }
+
+  async function readAddresses(clients, scope, accountId, signal) {
+    const page = await clients.ec2.send(new DescribeAddressesCommand({}), { abortSignal: signal });
+    return (page.Addresses || []).filter((address) => address.AllocationId).map((address) => ({
+      allocationId: address.AllocationId, publicIp: address.PublicIp || null,
+      associated: Boolean(address.AssociationId || address.InstanceId || address.NetworkInterfaceId),
+      tags: (address.Tags || []).map((tag) => ({ key: String(tag.Key || ""), value: String(tag.Value || "") })),
+      accountId, profile: scope.profile, region: scope.region,
+    }));
+  }
+
+  async function scanScope(scope) {
+    const entry = results.get(key(scope));
+    entry.status = "scanning";
+    const warnings = [];
+    const signal = AbortSignal.timeout(120_000);
+    try {
+      const { rows, warnings: inventoryWarnings, accountId } = await readInstances(scope);
+      warnings.push(...inventoryWarnings);
+      const clients = clientsForScope(scope);
+      const [usage, volumes, addresses] = await Promise.all([
+        readUsage(clients, rows, signal).catch((error) => { warnings.push("CPU usage unavailable: " + errorSummary(error) + "."); return new Map(); }),
+        readVolumes(clients, scope, accountId, signal).catch((error) => { warnings.push("EBS volumes unavailable: " + errorSummary(error) + "."); return []; }),
+        readAddresses(clients, scope, accountId, signal).catch((error) => { warnings.push("Elastic IPs unavailable: " + errorSummary(error) + "."); return []; }),
+      ]);
+      const instances = rows.map((row) => ({ ...row, usage: usage.get(row.instanceId) || null }));
+      Object.assign(entry, { status: "ready", scannedAt: new Date(now()).toISOString(), warnings: [...new Set(warnings)].slice(0, 20), instances, volumes, addresses, findings: findWaste({ instances, volumes, addresses }, { now: now() }), error: null });
+    } catch (error) {
+      // Keep the last good scan visible; the error explains why it is older.
+      Object.assign(entry, { status: entry.scannedAt ? "stale" : "error", error: errorSummary(error) });
+      log.warn?.("[ec2-fleet] Scope scan failed", { profile: scope.profile, region: scope.region, error: errorSummary(error) });
+    }
+  }
+
+  function scan({ force = false } = {}) {
+    if (running) return running;
+    if (!force && completedAt && Date.parse(completedAt) + ttl > now()) return Promise.resolve();
+    startedAt = new Date(now()).toISOString();
+    const queue = [...scopes];
+    const worker = async () => { while (queue.length) await scanScope(queue.shift()); };
+    running = Promise.all([worker(), worker()]).finally(() => { running = null; completedAt = new Date(now()).toISOString(); });
+    return running;
+  }
+
+  function snapshot() {
+    const entries = [...results.values()];
+    return {
+      scanning: Boolean(running), startedAt, completedAt,
+      scopes: entries.map(({ profile, accountId, region, status, scannedAt, warnings, error, instances, volumes }) => ({ profile, accountId, region, status, scannedAt, warnings, error: error || null, instanceCount: instances.length, volumeCount: volumes.length })),
+      instances: entries.flatMap((entry) => entry.instances),
+      volumes: entries.flatMap((entry) => entry.volumes.filter((volume) => volume.state === "available")),
+      addresses: entries.flatMap((entry) => entry.addresses),
+      findings: entries.flatMap((entry) => entry.findings),
+    };
+  }
+
+  /** Marks one instance's state after a verified power change, so the overview does not wait for the next scan. */
+  function applyInstanceState(target, state) {
+    const entry = results.get(key(target));
+    const row = entry?.instances.find((item) => item.instanceId === target.instanceId);
+    if (!row) return;
+    row.state = state;
+    if (state === "stopped") row.stoppedAt = new Date(now()).toISOString();
+    entry.findings = findWaste(entry, { now: now() });
+  }
+
+  function hasResource(target) {
+    const entry = results.get(key(target));
+    if (!entry || (entry.accountId && entry.accountId !== target.accountId)) return false;
+    const id = target.resourceId;
+    return entry.instances.some((row) => row.instanceId === id && row.accountId === target.accountId) ||
+      entry.volumes.some((row) => row.volumeId === id) || entry.addresses.some((row) => row.allocationId === id);
+  }
+
+  function start() {
+    const run = () => { void scan({ force: true }).finally(() => { timer = setTimeout(run, ttl); timer.unref?.(); }); };
+    run();
+    return () => clearTimeout(timer);
+  }
+
+  return { scan, snapshot, start, applyInstanceState, hasResource };
+}

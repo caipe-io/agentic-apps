@@ -2,9 +2,11 @@ import { EC2Client, DescribeInstancesCommand, DescribeInstanceTypesCommand } fro
 import { STSClient, GetCallerIdentityCommand } from "@aws-sdk/client-sts";
 import { SSMClient, DescribeInstanceInformationCommand } from "@aws-sdk/client-ssm";
 import { PricingClient, GetProductsCommand } from "@aws-sdk/client-pricing";
+import { CloudWatchClient } from "@aws-sdk/client-cloudwatch";
 import { fromNodeProviderChain, fromTemporaryCredentials, fromTokenFile } from "@aws-sdk/credential-providers";
 
 import { createAwsScopeCredentials } from "../../_lib/aws-scope-credentials.mjs";
+import { stoppedAtFromReason } from "./waste.mjs";
 
 const EIGHT_HOURS = 8 * 60 * 60 * 1000;
 const errorSummary = (error) => String(error?.name || "AWS request failed").slice(0, 160);
@@ -18,7 +20,7 @@ export function createAwsScopeClients(configuration) {
     const key = scope.profile + ":" + scope.region;
     if (clients.has(key)) return clients.get(key);
     const options = { region: scope.region, credentials: credentials(scope), maxAttempts: 3 };
-    const value = { ec2: new EC2Client(options), sts: new STSClient(options), ssm: new SSMClient(options), pricing: new PricingClient({ ...options, region: "us-east-1" }) };
+    const value = { ec2: new EC2Client(options), sts: new STSClient(options), ssm: new SSMClient(options), pricing: new PricingClient({ ...options, region: "us-east-1" }), cloudwatch: new CloudWatchClient(options) };
     clients.set(key, value);
     return value;
   };
@@ -317,7 +319,7 @@ export function createAwsInventoryService(configuration, { clientsForScope = cre
     const instances = raw.map((row) => {
       const type = typeMap.get(row.InstanceType);
       const tags = (row.Tags || []).map((tag) => ({ key: String(tag.Key || ""), value: String(tag.Value || "") }));
-      return { instanceId: row.InstanceId, name: tags.find((tag) => tag.key === "Name")?.value || null, instanceType: row.InstanceType, state: row.State?.Name || "unknown", platform: row.PlatformDetails || null, osVersion: osMap.get(row.InstanceId) || null, architecture: row.Architecture || null, tenancy: row.Placement?.Tenancy || null, lifecycle: row.InstanceLifecycle || null, launchTime: row.LaunchTime ? new Date(row.LaunchTime).toISOString() : null, vcpu: type?.VCpuInfo?.DefaultVCpus ?? null, memoryGiB: type?.MemoryInfo?.SizeInMiB ? type.MemoryInfo.SizeInMiB / 1024 : null, cpuManufacturer: type?.ProcessorInfo?.Manufacturer || null, gpu: gpuPresent(type), tagCount: tags.length, tags, pricing: prices.get(row.InstanceType + ":" + row.PlatformDetails) || null, accountId: identity.Account, profile: scope.profile, region: scope.region, retrievedAt };
+      return { instanceId: row.InstanceId, name: tags.find((tag) => tag.key === "Name")?.value || null, instanceType: row.InstanceType, state: row.State?.Name || "unknown", platform: row.PlatformDetails || null, osVersion: osMap.get(row.InstanceId) || null, architecture: row.Architecture || null, tenancy: row.Placement?.Tenancy || null, lifecycle: row.InstanceLifecycle || null, launchTime: row.LaunchTime ? new Date(row.LaunchTime).toISOString() : null, stoppedAt: row.State?.Name === "stopped" ? stoppedAtFromReason(row.StateTransitionReason) : null, vcpu: type?.VCpuInfo?.DefaultVCpus ?? null, memoryGiB: type?.MemoryInfo?.SizeInMiB ? type.MemoryInfo.SizeInMiB / 1024 : null, cpuManufacturer: type?.ProcessorInfo?.Manufacturer || null, gpu: gpuPresent(type), tagCount: tags.length, tags, pricing: prices.get(row.InstanceType + ":" + row.PlatformDetails) || null, accountId: identity.Account, profile: scope.profile, region: scope.region, retrievedAt };
     });
     return { status: nextToken ? "partial" : "ready", source: "aws-sdk", profile: scope.profile, accountId: identity.Account, region: scope.region, retrievedAt, complete: !nextToken, nextToken: nextToken || null, pages, instances, warnings: [...warnings], evidence };
   }

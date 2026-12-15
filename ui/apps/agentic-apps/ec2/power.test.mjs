@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import test from "node:test";
-import { createEc2PowerRequests, ec2PowerConfiguration, ec2PowerSessionPolicy } from "./power.mjs";
+import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, ec2PowerSessionPolicy } from "./power.mjs";
 
 const scope = { profile: "primary", accountId: "111111111111", region: "us-east-1", instanceId: "i-0123456789abcdef0" };
 const configuration = {
@@ -153,4 +153,13 @@ test("HTTP authorization rejects old hosts, readers and forged admin headers", {
   assert.equal((await post(token(scopes, true), "/api/power-request", "text/plain")).status, 415);
   assert.deepEqual((await (await post(token(scopes, true))).json()).data, { profiles: ["primary"], tagging: false });
   assert.equal((await post(token(["ec2:agent:invoke"], true), "/api/stop-request")).status, 404);
+});
+
+test("an explicit subject allowlist grants power without the admin claim", () => {
+  const allowed = { ...settings, subjects: ["sre-user"] };
+  assert.equal(canManageEc2Power({ subject: "sre-user", scopes, raw: {} }, allowed), true);
+  assert.equal(canManageEc2Power({ subject: "sre-user", scopes: ["ec2:read"], raw: {} }, allowed), false);
+  assert.equal(canManageEc2Power({ subject: "other-user", scopes, raw: {} }, allowed), false);
+  assert.equal(canManageEc2Power({ subject: "sre-user", scopes, raw: {} }, { ...allowed, enabled: false }), false);
+  assert.deepEqual(ec2PowerConfiguration({ EC2_POWER_ENABLED: "true", EC2_POWER_PROFILES: "primary", EC2_POWER_ROLE_NAME: "example-power", EC2_POWER_ALLOWED_SUBJECTS: " a, b ,a" }, configuration).subjects, ["a", "b"]);
 });
