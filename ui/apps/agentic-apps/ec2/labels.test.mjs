@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createEc2LabelStore, parseEc2LabelBatch, recheckDate, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, parseEc2LabelBatch, recheckDate, StaleLabelError } from "./labels.mjs";
 
 const configuration = { accounts: [{ profile: "primary", accountId: "111111111111" }], regions: ["us-east-1"] };
 const base = { profile: "primary", accountId: "111111111111", region: "us-east-1", revision: null };
@@ -58,4 +58,13 @@ test("label store keeps unchanged fields and enforces revisions", async () => {
   await assert.rejects(store.save({ target, owner: "other", revision: null, subject: "user" }), StaleLabelError);
   const [row] = await store.list([{ ...target }]);
   assert.equal(row.workloadLabels.owner, "data-team");
+});
+
+test("label editing allows signed Grid admins and listed editors only", () => {
+  const editors = new Set(["editor-sub"]);
+  assert.equal(canEditEc2Labels({ subject: "admin-sub", scopes: ["ec2:read"], raw: { is_admin: true } }, editors), true);
+  assert.equal(canEditEc2Labels({ subject: "editor-sub", scopes: ["ec2:read"], raw: {} }, editors), true);
+  assert.equal(canEditEc2Labels({ subject: "someone", scopes: ["ec2:read"], raw: { is_admin: "true" } }, editors), false);
+  assert.equal(canEditEc2Labels({ subject: "admin-sub", scopes: [], raw: { is_admin: true } }, editors), false);
+  assert.equal(canEditEc2Labels(undefined, editors), false);
 });
