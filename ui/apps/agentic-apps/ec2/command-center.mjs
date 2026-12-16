@@ -609,6 +609,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("label-life").value = resource.lifecycle || "";
     const editable = state.data.canEditLabels;
     for (const id of ["label-owner", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
+    $("label-status").classList.toggle("notice", !editable);
     $("label-status").textContent = editable ? "" : state.data.labelStatus === "disabled" ? "Shared labels are not configured." : "Your access does not include label editing." + accessHint();
     if (!$("detail").open) $("detail").showModal();
   }
@@ -762,6 +763,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         h("td", {}, select("lifecycle", LIFECYCLES), h("span", { class: "cur", text: "Now: " + (LIFECYCLES[resource.lifecycle] || "none") })),
         h("td", {}, h("span", { class: "pill", "data-level": confidenceLevel(row.confidence), text: Math.round(row.confidence * 100) + "%" })));
     }) : [h("tr", {}, h("td", { colspan: 6, class: "empty-state", text: "Every resource in scope already has labels, or there was no signal to propose from." }))]));
+    $("proposal-summary").classList.toggle("notice", !editable);
     $("proposal-summary").textContent = editable ? run.rows.filter((row) => row.confidence >= 0.85).length + " high confidence" : state.data.labelStatus === "disabled" ? "Shared labels are not configured, so proposals are read-only." : "Your access does not include label editing; proposals are read-only." + accessHint();
     $("approve-all").disabled = !editable; $("approve-high").disabled = !editable;
     renderApproval();
@@ -913,7 +915,10 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   $("classic").href = classic.pathname + classic.search;
   if (configuration.resourceExplorer) { const all = new URL(classic); all.searchParams.set("tab", "resources"); $("all-resources").href = all.pathname + all.search; $("all-resources").hidden = false; }
   renderAgents(); renderFeed(); renderScan();
-  const initial = new URLSearchParams(location.hash.slice(1)).get("q");
+  // Older links (?instanceId=, ?search=, ?tab=gpu) become a search here.
+  const legacy = new URLSearchParams(location.search);
+  const initial = new URLSearchParams(location.hash.slice(1)).get("q")
+    || legacy.get("instanceId") || legacy.get("search") || (legacy.get("tab") === "gpu" ? "gpu" : "");
   if (initial) { $("q").value = initial.slice(0, 200); state.query = initial.slice(0, 200); state.parsed = parseQuery(state.query); }
   void load(false);
 }
@@ -932,7 +937,9 @@ font:calc(14px * var(--app-font-scale,1))/1.5 Inter,ui-sans-serif,system-ui,sans
 *{box-sizing:border-box}body{margin:0;min-height:100dvh;background:radial-gradient(900px 420px at 18% -8%,color-mix(in oklab,var(--accent) 14%,transparent),transparent 70%),radial-gradient(700px 380px at 92% 0%,color-mix(in oklab,var(--c1) 10%,transparent),transparent 70%),var(--bg)}
 [hidden]{display:none!important}h1,h2,h3,h4,p,ol,ul,dl,dd{margin:0}ol,ul{padding:0;list-style:none}
 button,input,select{font:inherit;color:inherit}button,input:not([type=checkbox]),select{border:1px solid var(--line-2);border-radius:9px;background:var(--raised);padding:7px 11px}
-button{font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;justify-content:center}button:disabled{opacity:.45;cursor:default}
+button{font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;justify-content:center}button:disabled{opacity:.45;cursor:not-allowed}
+input:disabled,select:disabled{opacity:.5;cursor:not-allowed;background:transparent;border-style:dashed}label:has(>input:disabled){cursor:not-allowed;opacity:.6}
+.notice{padding:9px 12px;border-radius:9px;border:1px solid color-mix(in oklab,var(--warn) 45%,var(--surface));background:color-mix(in oklab,var(--warn) 10%,var(--surface));color:var(--text)}
 button:hover:not(:disabled){border-color:var(--accent);background:var(--raised-2)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0;vertical-align:middle}input::placeholder{color:var(--faint)}
 a{color:var(--accent-ink)}svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
