@@ -31,7 +31,8 @@ resources.
   `Recheck in 6 months` stores a review date. Bulk saves use
   `POST /api/workload-priority` with `kind: "labels"` (up to 50 items, each with
   its own revision), so the existing `ec2.priority.write` action and
-  `EC2_PRIORITY_ALLOWED_SUBJECTS` allowlist govern every label write. Each
+  editor check govern every label write: a signed `is_admin` claim or a subject
+  in `EC2_PRIORITY_ALLOWED_SUBJECTS`. Each
   resource must appear in the latest fleet scan.
 - **Agents.** Owner proposals come from owner tags and shared name prefixes;
   lifecycle proposals from waste findings; priority proposals from explicit
@@ -65,7 +66,7 @@ Without them the page still loads and lists the missing data per account.
 | `AGENTIC_APP_TOKEN_SECRET` | Required by shared verifier | Host-issued app JWT verification |
 | `EC2_PRIORITY_MONGODB_URI` | Unset | Secret connection URI for shared workload priority labels |
 | `EC2_PRIORITY_MONGODB_DATABASE` | `ec2_dashboard` | Database for the `workload_priorities` collection |
-| `EC2_PRIORITY_ALLOWED_SUBJECTS` | Unset | Comma-separated, signed app JWT subjects allowed to edit priority |
+| `EC2_PRIORITY_ALLOWED_SUBJECTS` | Unset | Comma-separated, signed app JWT subjects allowed to edit priority and labels. Callers with a signed `is_admin` claim may edit without being listed |
 
 - The landing page automatically loads all configured accounts and regions. Account
   and region filters immediately apply cached views within these allowlists. Each configured account is reached through its read-only
@@ -200,7 +201,7 @@ Without them the page still loads and lists the missing data per account.
   reviewing and saving leave AWS tags and instance state untouched.
 - Set `EC2_PRIORITY_MONGODB_URI` from a runtime secret with access restricted to the
   labels database. Set `EC2_PRIORITY_ALLOWED_SUBJECTS` to the signed JWT subjects of
-  the editors. Declare `ec2:priority:write` in the hosted app manifest and allow
+  the editors; hosts that sign `is_admin` also let admins edit. Declare `ec2:priority:write` in the hosted app manifest and allow
   `ec2.priority.write` on `POST /api/workload-priority` with both `ec2:read` and
   `ec2:priority:write`. The runtime checks the editor list on every save.
 

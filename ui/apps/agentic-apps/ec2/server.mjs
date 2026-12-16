@@ -11,7 +11,7 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
-import { createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBatch, resourceKind, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBatch, resourceKind, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
 import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, Ec2PowerError } from "./power.mjs";
@@ -227,7 +227,7 @@ function hasJsonContentType(request) {
 
 async function handlePriorityRequest(request, response) {
   const identity = request.caipeIdentity;
-  if (!identity?.scopes?.includes("ec2:read") || !priorityEditors.has(identity.subject)) {
+  if (!canEditEc2Labels(identity, priorityEditors)) {
     sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
     return;
   }
@@ -331,7 +331,7 @@ async function handleOverview(request, response, url) {
     ...snapshot, instances, volumes, addresses, proposals, labelStatus,
     rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys,
     powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
-    canEditLabels: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE) && priorityEditors.has(request.caipeIdentity.subject)),
+    canEditLabels: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE) && canEditEc2Labels(request.caipeIdentity, priorityEditors)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings),
     viewer: { subject: request.caipeIdentity?.subject || null },
   } });
