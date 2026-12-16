@@ -462,7 +462,14 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     return h("span", { class: "state", "data-state": resource.state }, h("i", { "aria-hidden": "true" }), resource.state);
   }
   function accessHint() {
-    return state.data.viewer?.subject ? " Ask an administrator to allow your user ID " + state.data.viewer.subject + "." : "";
+    const teams = state.data.editorTeams || [];
+    const join = teams.length ? " Ask to join the " + teams.join(" or ") + " Grid team, or ask" : " Ask";
+    return state.data.viewer?.subject ? join + " an administrator to allow your user ID " + state.data.viewer.subject + "." : "";
+  }
+  function labelReadOnlyReason() {
+    if (state.data.labelStatus === "disabled") return "Shared labels are not configured.";
+    if (state.data.labelsWritable === false) return "Labels are read-only in this environment.";
+    return "Your access does not include label editing." + accessHint();
   }
   function canPower(resource) {
     return resource.type === "ec2-instance" && state.data.canManagePower && state.data.powerProfiles.includes(resource.profile);
@@ -610,7 +617,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const editable = state.data.canEditLabels;
     for (const id of ["label-owner", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
     $("label-status").classList.toggle("notice", !editable);
-    $("label-status").textContent = editable ? "" : state.data.labelStatus === "disabled" ? "Shared labels are not configured." : "Your access does not include label editing." + accessHint();
+    $("label-status").textContent = editable ? "" : labelReadOnlyReason();
     if (!$("detail").open) $("detail").showModal();
   }
   $("label-form").addEventListener("submit", async (event) => {
@@ -764,7 +771,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         h("td", {}, h("span", { class: "pill", "data-level": confidenceLevel(row.confidence), text: Math.round(row.confidence * 100) + "%" })));
     }) : [h("tr", {}, h("td", { colspan: 6, class: "empty-state", text: "Every resource in scope already has labels, or there was no signal to propose from." }))]));
     $("proposal-summary").classList.toggle("notice", !editable);
-    $("proposal-summary").textContent = editable ? run.rows.filter((row) => row.confidence >= 0.85).length + " high confidence" : state.data.labelStatus === "disabled" ? "Shared labels are not configured, so proposals are read-only." : "Your access does not include label editing; proposals are read-only." + accessHint();
+    $("proposal-summary").textContent = editable ? run.rows.filter((row) => row.confidence >= 0.85).length + " high confidence" : labelReadOnlyReason() + " Proposals are read-only.";
     $("approve-all").disabled = !editable; $("approve-high").disabled = !editable;
     renderApproval();
   }

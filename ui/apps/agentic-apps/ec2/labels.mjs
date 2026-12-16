@@ -16,10 +16,10 @@ export const EC2_LABEL_BATCH_LIMIT = 50;
 
 export class StaleLabelError extends Error {}
 
-/** Grid admins and listed editors may save labels; everyone else sees them read-only. */
-export function canEditEc2Labels(identity, editors) {
+/** Grid admins, listed editors and members of the configured Grid teams may save labels; everyone else sees them read-only. */
+export function canEditEc2Labels(identity, editors, teamMember = false) {
   if (!identity?.subject || !identity.scopes?.includes("ec2:read")) return false;
-  return identity.raw?.is_admin === true || editors.has(identity.subject);
+  return identity.raw?.is_admin === true || editors.has(identity.subject) || teamMember === true;
 }
 
 export function resourceKind(resourceId) {

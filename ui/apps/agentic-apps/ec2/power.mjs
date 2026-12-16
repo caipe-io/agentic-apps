@@ -28,9 +28,10 @@ export function ec2PowerConfiguration(env, configuration) {
   return { enabled, profiles, roleName, subjects, tagging: env.EC2_PRIORITY_AWS_TAG_ENABLED === "true" };
 }
 
-/** Grid administrators, or subjects named in EC2_POWER_ALLOWED_SUBJECTS, with the host-granted power scope. */
-export function canManageEc2Power(identity, settings) {
-  const allowed = identity?.raw?.is_admin === true || Boolean(identity?.subject && settings.subjects?.includes(identity.subject));
+/** Grid administrators, subjects named in EC2_POWER_ALLOWED_SUBJECTS, or members of the configured Grid teams, with the host-granted power scope. */
+export function canManageEc2Power(identity, settings, teamMember = false) {
+  const allowed = identity?.raw?.is_admin === true || teamMember === true ||
+    Boolean(identity?.subject && settings.subjects?.includes(identity.subject));
   return Boolean(settings.enabled && identity?.subject && allowed &&
     identity.scopes?.includes("ec2:read") && identity.scopes.includes(EC2_POWER_SCOPE));
 }

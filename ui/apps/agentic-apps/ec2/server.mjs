@@ -13,6 +13,7 @@ import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventor
 import { createFleetScan } from "./fleet-scan.mjs";
 import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBatch, resourceKind, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
+import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
 import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, Ec2PowerError } from "./power.mjs";
 import { EC2_POWER_SCOPE } from "./power-contract.mjs";
@@ -35,6 +36,10 @@ const labels = labelDatabase && createEc2LabelStore(labelDatabase.collection("wo
 const fleet = createFleetScan(configuration, { inventory, clientsForScope: createAwsScopeClients(configuration) });
 const priorityEditors = new Set((process.env.EC2_PRIORITY_ALLOWED_SUBJECTS || "")
   .split(",").map((subject) => subject.trim()).filter(Boolean));
+// Members of these Grid teams may save labels and use Stop/Start where those are enabled.
+const editorTeams = parseEditorTeams(process.env.EC2_EDITOR_TEAMS);
+if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requires EC2_PRIORITY_MONGODB_URI to read Grid teams.");
+const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
 const powerSettings = ec2PowerConfiguration(process.env, configuration);
 const power = createEc2PowerRequests({ configuration, settings: powerSettings, inventory });
 const rebootSettings = ec2RebootConfiguration(process.env, configuration);
@@ -187,7 +192,7 @@ server.on("close", () => {
 
 async function handlePowerRequest(request, response) {
   const caller = request.caipeIdentity;
-  if (!canManageEc2Power(caller, powerSettings)) {
+  if (!canManageEc2Power(caller, powerSettings, await teamMembership.isMember(caller))) {
     sendJson(response, 403, { success: false, error: "Grid administrator access is required." });
     return;
   }
@@ -227,7 +232,7 @@ function hasJsonContentType(request) {
 
 async function handlePriorityRequest(request, response) {
   const identity = request.caipeIdentity;
-  if (!canEditEc2Labels(identity, priorityEditors)) {
+  if (!canEditEc2Labels(identity, priorityEditors, await teamMembership.isMember(identity))) {
     sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
     return;
   }
@@ -326,13 +331,17 @@ async function handleOverview(request, response, url) {
       labelStatus = "unavailable";
     }
   }
+  const teamMember = await teamMembership.isMember(request.caipeIdentity);
   const proposals = proposeLabels({ instances, volumes, addresses, findings: snapshot.findings }, configuration.ownerTagKeys);
   sendJson(response, 200, { success: true, data: {
     ...snapshot, instances, volumes, addresses, proposals, labelStatus,
     rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys,
     powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
-    canEditLabels: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE) && canEditEc2Labels(request.caipeIdentity, priorityEditors)),
-    canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings),
+    canEditLabels: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE) && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
+    canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember),
+    // Label writes exist only where the host signs the write scope (preview, not prod).
+    labelsWritable: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE)),
+    editorTeams: teamMembership.slugs,
     viewer: { subject: request.caipeIdentity?.subject || null },
   } });
 }
