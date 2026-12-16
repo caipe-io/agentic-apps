@@ -1,0 +1,46 @@
+# Dashboard view modules
+
+Each tab of the AWS Resource Dashboard other than Overview is a module in this folder:
+`views/<id>.mjs`, with tests in `views/<id>.test.mjs`.
+
+```js
+export const exampleView = {
+  id: "example",                 // lowercase; becomes #view=example in the URL
+  label: "Example",              // tab text
+  styles: `#view-example .x{}`,  // CSS; every selector starts with #view-<id>
+  markup: `<div id="example-list"></div>`, // static panel HTML; every id starts with <id>-
+  lib: { pureHelper },           // optional; self-contained pure functions, unit-tested
+  init: function initExampleView(ctx) { /* runs in the browser */ },
+};
+```
+
+`init` and every `lib` function are sent to the browser with `Function.prototype.toString()`,
+so they must not reference anything outside their own bodies (no imports, no module
+constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
+
+## ctx (browser)
+
+| Member | What it is |
+|---|---|
+| `root` | The panel element, `<section id="view-<id>" role="tabpanel">` |
+| `boot` | `{ basePath, appPath, compact, configuration }`; configuration has `accounts` [{profile, accountId, label}], `regions`, `agentId`, `powerProfiles`, `labelsEnabled`, `resourceExplorer` (bool), `shutdown` ({title, stopDate, resumeDate}) |
+| `lib` | This view's `lib` functions |
+| `route(path)` | App URL for an API path such as `/api/resources` |
+| `getJson(path)` / `postJson(path, body)` | Same-origin fetch; resolve to parsed JSON, reject with Error(message) on non-2xx |
+| `h(tag, attrs, ...children)` / `svg(...)` | DOM builders; `attrs.text` sets textContent, `on<event>` attrs add listeners |
+| `money(n)` | `$1,234` or `—` |
+| `data()` | Latest raw `/api/overview` payload or null |
+| `resources()` | Normalized resources (EC2 instances, EBS volumes, unassociated Elastic IPs): key, type, resourceId, name, accountId, profile, region, tags, owner, lifecycle, priority, state, instanceType, gpu, usage, monthly, findings, savings |
+| `onData(fn)` | `fn(raw, resources)` after every load or refresh |
+| `onShow(fn)` | `fn()` each time this tab becomes visible; load lazily here |
+| `openResource(key)` | Open the shared detail sheet for `accountId:region:resourceId` |
+| `search(query)` | Switch to Overview and run a search |
+| `toast(message)` / `activity(agent, message)` | Notifications and the agent activity feed |
+| `refresh()` | Reload `/api/overview` (fires `onData` when done) |
+| `canEditLabels()` / `canManagePower()` | Caller permissions from the latest payload |
+
+Use the page's CSS variables (`--bg`, `--surface`, `--raised`, `--line`, `--line-2`, `--text`,
+`--muted`, `--faint`, `--accent`, `--accent-wash`, `--track`, `--radius`, categorical
+`--c0` `--c1` `--c2`, status `--good` `--warn` `--crit`) and its classes `card`, `badge`,
+`small`, `muted`, and plain `<button>` (add `primary` or `ghost`) so the tab matches the page.
+Status colors mean status only. Support light and dark (the variables already switch).

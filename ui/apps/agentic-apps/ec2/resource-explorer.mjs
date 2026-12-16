@@ -37,6 +37,13 @@ export function readResourceFilters(params) {
   return { query, service, region, priority, cursor };
 }
 
+function ownerFromTags(tags, ownerTagKeys) {
+  const keys = (ownerTagKeys || []).map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const value = tags.find((tag) => typeof tag?.Key === "string" && typeof tag.Value === "string" &&
+    keys.includes(tag.Key.toLowerCase().replace(/[^a-z0-9]/g, "")) && tag.Value.trim())?.Value.trim();
+  return value ? value.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 256) : null;
+}
+
 function normalizeResource(resource, scope, configuration) {
   if (resource.OwningAccountId !== scope.accountId || typeof resource.Arn !== "string" ||
       resource.Arn.length > 2048 || /[\u0000-\u001f\u007f]/.test(resource.Arn)) return null;
@@ -55,6 +62,8 @@ function normalizeResource(resource, scope, configuration) {
   return {
     arn: resource.Arn, name: (foundName || arn[5]).slice(0, 256), service, type: descriptor,
     region, priority, tagsReported: Array.isArray(data), instanceId: instance,
+    // Only the owner tag is exposed (for the All resources view); other tag values stay private.
+    owner: ownerFromTags(tags, configuration.ownerTagKeys),
     indexedAt: Number.isFinite(resource.LastReportedAt?.getTime?.()) ? resource.LastReportedAt.toISOString() : null,
   };
 }

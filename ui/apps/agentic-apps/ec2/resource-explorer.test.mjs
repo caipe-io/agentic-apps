@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderEc2Dashboard } from "./dashboard.mjs";
+import { renderCommandCenter } from "./command-center.mjs";
 import { createResourceExplorerInventory, readResourceFilters, resourceExplorerScope } from "./resource-explorer.mjs";
 
 const configuration = {
@@ -67,12 +67,13 @@ test("browse and search are scoped, paginated, and expose only indexed inventory
   assert.equal(search.limited, true);
 });
 
-test("the dashboard exposes the new view only when configured and preserves the EC2 view", () => {
-  const render = (resourceExplorer) => renderEc2Dashboard({
-    basePath: "/apps/ec2", appPath: "/apps/ec2", configuration: { ...configuration, resourceExplorer },
+test("the dashboard exposes the All resources tab only when configured and keeps Overview", () => {
+  const render = (resourceExplorer) => renderCommandCenter({
+    basePath: "/apps/ec2", appPath: "/apps/ec2",
+    configuration: { accounts: [{ profile: "primary", accountId: "111111111111", label: "Primary" }], regions: ["us-east-2"], agentId: "agent-ec2", powerProfiles: [], labelsEnabled: true, resourceExplorer, shutdown: { title: "Shutdown plan", stopDate: null, resumeDate: null } },
   });
-  assert.doesNotMatch(render(null), /id="resourcesTab"/);
-  assert.match(render(scope), /<title>AWS Resource Dashboard<\/title>/);
-  assert.match(render(scope), /id="resourcesTab"[^>]*>All resources/);
-  assert.match(render(scope), /id="instancesTab"[^>]*>EC2 instances/);
+  assert.doesNotMatch(render(false), /id="tab-explorer"/);
+  assert.match(render(true), /<title>AWS Resource Dashboard<\/title>/);
+  assert.match(render(true), /id="tab-explorer"[^>]*>All resources/);
+  assert.match(render(true), /id="tab-overview"[^>]*>Overview/);
 });

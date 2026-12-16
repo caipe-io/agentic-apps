@@ -8,9 +8,9 @@
 
 ## Landing page: search, waste and agent labels
 
-The default route renders a search-first overview of every configured account and
-region. `?view=classic` keeps the earlier tabbed dashboard, including All
-resources.
+The app is one page with tabs. Overview is a search-first view of every configured
+account and region; the other tabs are described under [Tabs](#tabs). The earlier
+classic page was retired; its links open the matching tab.
 
 - **Fleet scan.** A background scan reads each account and region with at most two
   scopes at a time. It reuses the cached instance inventory and adds 14 days of
@@ -104,87 +104,39 @@ Without them the page still loads and lists the missing data per account.
   still open EC2 and preserve the account, region, instance, and filter parameters.
   The authenticated runtime and authorization ID remain `ec2`.
 
-## Search and links
+## Tabs
 
-- Search names, instance IDs, profile/account/region, size, OS, and every tag key/value.
-  Case, spaces, hyphens, and underscores match consistently. Filtering loaded records
-  does not call AWS. Choose All fields, Name or instance ID, or Tags. Tag expressions
-  such as `Owner=example-team` match the complete normalized key and a partial value;
-  `Owner=` finds instances with that key. “Search all accounts & regions” searches
-  every configured scope. Search mode is preserved with `searchIn=name` or `searchIn=tags`.
-- `?profile=primary&region=us-east-1&search=simulation` loads that search automatically.
-- `?profile=primary&region=us-east-1&instanceId=i-0123456789abcdef0` directly describes
-  the instance and opens its details without loading earlier service pages.
-- Search or instance links without a scope use all configured accounts/regions.
-  Invalid IDs or unconfigured scopes show an error. Recipients need their own app access.
-- Instance labels prefer the AWS `Name` tag, then `ApplicationName`; absent names
-  display as “Unnamed instance”. Names lead the inventory, GPU list, details, and
-  review/investigation headings. IDs remain secondary for disambiguation. Named
-  investigation links use the verified account/region/ID to open the correct instance;
-  shared links keep stable IDs because names can repeat or change.
-- The address bar follows tabs, search, filters, sort order, page/row count, and selected
-  instance. Search edits are grouped into one history entry per editing session.
-  Browser Back/Forward restores the previous view; details provide “Back to results”.
-  A direct instance link returns to its scoped inventory when no earlier results exist.
-- Embedded query navigation uses the canonical `caipe.agenticApp` bridge with the host's
-  `queryNavigation` capability. The host owns history and keeps the iframe mounted;
-  runtime URLs stay inside the iframe. Older hosts retain local iframe navigation and
-  “Copy link”; address-bar synchronization requires a host with this capability.
-- “Copy link” shares the same public view URL. Stop approvals and actions are never
-  encoded in URLs or restored by navigation.
+Each tab after Overview is a module in `views/` that follows `views/CONTRACT.md`.
+All tabs share one fleet scan, the detail sheet and the agent activity feed. The
+address bar records the tab (`#view=shutdown`) and, on Overview, the search (`#q=idle`).
 
-## Filters and sorting
+| Tab | What it shows |
+|---|---|
+| **Overview** | Search, KPIs, AI waste recommendations, the resource table, bulk agent labeling, lifecycle and coverage. |
+| **Shutdown plan** | Running instances labeled **Non-essential**, slated to stop by `EC2_SHUTDOWN_STOP_DATE`. Copy the list grouped by owner, download CSV, and, where the caller may use power controls, stop a selection with one confirmation (type the count). Each stop uses the same audited prepare and confirm requests as a single Stop. Instances in accounts without dashboard stop are marked "Owner stops". The tab shows the count still running. |
+| **Costs & analytics** | Estimated monthly cost and counts by account, region, owner, family, type, state, priority, lifecycle, resource type, CPU architecture, GPU and OS; waste savings by rule; top spenders. Click a bar to search Overview. |
+| **GPU** | GPU instances by model with running and idle cost (average CPU under 5% or an idle finding). |
+| **All resources** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
+| **Investigations** | Agent investigations of review-signal candidates using AWS MCP and CloudWatch evidence (see [Anomalies](#anomalies)). |
 
-- Combine hardware/state, exact instance type, AWS size suffix, owner/user, tag presence,
-  independent tag key/value expressions, and minimum/maximum modeled monthly USD cost.
-- Owner/user values come from configurable tags, not verified AWS creator identities.
-  Key aliases ignore case/separators; owner values preserve punctuation and ignore case.
-  “No owner tag” requires a complete tag list. Ownership is shown in inventory/details.
-- Cost ranges exclude unknown estimates. Invalid or inverted ranges show no results
-  and an error. Type/size/owner choices come from the full cached population, remain
-  selected during partial loads, and do not silently broaden unavailable URL selections.
-- Sort by type, vCPU/RAM size (largest/smallest), memory, estimated cost (high/low),
-  owner/user, tag count (fewest/most), tag keys/values, name, or launch date. Unknown
-  hardware/cost/owner values sort after known values. Filters apply across all tabs.
-- Copy link preserves `type`, `size`, `owner`, `tags`, `tagStatus`, `minCost`, `maxCost`,
-  `sort`, and anomaly `signal`/`highCost` settings. “Clear filters” keeps the account/region
-  scope and anomaly thresholds while clearing inventory filters and the signal category.
+The **Ask AWS** button opens the host assistant with the current tab, search,
+shutdown plan counts and the selected resource as context.
 
-## Views
+## Links
 
-- **Search** is the first/default tab: one search box for names, instance IDs, owners,
-  and tags across all configured accounts and regions. Cached inventory loads in the
-  background; no instance is selected automatically. Search shows up to 12 named
-  results, with a link to view all matches in inventory. Selecting a result opens its
-  details. Search ignores inventory filters; returning to Search restores the fleet
-  scope. Share a search with `tab=search&search=example`.
-- Clicking a tab, or navigating with arrow keys, reloads its account/region snapshot
-  from the shared cache and shows loading status. It does not force a fresh AWS scan
-  or automatically start an agent investigation. The URL reflects the active tab.
-  The selected panel scrolls into view after loading, with the tab bar kept visible.
-  Instance-ID searches stay in the requested view when its cached data reloads.
-- **Instances** is the second tab and uses all configured account/region
-  snapshots. Account/region changes apply immediately; search/filter the cached fleet
-  and inspect its instances without a manual initial load.
-- **GPU instances** is the third tab, using the same cached inventory, search, state,
-  sort, pagination, details, and account/region scope. Only verified GPU hosts appear;
-  unknown GPU metadata is excluded with a visible count. The general hardware filter
-  is preserved when returning to other tabs. Share the GPU view with `tab=gpu`.
-- **Analytics** is the fourth tab (`tab=analytics`; existing `tab=overview` links
-  remain supported). Instance-type, CPU-platform, and GPU-presence pie
-  charts share the selected account/region scope and visible search/state/hardware filters.
-- CPU groups distinguish x86, verified Graviton, other Arm, unverified Arm, and
-  other/unknown architecture. Arm alone does not prove Graviton (for example, Arm Mac).
-- GPU presence is a separate dimension: GPU instances can use x86 or Graviton CPUs.
-  Unknown GPU metadata remains a separate pie slice. No GPU is established only by
-  a successful DescribeInstanceTypes result without GPU metadata. Any reported GPU
-  entry or positive GPU memory counts as GPU enabled, including fractional/vGPU devices.
-- Hardware filters let the instance list show x86, Graviton, other Arm, GPU-enabled,
-  no-GPU, or unknown-hardware records. Shared links preserve the active tab and filters.
-- Type pies show the six largest types plus Other types; all records remain in the table.
+- `#view=<tab>` opens a tab; `#q=<search>` runs an Overview search.
+- Older links keep working: `?search=` and `?instanceId=` become a search, and classic
+  `?tab=` values open the matching tab (`resources`, `analytics`, `costs`, `anomalies`, `gpu`).
+- Instance labels prefer the AWS `Name` tag; IDs stay visible for disambiguation.
+- Stop approvals and actions are never encoded in URLs.
 
-- **Cost overview** is the fifth tab, showing state-aware reference cost estimates,
-  pricing coverage, account/type breakdowns, and the highest-cost named instances.
+### Shutdown plan settings
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EC2_SHUTDOWN_TITLE` | `Shutdown plan` | Tab heading, also used in the copied list |
+| `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
+| `EC2_SHUTDOWN_RESUME_DATE` | Unset | `YYYY-MM-DD` after which resources may resume; must be after the stop date |
 
 ## Workload priority
 
@@ -344,7 +296,8 @@ Without them the page still loads and lists the missing data per account.
 
 ## Optional owner-scoped reboot
 
-Reboot is disabled by default. It uses a dedicated server-side SDK operation;
+Reboot is disabled by default and has no button on the current page (the classic
+page that offered it was retired); the API remains. It uses a dedicated server-side SDK operation;
 no agent or generic AWS command can choose the caller, role, tags or operation.
 
 | Variable | Default | Purpose |
