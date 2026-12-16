@@ -31,8 +31,9 @@ resources.
   `Recheck in 6 months` stores a review date. Bulk saves use
   `POST /api/workload-priority` with `kind: "labels"` (up to 50 items, each with
   its own revision), so the existing `ec2.priority.write` action and
-  editor check govern every label write: a signed `is_admin` claim or a subject
-  in `EC2_PRIORITY_ALLOWED_SUBJECTS`. Each
+  editor check govern every label write: a signed `is_admin` claim, a subject
+  in `EC2_PRIORITY_ALLOWED_SUBJECTS`, or active membership of a Grid team named
+  in `EC2_EDITOR_TEAMS`. Each
   resource must appear in the latest fleet scan.
 - **Agents.** Owner proposals come from owner tags and shared name prefixes;
   lifecycle proposals from waste findings; priority proposals from explicit
@@ -67,6 +68,8 @@ Without them the page still loads and lists the missing data per account.
 | `EC2_PRIORITY_MONGODB_URI` | Unset | Secret connection URI for shared workload priority labels |
 | `EC2_PRIORITY_MONGODB_DATABASE` | `ec2_dashboard` | Database for the `workload_priorities` collection |
 | `EC2_PRIORITY_ALLOWED_SUBJECTS` | Unset | Comma-separated, signed app JWT subjects allowed to edit priority and labels. Callers with a signed `is_admin` claim may edit without being listed |
+| `EC2_EDITOR_TEAMS` | Unset | Comma-separated Grid team slugs. Active members may edit labels and, where enabled, use power controls. Membership is read from Grid's `team_membership_sources` (by subject or email) and the team's `members` list, cached for 60 seconds. Requires `EC2_PRIORITY_MONGODB_URI`; the host must still sign the write or power scope |
+| `EC2_GRID_MONGODB_DATABASE` | `caipe` | Grid database that holds `teams` and `team_membership_sources`, on the same connection as `EC2_PRIORITY_MONGODB_URI` |
 
 - The landing page automatically loads all configured accounts and regions. Account
   and region filters immediately apply cached views within these allowlists. Each configured account is reached through its read-only
@@ -311,7 +314,7 @@ Without them the page still loads and lists the missing data per account.
 | `EC2_POWER_PROFILES` | Empty | Explicit subset of configured profiles with known AWS account IDs |
 | `EC2_POWER_ROLE_NAME` | Empty | Dedicated target-account role, separate from inventory and reboot roles |
 | `EC2_PRIORITY_AWS_TAG_ENABLED` | `false` | Also let administrators explicitly set the AWS `Priority` tag |
-| `EC2_POWER_ALLOWED_SUBJECTS` | Empty | Signed JWT subjects allowed to use power controls without the admin claim |
+| `EC2_POWER_ALLOWED_SUBJECTS` | Empty | Signed JWT subjects allowed to use power controls without the admin claim. Members of `EC2_EDITOR_TEAMS` are also allowed |
 
 - The deployed CAIPE proxy must sign `is_admin: true` from the authenticated
   platform role. Add `ec2:power` to the hosted app manifest and enable the
