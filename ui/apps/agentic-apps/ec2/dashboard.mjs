@@ -146,9 +146,11 @@ function initializeEc2Dashboard({ basePath, appPath, configuration }, validateRe
     const values = [row?.name, tags.find((tag) => tag.key === "Name")?.value, tags.find((tag) => tag.key === "ApplicationName")?.value];
     return values.find((value) => typeof value === "string" && value.trim())?.trim() || "Unnamed instance";
   }
+  // The search-first page is the default; keep classic links on the classic page.
+  const classicView = new URLSearchParams(location.search).get("view") === "classic";
   function instanceUrl(row, tab = "instances") {
     const url = new URL(appPath, location.origin);
-    url.search = new URLSearchParams({ profile: row.profile || "@default", region: row.region, instanceId: row.instanceId, tab }).toString();
+    url.search = new URLSearchParams({ ...(classicView ? { view: "classic" } : {}), profile: row.profile || "@default", region: row.region, instanceId: row.instanceId, tab }).toString();
     return url;
   }
   const state = { records: new Map(), scopes: new Map(), page: 1, selected: null, busy: false, hasSnapshot: false, mock: false, activeTab: "search", anomalyReports: [], anomalyErrors: [], anomaliesRunning: false, anomalyTargets: 0, lookupInstanceId: "", cacheHits: 0 };
@@ -241,6 +243,7 @@ function initializeEc2Dashboard({ basePath, appPath, configuration }, validateRe
   }
   function viewQuery() {
     const params = new URLSearchParams();
+    if (classicView) params.set("view", "classic");
     params.set("tab", state.activeTab === "overview" ? "analytics" : state.activeTab);
     if (state.activeTab === "resources") {
       explorer.write(params);

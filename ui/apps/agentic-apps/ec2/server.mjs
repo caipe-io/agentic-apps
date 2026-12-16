@@ -22,6 +22,7 @@ import { createEc2PriorityStore, StalePriorityError } from "./priority-store.mjs
 import { createResourceExplorerInventory, readResourceFilters, resourceExplorerScope } from "./resource-explorer.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
+const CLASSIC_ONLY_TABS = new Set(["resources", "analytics", "overview", "costs", "anomalies"]);
 const inventory = createAwsInventoryService(configuration);
 const explorerScope = resourceExplorerScope(configuration);
 const explorer = explorerScope && createResourceExplorerInventory(configuration, explorerScope);
@@ -155,7 +156,8 @@ const server = createServer(async (request, response) => {
     const appPath = explorerScope && url.searchParams.get("__grid_app_alias") === "aws-resources"
       ? "/apps/aws-resources" : configuredBasePath;
     const compact = resolveAgenticAppSurface(request.headers) === "hosted";
-    if (url.searchParams.get("view") === "classic") {
+    // Older links to tabs only the classic page has still open that page.
+    if (url.searchParams.get("view") === "classic" || CLASSIC_ONLY_TABS.has(url.searchParams.get("tab") ?? "")) {
       response.end(renderEc2Dashboard({ basePath, appPath, compact, configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled, resourceExplorer: explorerScope && { ...explorerScope, detailRegions: configuration.regions } } }));
     } else {
       response.end(renderCommandCenter({ basePath, appPath, compact, configuration: {
