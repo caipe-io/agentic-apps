@@ -3,7 +3,7 @@ import test from "node:test";
 import { gpuView } from "./gpu.mjs";
 import { shutdownView } from "./shutdown.mjs";
 
-const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, webexNoticePrompt, webexNoticeResult, parseKeepIds, keepOnlineUrl, keepOnlineChoices, keptOnlineRows } = shutdownView.lib;
+const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, webexNoticePrompt, webexNoticeResult, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows } = shutdownView.lib;
 const { gpuModel, gpuFleet } = gpuView.lib;
 
 const instance = (id, extra = {}) => ({
@@ -25,7 +25,7 @@ test("the shutdown plan lists Non-essential instances and who stops each", () =>
     ["i-0000000b", "owner"], ["i-0000000a", "stop-here"], ["i-0000000f", "stop-here"], ["i-0000000c", "stopped"],
   ]);
   assert.deepEqual({ ...plan.totals, dailyRunning: Math.round(plan.totals.dailyRunning * 100) / 100 }, {
-    total: 4, running: 3, stopped: 1, stoppable: 2, owner: 1, unpriced: 1, monthlyRunning: 510, dailyRunning: 16.77,
+    total: 4, running: 3, stopped: 1, stoppable: 2, owner: 1, unpriced: 1, confirmed: 0, awaiting: 0, notNotified: 3, confirmedStoppable: 0, monthlyRunning: 510, dailyRunning: 16.77,
   });
   assert.equal(shutdownPlan([instance("i-0000000a")], []).rows[0].plan, "owner", "no power profiles means owners stop everything");
 });
@@ -43,8 +43,8 @@ test("the CSV escapes quotes and neutralizes spreadsheet formulas", () => {
   const rows = shutdownPlan([instance("i-0000000a", { name: '=HYPERLINK("x")', owner: "team, \"core\"", lifecycle: "check-owner" })], ["dev"]).rows;
   const csv = shutdownCsv(rows, { dev: "Dev account" });
   const [header, line] = csv.trimEnd().split("\r\n");
-  assert.equal(header, "Name,Instance ID,Account,Account ID,Region,Owner,Owner email,Instance type,State,Plan,Monthly cost (USD),Lifecycle");
-  assert.equal(line, `"'=HYPERLINK(""x"")",i-0000000a,Dev account,111122223333,us-east-2,"team, ""core""",,t3.large,running,Stop from dashboard,73.00,check-owner`);
+  assert.equal(header, "Name,Instance ID,Account,Account ID,Region,Owner,Owner email,Owner reply,Instance type,State,Plan,Monthly cost (USD),Lifecycle");
+  assert.equal(line, `"'=HYPERLINK(""x"")",i-0000000a,Dev account,111122223333,us-east-2,"team, ""core""",,Not notified,t3.large,running,Stop from dashboard,73.00,check-owner`);
 });
 
 test("the chat list groups running instances by owner, unowned last", () => {
@@ -103,15 +103,23 @@ test("owner notices group running instances by owner email and list the ones wit
   assert.deepEqual(missing.map((row) => row.resourceId), ["i-0000000d"]);
   const jane = notices[1];
   assert.equal(jane.owner, "Jane");
-  assert.match(jane.markdown, /^\*\*Holiday shutdown: 2 EC2 instances slated to stop by Wed, Dec 23, 2026\*\*/);
   assert.match(jane.markdown, /- build-box \(i-0000000a\) · Dev · us-east-2 · t3\.large/);
-  assert.match(jane.markdown, /click \*\*Keep online\*\* next to it/);
-  assert.match(jane.markdown, /- build-box \(i-0000000a\) · Dev · us-east-2 · t3\.large · \[Keep online\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&keep=i-0000000a\)$/m);
-  assert.match(jane.markdown, /\[Review all 2 in the AWS Resource Dashboard\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&keep=i-0000000a,i-0000000b\) · Questions\? Reply to lead@example\.com$/);
-  assert.match(notices[0].markdown, /Open the \[AWS Resource Dashboard\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown\)/);
+  assert.match(jane.markdown, /^\*\*Holiday shutdown: please confirm 2 EC2 instances slated to stop by Wed, Dec 23, 2026\*\*/);
+  assert.match(jane.markdown, /Please answer for each one: \*\*OK to stop\*\*, or \*\*Keep online\*\* if you would like to keep it online during the break\./);
+  assert.match(jane.markdown, /- build-box \(i-0000000a\) · Dev · us-east-2 · t3\.large · \[OK to stop\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=stop\) · \[Keep online\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=keep\)$/m);
+  assert.match(jane.markdown, /\[Review and answer all 2\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a,i-0000000b\) · Questions\? Reply to lead@example\.com$/);
+  assert.match(notices[0].markdown, /\[Review in the AWS Resource Dashboard\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000e\)/);
   const plain = ownerNotices(plan.rows, { title: "Holiday shutdown", stopDate: "2026-12-23", sender: "lead@example.com" }).notices[1].markdown;
   assert.doesNotMatch(plain, /Keep online|\]\(/, "without a dashboard URL there are no links");
   assert.match(plain, /change its priority in the AWS Resource Dashboard, or reply to lead@example\.com\.$/);
+  const confirmedPlan = shutdownPlan([
+    instance("i-0000000a", { ownerEmail: "jane@example.com", ownerReply: { decision: "stop", by: "jane@example.com", at: "2026-12-18T10:00:00Z" } }),
+    instance("i-0000000b", { ownerEmail: "jane@example.com", notice: { at: "2026-12-18T09:00:00Z" } }),
+  ], ["dev"]);
+  const reminder = ownerNotices(confirmedPlan.rows, { onlyAwaiting: true, dashboardUrl: "https://grid.example.com/apps/ec2" });
+  assert.deepEqual(reminder.notices.map((notice) => notice.rows.map((row) => row.resourceId)), [["i-0000000b"]], "reminders leave out instances already confirmed");
+  assert.deepEqual(reminder.answered.map((row) => row.resourceId), ["i-0000000a"]);
+  assert.equal(ownerNotices(confirmedPlan.rows, {}).notices[0].rows.length, 2);
   const evil = notices[0].markdown.split("\n").find((line) => line.startsWith("- "));
   assert.doesNotMatch(evil, /[\n`]/, "names stay on one line without Markdown code");
   const many = ownerNotices(Array.from({ length: 30 }, (_, index) => ({ ...instance("i-1" + String(index).padStart(7, "0")), running: true, ownerEmail: "jane@example.com" })), { maxRows: 25 });
@@ -132,33 +140,47 @@ test("the Webex prompt carries the exact message for one recipient and replies a
   assert.equal(webexNoticeResult("Would you like me to send it?").sent, false);
 });
 
-test("keep-online links carry up to 25 valid instance IDs", () => {
+test("reply links carry up to 25 valid instance IDs and an optional choice", () => {
   assert.deepEqual(parseKeepIds(" i-0000000A, i-0000000a,vol-0000000a,i-0123456789abcdef0,<script>,"), ["i-0000000a", "i-0123456789abcdef0"]);
   assert.deepEqual(parseKeepIds(null), []);
   assert.equal(parseKeepIds(Array.from({ length: 30 }, (_, index) => "i-" + String(index).padStart(8, "0")).join(",")).length, 25);
-  assert.equal(keepOnlineUrl("https://grid.example.com/apps/ec2#view=costs", ["i-0000000a", "i-0000000b"]), "https://grid.example.com/apps/ec2#view=shutdown&keep=i-0000000a,i-0000000b");
-  assert.equal(keepOnlineUrl("", ["i-0000000a"]), null);
-  assert.equal(keepOnlineUrl("https://grid.example.com/apps/ec2", []), null);
+  assert.equal(replyUrl("https://grid.example.com/apps/ec2#view=costs", ["i-0000000a", "i-0000000b"]), "https://grid.example.com/apps/ec2#view=shutdown&respond=i-0000000a,i-0000000b");
+  assert.equal(replyUrl("https://grid.example.com/apps/ec2", ["i-0000000a"], "stop"), "https://grid.example.com/apps/ec2#view=shutdown&respond=i-0000000a&choice=stop");
+  assert.equal(replyUrl("https://grid.example.com/apps/ec2", ["i-0000000a"], "delete"), "https://grid.example.com/apps/ec2#view=shutdown&respond=i-0000000a");
+  assert.equal(replyUrl("", ["i-0000000a"]), null);
+  assert.equal(replyUrl("https://grid.example.com/apps/ec2", []), null);
 });
 
-test("only the owner email or an editor may keep a linked instance online", () => {
+test("owner status tracks notices and answers", () => {
+  assert.equal(ownerStatus(instance("i-0000000a")), "not-notified");
+  assert.equal(ownerStatus(instance("i-0000000a", { notice: { at: "2026-12-18T09:00:00Z" } })), "awaiting");
+  assert.equal(ownerStatus(instance("i-0000000a", { notice: {}, ownerReply: { decision: "stop" } })), "confirmed");
+  assert.equal(ownerStatus(instance("i-0000000a", { priority: "essential", ownerReply: { decision: "keep" } })), "kept");
+  assert.equal(ownerStatus(instance("i-0000000a", { ownerReply: { decision: "keep" } })), "not-notified", "marked Non-essential again after a keep: back to asking");
+  assert.equal(ownerStatus(instance("i-0000000a", { priority: "essential", ownerReply: { decision: "stop" } })), "not-notified");
+});
+
+test("only the owner email or an editor may answer for a linked instance", () => {
   const resources = [
     instance("i-0000000a", { ownerEmail: "jane@example.com" }),
     instance("i-0000000b", { ownerEmail: "omar@example.com" }),
     instance("i-0000000c"),
-    instance("i-0000000d", { ownerEmail: "jane@example.com", priority: "essential", keptOnline: { by: "jane@example.com", at: "2026-12-18T10:00:00.000Z" } }),
+    instance("i-0000000d", { ownerEmail: "jane@example.com", priority: "essential", ownerReply: { decision: "keep", by: "jane@example.com", at: "2026-12-18T10:00:00.000Z" } }),
     instance("i-0000000e", { ownerEmail: "jane@example.com", priority: "essential" }),
+    instance("i-00000010", { ownerEmail: "jane@example.com", ownerReply: { decision: "stop", by: "jane@example.com" } }),
     { ...instance("vol-0000000f"), type: "ebs-volume" },
   ];
-  const ids = ["i-0000000a", "i-0000000b", "i-0000000c", "i-0000000d", "i-0000000e", "i-00000009"];
-  const owner = keepOnlineChoices(resources, ids, { viewerEmail: "Jane@Example.com", canEdit: false });
-  assert.deepEqual(owner.map((choice) => choice.status), ["eligible", "not-owner", "not-owner", "kept", "not-planned", "missing"]);
+  const ids = ["i-0000000a", "i-0000000b", "i-0000000c", "i-0000000d", "i-0000000e", "i-00000009", "i-00000010"];
+  const owner = replyChoices(resources, ids, { viewerEmail: "Jane@Example.com", canEdit: false });
+  assert.deepEqual(owner.map((choice) => choice.status), ["eligible", "not-owner", "not-owner", "kept", "not-planned", "missing", "eligible"]);
+  assert.deepEqual(owner.map((choice) => choice.decision), [null, null, null, null, null, null, "stop"], "an earlier OK to stop is preselected");
   assert.match(owner[1].note, /omar@example\.com/);
   assert.match(owner[2].note, /No owner email/);
   assert.match(owner[3].note, /by jane@example\.com/);
-  const editor = keepOnlineChoices(resources, ids, { viewerEmail: null, canEdit: true });
-  assert.deepEqual(editor.map((choice) => choice.status), ["eligible", "eligible", "eligible", "kept", "not-planned", "missing"]);
-  assert.deepEqual(keepOnlineChoices(resources, ["i-0000000a"], { viewerEmail: "", canEdit: false }).map((choice) => choice.status), ["not-owner"]);
-  assert.deepEqual(keptOnlineRows([...resources, instance("i-00000010", { keptOnline: { by: "x", at: "2026-12-19T00:00:00.000Z" } })]).map((row) => row.resourceId), ["i-0000000d"],
+  assert.deepEqual(replyChoices(resources, ["i-0000000a", "i-00000010"], { viewerEmail: "jane@example.com", choice: "keep" }).map((choice) => choice.decision), ["keep", "keep"], "the link's choice is preselected");
+  const editor = replyChoices(resources, ids, { viewerEmail: null, canEdit: true });
+  assert.deepEqual(editor.map((choice) => choice.status), ["eligible", "eligible", "eligible", "kept", "not-planned", "missing", "eligible"]);
+  assert.deepEqual(replyChoices(resources, ["i-0000000a"], { viewerEmail: "", canEdit: false }).map((choice) => choice.status), ["not-owner"]);
+  assert.deepEqual(keptOnlineRows([...resources, instance("i-00000011", { ownerReply: { decision: "keep", at: "2026-12-19T00:00:00.000Z" } })]).map((row) => row.resourceId), ["i-0000000d"],
     "an instance marked Non-essential again is back in the plan, not in the kept list");
 });

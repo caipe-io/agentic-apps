@@ -276,6 +276,15 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const ownerKeys = data.ownerTagKeys.map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
     const tagOwner = (tags) => tags?.find((tag) => ownerKeys.includes(tag.key.toLowerCase().replace(/[^a-z0-9]/g, "")) && tag.value.trim())?.value.trim() || null;
     const emailOf = (value) => { const email = ownerEmailOf(value); return email && emailAllowed(email) ? email : null; };
+    // A mail-alias tag (CiscoMailAlias): "jdoe" means jdoe@<first allowed domain>.
+    const aliasKeys = (data.ownerAliasTagKeys || []).map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
+    const aliasEmail = (tags) => {
+      const value = String(tags?.find((tag) => aliasKeys.includes(tag.key.toLowerCase().replace(/[^a-z0-9]/g, "")) && tag.value.trim())?.value || "").trim().toLowerCase();
+      if (!value) return null;
+      if (value.includes("@")) return emailOf(value);
+      const domain = (configuration.ownerEmailDomains || [])[0];
+      return domain && /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(value) ? emailOf(value + "@" + domain) : null;
+    };
     const common = (row, type, resourceId, extra) => {
       const key = row.accountId + ":" + row.region + ":" + resourceId;
       const labels = row.workloadLabels || null;
@@ -283,10 +292,13 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       const owner = labelOwner || tagOwner(row.tags);
       // A saved owner email wins; otherwise an owner label or owner tag that is itself an address.
       const savedEmail = labels?.ownerEmail || null;
-      const ownerEmail = savedEmail || emailOf(owner);
+      const labelEmail = emailOf(labelOwner);
+      const tagAlias = aliasEmail(row.tags);
+      const alias = labelEmail ? null : tagAlias;
+      const ownerEmail = savedEmail || labelEmail || alias || (labelOwner ? null : emailOf(owner));
       const list = (findings.get(key) || []).sort((a, b) => (b.savingsUsd || 0) - (a.savingsUsd || 0));
       return { key, type, resourceId, name: row.name || null, accountId: row.accountId, profile: row.profile, region: row.region, tags: row.tags || [],
-        owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null, ownerEmail, ownerEmailSource: savedEmail ? "label" : ownerEmail ? ownerSourceLabel(labelOwner) : null, lifecycle: labels?.lifecycle || null, reviewAt: labels?.reviewAt || null, labelRevision: labels?.revision || null, keptOnline: labels?.keptOnline || null,
+        owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null, ownerEmail, ownerEmailSource: savedEmail ? "label" : labelEmail ? "owner label" : alias ? "CiscoMailAlias tag" : ownerEmail ? "AWS tag" : null, lifecycle: labels?.lifecycle || null, reviewAt: labels?.reviewAt || null, labelRevision: labels?.revision || null, ownerReply: labels?.ownerReply || null, notice: labels?.notice || null, aliasEmail: tagAlias,
         findings: list, savings: list.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0), ...extra };
     };
     const resources = [
@@ -311,7 +323,6 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const domains = configuration.ownerEmailDomains || [];
     return !domains.length || domains.includes(email.slice(email.indexOf("@") + 1));
   }
-  function ownerSourceLabel(labelOwner) { return labelOwner ? "owner label" : "AWS tag"; }
   function emailError(email) {
     const domains = configuration.ownerEmailDomains || [];
     return "Enter a valid email address" + (domains.length ? " at " + domains.join(" or ") : "") + ".";
@@ -728,10 +739,13 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         if (result.labels.owner) Object.assign(resource, { owner: result.labels.owner, ownerSource: "label" });
         else if (resource.ownerSource === "label") Object.assign(resource, { owner: null, ownerSource: null });
         const derived = ownerEmailOf(resource.owner);
-        const fallback = derived && emailAllowed(derived) ? derived : null;
-        Object.assign(resource, result.labels.ownerEmail
-          ? { ownerEmail: result.labels.ownerEmail, ownerEmailSource: "label" }
-          : { ownerEmail: fallback, ownerEmailSource: fallback ? ownerSourceLabel(resource.ownerSource === "label" ? resource.owner : null) : null });
+        const fromOwner = derived && emailAllowed(derived) ? derived : null;
+        const labelEmail = resource.ownerSource === "label" ? fromOwner : null;
+        const tagEmail = resource.ownerSource === "label" ? null : fromOwner;
+        Object.assign(resource, result.labels.ownerEmail ? { ownerEmail: result.labels.ownerEmail, ownerEmailSource: "label" }
+          : labelEmail ? { ownerEmail: labelEmail, ownerEmailSource: "owner label" }
+          : resource.aliasEmail ? { ownerEmail: resource.aliasEmail, ownerEmailSource: "CiscoMailAlias tag" }
+          : { ownerEmail: tagEmail, ownerEmailSource: tagEmail ? "AWS tag" : null });
       }
       if (Object.hasOwn(result, "priority")) Object.assign(resource, { priority: result.priority?.value || null, priorityRevision: result.priority?.revision || null });
       textIndex.delete(resource);

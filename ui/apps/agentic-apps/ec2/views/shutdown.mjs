@@ -11,7 +11,7 @@ function shutdownPlan(resources, powerProfiles) {
       const running = resource.state === "running";
       const stoppable = running && stoppableProfiles.has(resource.profile);
       const plan = !running ? (resource.state === "stopped" ? "stopped" : "transition") : stoppable ? "stop-here" : "owner";
-      return { ...resource, running, stoppable, plan };
+      return { ...resource, running, stoppable, plan, reply: ownerStatus(resource) };
     })
     .sort((a, b) => Number(b.running) - Number(a.running) || (b.monthly || 0) - (a.monthly || 0) || String(a.name || a.resourceId).localeCompare(String(b.name || b.resourceId)));
   const running = rows.filter((row) => row.running);
@@ -25,6 +25,10 @@ function shutdownPlan(resources, powerProfiles) {
       stoppable: rows.filter((row) => row.stoppable).length,
       owner: rows.filter((row) => row.plan === "owner").length,
       unpriced: running.filter((row) => !Number.isFinite(row.monthly)).length,
+      confirmed: running.filter((row) => row.reply === "confirmed").length,
+      awaiting: running.filter((row) => row.reply === "awaiting").length,
+      notNotified: running.filter((row) => row.reply === "not-notified").length,
+      confirmedStoppable: rows.filter((row) => row.stoppable && row.reply === "confirmed").length,
       monthlyRunning,
       dailyRunning: monthlyRunning / 730 * 24,
     },
@@ -47,9 +51,10 @@ function shutdownCsv(rows, accountLabels) {
     return /[",\n\r]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
   };
   const plan = { "stop-here": "Stop from dashboard", owner: "Owner stops", stopped: "Already stopped", transition: "Changing state" };
-  const header = ["Name", "Instance ID", "Account", "Account ID", "Region", "Owner", "Owner email", "Instance type", "State", "Plan", "Monthly cost (USD)", "Lifecycle"];
+  const header = ["Name", "Instance ID", "Account", "Account ID", "Region", "Owner", "Owner email", "Owner reply", "Instance type", "State", "Plan", "Monthly cost (USD)", "Lifecycle"];
+  const reply = { confirmed: "OK to stop", awaiting: "Awaiting reply", "not-notified": "Not notified", kept: "Keep online" };
   const lines = rows.map((row) => [
-    row.name || "", row.resourceId, (accountLabels && accountLabels[row.profile]) || row.profile || "", row.accountId, row.region, row.owner || "", row.ownerEmail || "",
+    row.name || "", row.resourceId, (accountLabels && accountLabels[row.profile]) || row.profile || "", row.accountId, row.region, row.owner || "", row.ownerEmail || "", reply[row.reply] || "",
     row.instanceType || "", row.state, plan[row.plan] || row.plan, Number.isFinite(row.monthly) ? row.monthly.toFixed(2) : "", row.lifecycle || "",
   ].map(cell).join(","));
   return [header.join(","), ...lines].join("\r\n") + "\r\n";
@@ -79,7 +84,7 @@ function noticeText(value, max) {
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
 }
 
-/** Instance IDs from a keep-online link (#keep=i-…,i-…): valid, unique, at most 25. */
+/** Instance IDs from a reply link (#respond=i-…,i-…; older links use #keep=): valid, unique, at most 25. */
 function parseKeepIds(value) {
   const ids = [];
   for (const part of String(value || "").split(",")) {
@@ -90,41 +95,57 @@ function parseKeepIds(value) {
   return ids;
 }
 
-/** Dashboard link that opens the keep-online review for these instances, or null without a dashboard URL. */
-function keepOnlineUrl(dashboardUrl, ids) {
+/** Dashboard link that opens the owner reply for these instances, optionally preselecting "stop" or "keep". Null without a dashboard URL. */
+function replyUrl(dashboardUrl, ids, choice) {
   if (!dashboardUrl || !ids || !ids.length) return null;
-  return String(dashboardUrl).replace(/#.*$/, "") + "#view=shutdown&keep=" + ids.join(",");
-}
-
-/** What the signed-in viewer may do with each linked instance. Only the owner email or an editor may keep one online. */
-function keepOnlineChoices(resources, ids, options) {
-  const { viewerEmail, canEdit } = options || {};
-  const email = String(viewerEmail || "").trim().toLowerCase();
-  return ids.map((id) => {
-    const row = resources.find((resource) => resource.type === "ec2-instance" && resource.resourceId === id) || null;
-    if (!row) return { id, row, status: "missing", note: "Not in the latest scan" };
-    if (row.priority !== "non-essential") return { id, row, status: row.keptOnline ? "kept" : "not-planned", note: row.keptOnline ? "Already kept online" + (row.keptOnline.by ? " by " + row.keptOnline.by : "") : "Not in the shutdown plan" };
-    if (!canEdit && (!row.ownerEmail || row.ownerEmail !== email)) return { id, row, status: "not-owner", note: row.ownerEmail ? "Only its owner, " + row.ownerEmail + ", can keep it online" : "No owner email on record; ask an editor" };
-    return { id, row, status: "eligible", note: row.state === "running" ? "Will be stopped" : "Currently " + row.state };
-  });
-}
-
-/** Instances that were kept online and are not back in the plan, newest first. */
-function keptOnlineRows(resources) {
-  return resources.filter((resource) => resource.type === "ec2-instance" && resource.keptOnline && resource.priority !== "non-essential")
-    .sort((a, b) => String(b.keptOnline.at || "").localeCompare(String(a.keptOnline.at || "")));
+  return String(dashboardUrl).replace(/#.*$/, "") + "#view=shutdown&respond=" + ids.join(",") + (choice === "stop" || choice === "keep" ? "&choice=" + choice : "");
 }
 
 /**
- * One Webex message per owner email for running Non-essential instances.
- * Rows without an owner email are returned in missing so people can add one first.
+ * Where an instance stands with its owner: "kept" (kept online, out of the plan), "confirmed" (owner said OK to stop),
+ * "awaiting" (notified, no answer yet) or "not-notified".
+ */
+function ownerStatus(row) {
+  const reply = row.ownerReply;
+  if (reply?.decision === "keep" && row.priority !== "non-essential") return "kept";
+  if (reply?.decision === "stop" && row.priority === "non-essential") return "confirmed";
+  return row.notice ? "awaiting" : "not-notified";
+}
+
+/** What the signed-in viewer may answer for each linked instance. Only the owner email or an editor may answer. */
+function replyChoices(resources, ids, options) {
+  const { viewerEmail, canEdit, choice } = options || {};
+  const email = String(viewerEmail || "").trim().toLowerCase();
+  return ids.map((id) => {
+    const row = resources.find((resource) => resource.type === "ec2-instance" && resource.resourceId === id) || null;
+    if (!row) return { id, row, status: "missing", note: "Not in the latest scan", decision: null };
+    const reply = row.ownerReply;
+    if (row.priority !== "non-essential") return { id, row, status: ownerStatus(row) === "kept" ? "kept" : "not-planned", decision: null, note: ownerStatus(row) === "kept" ? "Already kept online" + (reply.by ? " by " + reply.by : "") : "Not in the shutdown plan" };
+    if (!canEdit && (!row.ownerEmail || row.ownerEmail !== email)) return { id, row, status: "not-owner", decision: null, note: row.ownerEmail ? "Only its owner, " + row.ownerEmail + ", can answer" : "No owner email on record; ask an editor" };
+    const decision = choice === "stop" || choice === "keep" ? choice : reply?.decision === "stop" ? "stop" : null;
+    return { id, row, status: "eligible", decision, note: reply?.decision === "stop" ? "You confirmed OK to stop" + (reply.by && reply.by !== email ? " (" + reply.by + ")" : "") : row.state === "running" ? "Running; will be stopped" : "Currently " + row.state };
+  });
+}
+
+/** Instances kept online at their owners' answer and not back in the plan, newest first. */
+function keptOnlineRows(resources) {
+  return resources.filter((resource) => resource.type === "ec2-instance" && ownerStatus(resource) === "kept")
+    .sort((a, b) => String(b.ownerReply.at || "").localeCompare(String(a.ownerReply.at || "")));
+}
+
+/**
+ * One Webex message per owner email for running Non-essential instances, asking the owner to answer
+ * OK to stop or Keep online for each. With onlyAwaiting, instances the owner already confirmed are left out
+ * (for reminders). Rows without an owner email are returned in missing so people can add one first.
  */
 function ownerNotices(rows, options) {
-  const { title, stopDate, resumeDate, dashboardUrl, accountLabels, sender, maxRows = 25 } = options || {};
+  const { title, stopDate, resumeDate, dashboardUrl, accountLabels, sender, maxRows = 25, onlyAwaiting = false } = options || {};
   const byEmail = new Map();
   const missing = [];
+  const answered = [];
   for (const row of rows) {
     if (!row.running) continue;
+    if (onlyAwaiting && ownerStatus(row) === "confirmed") { answered.push(row); continue; }
     if (!row.ownerEmail) { missing.push(row); continue; }
     byEmail.set(row.ownerEmail, [...(byEmail.get(row.ownerEmail) || []), row]);
   }
@@ -133,24 +154,25 @@ function ownerNotices(rows, options) {
   const notices = [...byEmail.keys()].sort().map((email) => {
     const owned = byEmail.get(email);
     const shown = owned.slice(0, maxRows);
+    const ids = shown.map((row) => row.resourceId);
     const lines = [
-      "**" + label + ": " + owned.length + " EC2 instance" + (owned.length === 1 ? "" : "s") + " slated to stop" + (stopDate ? " by " + date(stopDate) : "") + "**",
+      "**" + label + ": please confirm " + owned.length + " EC2 instance" + (owned.length === 1 ? "" : "s") + " slated to stop" + (stopDate ? " by " + date(stopDate) : "") + "**",
       "",
-      "You are listed as the owner of these running instances labeled Non-essential. To cut security alert noise and cost while they are not in use, they will be stopped" + (stopDate ? " by " + date(stopDate) : "") + ". Disks are kept, and they can be started again" + (resumeDate ? " after " + date(resumeDate) : " later") + ".",
+      "You are listed as the owner of these running instances labeled Non-essential. To cut security alert noise and cost while they are not in use, we plan to stop them" + (stopDate ? " by " + date(stopDate) : "") + ". Disks are kept, and they can be started again" + (resumeDate ? " after " + date(resumeDate) : " later") + ".",
       "",
-      dashboardUrl ? "If you would like to keep one online during the break, click **Keep online** next to it to take it off the shutdown list." : null,
+      dashboardUrl ? "Please answer for each one: **OK to stop**, or **Keep online** if you would like to keep it online during the break." : null,
       dashboardUrl ? "" : null,
       ...shown.map((row) => "- " + (row.name ? noticeText(row.name, 60) + " (" + row.resourceId + ")" : row.resourceId) + " · " + noticeText((accountLabels && accountLabels[row.profile]) || row.profile, 40) + " · " + row.region + (row.instanceType ? " · " + noticeText(row.instanceType, 24) : "") +
-        (dashboardUrl ? " · [Keep online](" + keepOnlineUrl(dashboardUrl, [row.resourceId]) + ")" : "")),
+        (dashboardUrl ? " · [OK to stop](" + replyUrl(dashboardUrl, [row.resourceId], "stop") + ") · [Keep online](" + replyUrl(dashboardUrl, [row.resourceId], "keep") + ")" : "")),
       owned.length > maxRows ? "- …and " + (owned.length - maxRows) + " more in the dashboard" : null,
       "",
       dashboardUrl
-        ? (shown.length > 1 ? "[Review all " + shown.length + " in the AWS Resource Dashboard](" + keepOnlineUrl(dashboardUrl, shown.map((row) => row.resourceId)) + ")" : "Open the [AWS Resource Dashboard](" + String(dashboardUrl).replace(/#.*$/, "") + "#view=shutdown)") + (sender ? " · Questions? Reply to " + sender : "")
+        ? "[" + (shown.length > 1 ? "Review and answer all " + shown.length : "Review in the AWS Resource Dashboard") + "](" + replyUrl(dashboardUrl, ids) + ")" + (sender ? " · Questions? Reply to " + sender : "")
         : "If an instance must stay on, change its priority in the AWS Resource Dashboard" + (sender ? ", or reply to " + sender : "") + ".",
     ].filter((line) => line !== null);
     return { email, owner: owned.find((row) => row.owner)?.owner || null, rows: owned, markdown: lines.join("\n") };
   });
-  return { notices, missing };
+  return { notices, missing, answered };
 }
 
 /** The exact instruction given to the Webex agent: deliver this text, unchanged, to one person. */
@@ -227,9 +249,15 @@ export const shutdownView = {
 #view-shutdown .sd-notices pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;margin:8px 0 0;font-family:inherit}
 #view-shutdown .sd-actions{display:flex;justify-content:flex-end;gap:8px;margin-block-start:12px}
 #view-shutdown .sd-keep{list-style:none;margin:12px 0;padding:0;display:grid;gap:6px;max-block-size:18rem;overflow:auto}
-#view-shutdown .sd-keep label{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:start;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius);cursor:pointer}
-#view-shutdown .sd-keep label:has(input:disabled){cursor:default;opacity:.75}
-#view-shutdown .sd-keep input{margin-block-start:3px;grid-row:span 2}
+#view-shutdown .sd-keep li{display:grid;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius)}
+#view-shutdown .sd-keep li[data-disabled]{opacity:.75}
+#view-shutdown .sd-keep fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 14px}
+#view-shutdown .sd-keep legend{padding:0}
+#view-shutdown .sd-keep-all{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#view-shutdown .sd-reply{white-space:nowrap}
+#view-shutdown .sd-reply[data-reply=confirmed]{color:var(--good)}
+#view-shutdown .sd-reply[data-reply=awaiting]{color:var(--warn)}
+#view-shutdown .sd-reply[data-reply=not-notified]{color:var(--muted)}
 #view-shutdown textarea{inline-size:100%;box-sizing:border-box;margin-block:4px 8px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text)}
 #view-shutdown .sd-kept{margin-block-end:12px;padding:10px 14px}
 #view-shutdown .sd-kept summary{cursor:pointer;font-weight:600}
@@ -247,11 +275,12 @@ export const shutdownView = {
   <label class="small" for="shutdown-filter">Filter</label>
   <input type="search" id="shutdown-filter" placeholder="Name, ID, owner, account">
   <label class="small" for="shutdown-status">Show</label>
-  <select id="shutdown-status"><option value="running">Still running</option><option value="all">All Non-essential</option><option value="stopped">Already stopped</option></select>
+  <select id="shutdown-status"><option value="running">Still running</option><option value="confirmed">Owner said OK to stop</option><option value="awaiting">Awaiting owner reply</option><option value="not-notified">Owner not notified</option><option value="all">All Non-essential</option><option value="stopped">Already stopped</option></select>
   <span class="sd-spacer"></span>
   <button type="button" class="ghost" id="shutdown-copy">Copy list</button>
   <button type="button" class="ghost" id="shutdown-csv">Download CSV</button>
   <button type="button" class="ghost" id="shutdown-notify" hidden>Notify owners on Webex</button>
+  <button type="button" class="ghost" id="shutdown-select-confirmed">Select owner-confirmed</button>
   <button type="button" class="ghost" id="shutdown-select">Select all stoppable</button>
   <button type="button" class="primary" id="shutdown-stop" disabled>Stop selected</button>
 </div>
@@ -267,24 +296,26 @@ export const shutdownView = {
 <dialog id="shutdown-notify-dialog" aria-labelledby="shutdown-notify-title">
   <h3 id="shutdown-notify-title">Notify owners on Webex</h3>
   <p id="shutdown-notify-summary"></p>
+  <label class="small"><input type="checkbox" id="shutdown-notify-awaiting" checked> Leave out instances whose owner already said OK to stop</label>
   <p class="small muted" id="shutdown-notify-missing" hidden></p>
   <div class="sd-notices" id="shutdown-notify-list"></div>
   <ul class="sd-progress" id="shutdown-notify-progress" aria-live="polite"></ul>
   <div class="sd-actions"><button type="button" class="ghost" id="shutdown-notify-cancel">Cancel</button><button type="button" class="primary" id="shutdown-notify-go">Send</button></div>
 </dialog>
 <dialog id="shutdown-keep-dialog" aria-labelledby="shutdown-keep-title">
-  <h3 id="shutdown-keep-title">Keep online during the break?</h3>
+  <h3 id="shutdown-keep-title">Can we stop these over the break?</h3>
   <p id="shutdown-keep-summary"></p>
+  <div class="sd-keep-all" id="shutdown-keep-all"><span class="small muted">Set all:</span> <button type="button" class="ghost" id="shutdown-keep-all-stop">OK to stop</button> <button type="button" class="ghost" id="shutdown-keep-all-keep">Keep online</button></div>
   <ul class="sd-keep" id="shutdown-keep-list"></ul>
   <div id="shutdown-keep-form">
-    <label class="small" for="shutdown-keep-reason">Why does it need to stay on? (optional, shared with the shutdown team)</label>
+    <label class="small" for="shutdown-keep-reason">Why must the ones you keep stay on? (optional, shared with the shutdown team)</label>
     <textarea id="shutdown-keep-reason" rows="2" maxlength="200"></textarea>
   </div>
   <p class="small muted" id="shutdown-keep-note" hidden></p>
   <ul class="sd-progress" id="shutdown-keep-progress" aria-live="polite"></ul>
-  <div class="sd-actions"><button type="button" class="ghost" id="shutdown-keep-cancel">Cancel</button><button type="button" class="primary" id="shutdown-keep-go">Keep online</button></div>
+  <div class="sd-actions"><button type="button" class="ghost" id="shutdown-keep-cancel">Cancel</button><button type="button" class="primary" id="shutdown-keep-go">Save answers</button></div>
 </dialog>`,
-  lib: { shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, keepOnlineUrl, keepOnlineChoices, keptOnlineRows, ownerNotices, webexNoticePrompt, webexNoticeResult },
+  lib: { shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, ownerNotices, webexNoticePrompt, webexNoticeResult },
   init: function initShutdownView(ctx) {
     const { h, lib, money } = ctx;
     const config = ctx.boot.configuration;
@@ -317,6 +348,7 @@ export const shutdownView = {
         tile("Non-essential", t.total || 0, (t.stopped || 0) + " already stopped"),
         tile("Still running", t.running || 0, t.unpriced ? t.unpriced + " without a price" : ""),
         tile("Stoppable here", t.stoppable || 0, "non-production accounts"),
+        tile("Owner said OK to stop", t.confirmed || 0, (t.awaiting || 0) + " awaiting · " + (t.notNotified || 0) + " not notified"),
         tile("Owner stops", t.owner || 0, "accounts without dashboard stop"),
         tile("Running cost", money(t.dailyRunning || 0) + "/day", money(t.monthlyRunning || 0) + "/month"),
       );
@@ -332,7 +364,7 @@ export const shutdownView = {
     function visibleRows() {
       const status = $("shutdown-status").value;
       const text = $("shutdown-filter").value.trim().toLowerCase();
-      return plan.rows.filter((row) => (status === "all" || (status === "running" ? row.running : row.plan === "stopped")) &&
+      return plan.rows.filter((row) => (status === "all" || (status === "running" ? row.running : status === "stopped" ? row.plan === "stopped" : row.running && row.reply === status)) &&
         (!text || [row.name, row.resourceId, row.owner, row.ownerEmail, row.profile, accountLabels[row.profile], row.accountId, row.region, row.instanceType].some((value) => String(value || "").toLowerCase().includes(text))));
     }
 
@@ -345,7 +377,7 @@ export const shutdownView = {
       } else {
         const head = h("thead", {}, h("tr", {},
           h("th", { scope: "col" }, h("span", { class: "sr-only", text: "Select" })),
-          ...["Instance", "Owner", "Account", "Region", "Type", "State", "Plan"].map((label) => h("th", { scope: "col", text: label })),
+          ...["Instance", "Owner", "Owner reply", "Account", "Region", "Type", "State", "Plan"].map((label) => h("th", { scope: "col", text: label })),
           h("th", { scope: "col", class: "num", text: "Monthly" })));
         const body = h("tbody", {}, ...rows.map((row) => {
           const box = h("input", { type: "checkbox", "aria-label": "Select " + (row.name || row.resourceId), disabled: !(canStop && row.stoppable) || running });
@@ -356,6 +388,7 @@ export const shutdownView = {
             h("th", { scope: "row" }, h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }), row.name ? h("div", { class: "sd-id muted", text: row.resourceId }) : null),
             h("td", {}, row.owner || row.ownerEmail ? h("span", { text: row.owner || row.ownerEmail }) : h("span", { class: "muted", text: "—" }),
               row.ownerEmail && row.ownerEmail !== row.owner ? h("div", { class: "sd-id muted", text: row.ownerEmail }) : null),
+            h("td", {}, replyCell(row)),
             h("td", { text: accountLabels[row.profile] || row.profile }),
             h("td", { text: row.region }),
             h("td", { text: row.instanceType || "—" }),
@@ -368,11 +401,20 @@ export const shutdownView = {
       }
       renderButtons();
     }
+    const fmtShort = (iso) => iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
+    function replyCell(row) {
+      const reply = row.ownerReply;
+      const text = row.reply === "confirmed" ? "OK to stop · " + fmtShort(reply.at) : row.reply === "awaiting" ? "Awaiting · notified " + fmtShort(row.notice.at) : "Not notified";
+      const title = row.reply === "confirmed" ? "Confirmed by " + (reply.by || "owner") + (reply.reason ? ": " + reply.reason : "") : row.reply === "awaiting" ? "Webex notice sent by " + (row.notice.by || "an editor") : "No Webex notice sent from the dashboard yet";
+      return h("span", { class: "sd-reply", "data-reply": row.reply, title, text });
+    }
     function renderButtons() {
       const canStop = ctx.canManagePower() && !running;
       $("shutdown-stop").disabled = !canStop || !selected.size;
       $("shutdown-stop").textContent = selected.size ? "Stop selected (" + selected.size + ")" : "Stop selected";
       $("shutdown-select").disabled = !canStop || !plan.totals.stoppable;
+      $("shutdown-select-confirmed").disabled = !canStop || !plan.totals.confirmedStoppable;
+      $("shutdown-select-confirmed").hidden = !config.powerProfiles?.length;
       $("shutdown-select").hidden = !config.powerProfiles?.length;
       $("shutdown-stop").hidden = !config.powerProfiles?.length;
       const notify = config.notifications || {};
@@ -386,8 +428,8 @@ export const shutdownView = {
       $("shutdown-kept-summary").textContent = kept.length + " instance" + (kept.length === 1 ? " was" : "s were") + " kept online for the break";
       $("shutdown-kept-list").replaceChildren(...kept.map((row) => h("li", {},
         h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }),
-        h("span", { class: "muted", text: " · " + (accountLabels[row.profile] || row.profile) + " · by " + (row.keptOnline.by || "unknown") + (row.keptOnline.at ? " on " + new Date(row.keptOnline.at).toLocaleDateString() : "") }),
-        row.keptOnline.reason ? h("div", { class: "small", text: "“" + row.keptOnline.reason + "”" }) : null)));
+        h("span", { class: "muted", text: " · " + (accountLabels[row.profile] || row.profile) + " · by " + (row.ownerReply.by || "unknown") + (row.ownerReply.at ? " on " + new Date(row.ownerReply.at).toLocaleDateString() : "") }),
+        row.ownerReply.reason ? h("div", { class: "small", text: "“" + row.ownerReply.reason + "”" }) : null)));
     }
 
     function update(resources) {
@@ -398,6 +440,7 @@ export const shutdownView = {
     $("shutdown-filter").addEventListener("input", renderTable);
     $("shutdown-status").addEventListener("change", renderTable);
     $("shutdown-select").addEventListener("click", () => { for (const row of plan.rows) if (row.stoppable) selected.add(row.key); renderTable(); });
+    $("shutdown-select-confirmed").addEventListener("click", () => { selected.clear(); for (const row of plan.rows) if (row.stoppable && row.reply === "confirmed") selected.add(row.key); renderTable(); });
     $("shutdown-csv").addEventListener("click", () => {
       const blob = new Blob([lib.shutdownCsv(plan.rows, accountLabels)], { type: "text/csv;charset=utf-8" });
       const link = h("a", { href: URL.createObjectURL(blob), download: "non-essential-instances-" + new Date().toISOString().slice(0, 10) + ".csv" });
@@ -418,7 +461,8 @@ export const shutdownView = {
       batch = plan.rows.filter((row) => selected.has(row.key) && row.stoppable);
       if (!batch.length) return;
       const accounts = [...new Set(batch.map((row) => accountLabels[row.profile] || row.profile))];
-      $("shutdown-dialog-summary").textContent = "Stop " + batch.length + " running instance" + (batch.length === 1 ? "" : "s") + " in " + accounts.join(", ") + ". Their disks are kept and they can be started again later. About " + money(batch.reduce((sum, row) => sum + (Number.isFinite(row.monthly) ? row.monthly : 0), 0) / 730 * 24) + " a day stops accruing.";
+      $("shutdown-dialog-summary").textContent = "Stop " + batch.length + " running instance" + (batch.length === 1 ? "" : "s") + " in " + accounts.join(", ") + ". Their disks are kept and they can be started again later. About " + money(batch.reduce((sum, row) => sum + (Number.isFinite(row.monthly) ? row.monthly : 0), 0) / 730 * 24) + " a day stops accruing." +
+        (() => { const unconfirmed = batch.filter((row) => row.reply !== "confirmed").length; return unconfirmed ? " " + unconfirmed + " of them " + (unconfirmed === 1 ? "has" : "have") + " no OK to stop from the owner." : " Every owner said OK to stop."; })();
       $("shutdown-confirm-label").textContent = "Type " + batch.length + " to confirm";
       $("shutdown-confirm").value = "";
       $("shutdown-confirm").hidden = false; $("shutdown-confirm-label").hidden = false;
@@ -481,13 +525,14 @@ export const shutdownView = {
     const notifyDialog = $("shutdown-notify-dialog");
     let notices = [];
     let notifyCancelled = false;
-    $("shutdown-notify").addEventListener("click", () => {
+    function buildNotices() {
       const viewer = ctx.data()?.viewer || {};
-      const result = lib.ownerNotices(plan.rows, { title: shutdown.title, stopDate: shutdown.stopDate, resumeDate: shutdown.resumeDate, dashboardUrl: config.notifications?.dashboardUrl, accountLabels, sender: viewer.email || null });
+      const result = lib.ownerNotices(plan.rows, { title: shutdown.title, stopDate: shutdown.stopDate, resumeDate: shutdown.resumeDate, dashboardUrl: config.notifications?.dashboardUrl, accountLabels, sender: viewer.email || null, onlyAwaiting: $("shutdown-notify-awaiting").checked });
       notices = result.notices;
       const instances = notices.reduce((sum, notice) => sum + notice.rows.length, 0);
       $("shutdown-notify-summary").textContent = notices.length
         ? "Send " + notices.length + " Webex direct message" + (notices.length === 1 ? "" : "s") + " covering " + instances + " running instance" + (instances === 1 ? "" : "s") + ". The Webex bot sends them; review each message below."
+        : result.answered.length ? "Every owner with an email has already said OK to stop. Clear the box above to send the message again anyway."
         : "No running Non-essential instance has an owner email yet. Add owner emails from Overview first.";
       $("shutdown-notify-missing").hidden = !result.missing.length;
       $("shutdown-notify-missing").textContent = result.missing.length ? result.missing.length + " running instance" + (result.missing.length === 1 ? " has" : "s have") + " no owner email and will not be notified. Search Overview for “no owner email” to add them." : "";
@@ -498,14 +543,16 @@ export const shutdownView = {
       $("shutdown-notify-go").hidden = !notices.length; $("shutdown-notify-go").disabled = false;
       $("shutdown-notify-go").textContent = "Send " + notices.length + " message" + (notices.length === 1 ? "" : "s");
       $("shutdown-notify-cancel").textContent = "Cancel";
-      notifyDialog.showModal();
-    });
+    }
+    $("shutdown-notify").addEventListener("click", () => { $("shutdown-notify-awaiting").disabled = false; buildNotices(); notifyDialog.showModal(); });
+    $("shutdown-notify-awaiting").addEventListener("change", () => { if (!notifying) buildNotices(); });
     $("shutdown-notify-cancel").addEventListener("click", () => { if (!notifying) notifyDialog.close(); else notifyCancelled = true; });
     notifyDialog.addEventListener("cancel", (event) => { if (notifying) event.preventDefault(); });
     $("shutdown-notify-go").addEventListener("click", async () => {
       const invoke = typeof ctx.invoke === "function" ? ctx.invoke : globalThis.invokeAgenticApp;
       if (typeof invoke !== "function") { ctx.toast("The agent conversation client is not loaded. Reload the dashboard."); return; }
       notifying = true; notifyCancelled = false;
+      $("shutdown-notify-awaiting").disabled = true;
       $("shutdown-notify-go").hidden = true; $("shutdown-notify-list").hidden = true;
       $("shutdown-notify-cancel").textContent = "Stop after current";
       renderButtons();
@@ -526,7 +573,16 @@ export const shutdownView = {
             clientContext: { dashboardKind: "ec2-owner-notice", recipient: notice.email, instanceIds: notice.rows.map((row) => row.resourceId) },
           });
           const outcome = lib.webexNoticeResult(result.content);
-          if (outcome.sent) { sent += 1; set(notice, "requested", "Sent"); }
+          if (outcome.sent) {
+            sent += 1; set(notice, "requested", "Sent");
+            // Record the notice so the plan shows these instances as awaiting the owner's reply.
+            try {
+              const recorded = await ctx.postJson("/api/workload-priority", { kind: "notice-sent", items: notice.rows.map((row) => ({ profile: row.profile, region: row.region, accountId: row.accountId, resourceId: row.resourceId })) });
+              // Plan rows are copies; update the shared resources so every tab sees the notice.
+              const byKey = new Map(ctx.resources().map((resource) => [resource.key, resource]));
+              for (const item of recorded.data?.results || []) { const resource = byKey.get(item.accountId + ":" + item.region + ":" + item.resourceId); if (resource && item.notice) resource.notice = item.notice; }
+            } catch { /* The message went out; the plan shows it after the next save works. */ }
+          }
           else { failed += 1; set(notice, "failed", outcome.detail); }
         } catch (error) {
           failed += 1;
@@ -538,49 +594,63 @@ export const shutdownView = {
       const summary = sent + " Webex message" + (sent === 1 ? "" : "s") + " sent" + (failed ? ", " + failed + " failed" : "");
       ctx.activity("Webex agent", summary + ".");
       ctx.toast(summary + ".");
-      renderButtons();
+      update(ctx.resources());
     });
 
-    // Keep online: owner notices link here (#view=shutdown&keep=i-…). The owner reviews the linked
-    // instances and confirms; the server checks the signed-in email against each owner email.
+    // Owner reply: notice links open here (#view=shutdown&respond=i-…[&choice=stop|keep]; older links use keep=).
+    // The owner answers OK to stop or Keep online per instance; the server checks the signed-in email against each owner email.
     const keepDialog = $("shutdown-keep-dialog");
-    let pendingKeep = lib.parseKeepIds(ctx.link?.().get("keep"));
+    const linkRequest = (params) => {
+      const respond = params?.get("respond");
+      const legacy = params?.get("keep");
+      return { ids: lib.parseKeepIds(respond || legacy), choice: respond ? params.get("choice") : legacy ? "keep" : null };
+    };
+    let pendingKeep = linkRequest(ctx.link?.());
     let keepChoices = [];
-    const keepBoxes = new Map();
+    const keepInputs = new Map();
     let keeping = false;
+    const decisionOf = (id) => [...(keepInputs.get(id) || [])].find((input) => input.checked)?.value || null;
     function renderKeepGo() {
-      const count = keepChoices.filter((choice) => keepBoxes.get(choice.id)?.checked).length;
-      $("shutdown-keep-go").disabled = keeping || !count || !ctx.canKeepOnline?.();
-      $("shutdown-keep-go").textContent = count > 1 ? "Keep " + count + " online" : "Keep online";
+      const answered = keepChoices.filter((choice) => decisionOf(choice.id)).length;
+      $("shutdown-keep-go").disabled = keeping || !answered || !ctx.canKeepOnline?.();
+      $("shutdown-keep-go").textContent = answered ? "Save " + answered + " answer" + (answered === 1 ? "" : "s") : "Save answers";
+      $("shutdown-keep-form").hidden = !keepChoices.some((choice) => decisionOf(choice.id) === "keep") || keeping;
     }
     function openKeep() {
-      if (!pendingKeep.length || !ctx.data() || keeping) return;
-      const ids = pendingKeep;
-      pendingKeep = [];
+      if (!pendingKeep.ids.length || !ctx.data() || keeping) return;
+      const { ids, choice } = pendingKeep;
+      pendingKeep = { ids: [], choice: null };
       const viewer = ctx.data().viewer || {};
-      keepChoices = lib.keepOnlineChoices(ctx.resources(), ids, { viewerEmail: viewer.email, canEdit: ctx.canEditLabels() });
-      keepBoxes.clear();
-      const eligible = keepChoices.filter((choice) => choice.status === "eligible");
-      $("shutdown-keep-list").replaceChildren(...keepChoices.map((choice) => {
-        const box = h("input", { type: "checkbox", disabled: choice.status !== "eligible" || !ctx.canKeepOnline?.() });
-        box.checked = choice.status === "eligible" && Boolean(ctx.canKeepOnline?.());
-        box.addEventListener("change", renderKeepGo);
-        keepBoxes.set(choice.id, box);
-        const row = choice.row;
-        return h("li", {}, h("label", {}, box,
-          h("span", {}, h("b", { text: row?.name || choice.id }), row?.name ? h("span", { class: "sd-id muted", text: " " + choice.id }) : null),
-          h("span", { class: "small muted", text: (row ? [accountLabels[row.profile] || row.profile, row.region, row.instanceType].filter(Boolean).join(" · ") + " · " : "") + choice.note })));
+      const writable = Boolean(ctx.canKeepOnline?.());
+      keepChoices = lib.replyChoices(ctx.resources(), ids, { viewerEmail: viewer.email, canEdit: ctx.canEditLabels(), choice });
+      keepInputs.clear();
+      const eligible = keepChoices.filter((item) => item.status === "eligible");
+      $("shutdown-keep-list").replaceChildren(...keepChoices.map((item, index) => {
+        const row = item.row;
+        const name = row?.name || item.id;
+        const radios = item.status === "eligible" ? ["stop", "keep"].map((value) => {
+          const input = h("input", { type: "radio", name: "shutdown-keep-" + index, value, disabled: !writable });
+          input.checked = item.decision === value;
+          input.addEventListener("change", renderKeepGo);
+          return input;
+        }) : [];
+        keepInputs.set(item.id, radios);
+        return h("li", { "data-disabled": item.status === "eligible" ? null : "" },
+          h("span", {}, h("b", { text: name }), row?.name ? h("span", { class: "sd-id muted", text: " " + item.id }) : null),
+          h("span", { class: "small muted", text: (row ? [accountLabels[row.profile] || row.profile, row.region, row.instanceType].filter(Boolean).join(" · ") + " · " : "") + item.note }),
+          radios.length ? h("fieldset", {}, h("legend", { class: "sr-only", text: "Answer for " + name }),
+            h("label", { class: "small" }, radios[0], " OK to stop"), h("label", { class: "small" }, radios[1], " Keep online")) : null);
       }));
       const when = shutdown.stopDate ? " by " + formatDate(shutdown.stopDate) : "";
       $("shutdown-keep-summary").textContent = eligible.length
-        ? (eligible.length === 1 ? "This instance is" : "These " + eligible.length + " instances are") + " labeled Non-essential and will be stopped" + when + ". Keep the ones that must stay on; they come off the shutdown list and are labeled Essential."
-        : "Nothing here can be kept online from your sign-in" + (viewer.email ? " (" + viewer.email + ")" : "") + ".";
+        ? (eligible.length === 1 ? "This instance is" : "These " + eligible.length + " instances are") + " labeled Non-essential and planned to stop" + when + ". Answer for each: OK to stop, or Keep online if it must stay on (it then comes off the shutdown list and is labeled Essential)."
+        : "Nothing here can be answered from your sign-in" + (viewer.email ? " (" + viewer.email + ")" : "") + ".";
       let note = "";
-      if (!ctx.canKeepOnline?.()) note = "Changes are not available in this environment. Use the dashboard link from your notice, or reply to the sender.";
+      if (!writable) note = "Answers are not saved in this environment. Use the link from your Webex notice, or reply to the sender.";
       else if (!viewer.email && !ctx.canEditLabels()) note = "Your Grid sign-in has no email address, so ownership cannot be checked. Reply to the sender instead.";
       $("shutdown-keep-note").textContent = note;
       $("shutdown-keep-note").hidden = !note;
-      $("shutdown-keep-form").hidden = !eligible.length || !ctx.canKeepOnline?.();
+      $("shutdown-keep-all").hidden = eligible.length < 2 || !writable;
       $("shutdown-keep-reason").value = "";
       $("shutdown-keep-progress").replaceChildren();
       $("shutdown-keep-go").hidden = !eligible.length;
@@ -588,50 +658,56 @@ export const shutdownView = {
       renderKeepGo();
       if (!keepDialog.open) keepDialog.showModal();
     }
+    const setAll = (value) => { for (const inputs of keepInputs.values()) for (const input of inputs) if (input.value === value && !input.disabled) input.checked = true; renderKeepGo(); };
+    $("shutdown-keep-all-stop").addEventListener("click", () => setAll("stop"));
+    $("shutdown-keep-all-keep").addEventListener("click", () => setAll("keep"));
     $("shutdown-keep-cancel").addEventListener("click", () => { if (!keeping) keepDialog.close(); });
     keepDialog.addEventListener("cancel", (event) => { if (keeping) event.preventDefault(); });
     $("shutdown-keep-go").addEventListener("click", async () => {
-      const chosen = keepChoices.filter((choice) => choice.status === "eligible" && keepBoxes.get(choice.id)?.checked);
+      const chosen = keepChoices.filter((item) => item.status === "eligible" && decisionOf(item.id)).map((item) => ({ ...item, decision: decisionOf(item.id) }));
       if (!chosen.length) return;
       keeping = true;
-      for (const box of keepBoxes.values()) box.disabled = true;
+      for (const inputs of keepInputs.values()) for (const input of inputs) input.disabled = true;
+      $("shutdown-keep-all").hidden = true;
       renderKeepGo();
-      $("shutdown-keep-form").hidden = true;
-      const status = new Map(chosen.map((choice) => {
+      const status = new Map(chosen.map((item) => {
         const node = h("span", { "data-status": "working", text: "Saving…" });
-        $("shutdown-keep-progress").append(h("li", {}, h("span", { text: choice.row.name ? choice.row.name + " (" + choice.id + ")" : choice.id }), node));
-        return [choice.id, node];
+        $("shutdown-keep-progress").append(h("li", {}, h("span", { text: (item.row.name ? item.row.name + " (" + item.id + ")" : item.id) + " · " + (item.decision === "stop" ? "OK to stop" : "Keep online") }), node));
+        return [item.id, node];
       }));
       const set = (id, value, text) => { const node = status.get(id); if (node) { node.dataset.status = value; node.textContent = text; } };
-      let kept = 0;
+      let stops = 0; let keeps = 0;
       try {
         const response = await ctx.postJson("/api/workload-priority", {
-          kind: "keep-online", reason: $("shutdown-keep-reason").value.trim() || null,
-          items: chosen.map(({ row }) => ({ profile: row.profile, region: row.region, accountId: row.accountId, resourceId: row.resourceId })),
+          kind: "owner-reply", reason: $("shutdown-keep-reason").value.trim() || null,
+          items: chosen.map(({ row, decision }) => ({ profile: row.profile, region: row.region, accountId: row.accountId, resourceId: row.resourceId, decision })),
         });
         for (const result of response.data?.results || []) {
-          const choice = chosen.find((item) => item.id === result.resourceId);
-          if (!choice) continue;
-          if (result.error) { set(choice.id, "failed", result.error); continue; }
-          if (result.unchanged) { set(choice.id, "requested", "Already off the shutdown list"); continue; }
-          Object.assign(choice.row, { priority: result.priority?.value || "essential", priorityRevision: result.priority?.revision || null, keptOnline: result.keptOnline || null });
-          kept += 1;
-          set(choice.id, "requested", "Kept online");
+          const item = chosen.find((candidate) => candidate.id === result.resourceId);
+          if (!item) continue;
+          if (result.error) { set(item.id, "failed", result.error); continue; }
+          if (result.unchanged) { set(item.id, "requested", "Already off the shutdown list"); continue; }
+          item.row.ownerReply = result.ownerReply || null;
+          if (result.decision === "keep") { Object.assign(item.row, { priority: result.priority?.value || "essential", priorityRevision: result.priority?.revision || null }); keeps += 1; set(item.id, "requested", "Kept online"); }
+          else { stops += 1; set(item.id, "requested", "Saved"); }
         }
       } catch (error) {
-        for (const choice of chosen) set(choice.id, "failed", error instanceof Error ? error.message : "Failed");
+        for (const item of chosen) set(item.id, "failed", error instanceof Error ? error.message : "Failed");
       }
       keeping = false;
+      renderKeepGo();
       $("shutdown-keep-go").hidden = true;
       $("shutdown-keep-cancel").textContent = "Close";
-      if (kept) {
-        ctx.activity("Shutdown", kept + " instance" + (kept === 1 ? "" : "s") + " kept online by " + (ctx.data()?.viewer?.email || "the owner") + ".");
-        ctx.toast(kept + " instance" + (kept === 1 ? " is" : "s are") + " off the shutdown list.");
+      if (stops || keeps) {
+        const who = ctx.data()?.viewer?.email || "the owner";
+        const parts = [stops ? stops + " OK to stop" : "", keeps ? keeps + " kept online" : ""].filter(Boolean).join(", ");
+        ctx.activity("Shutdown", parts + " — answered by " + who + ".");
+        ctx.toast("Thanks — saved " + parts + ".");
         update(ctx.resources());
         ctx.refresh?.();
       }
     });
-    ctx.onLink?.((params) => { pendingKeep = lib.parseKeepIds(params.get("keep")); openKeep(); });
+    ctx.onLink?.((params) => { pendingKeep = linkRequest(params); openKeep(); });
 
     ctx.onData((raw, resources) => { update(resources); openKeep(); });
     // Labels saved on Overview change resources in place, so rebuild the plan whenever the tab opens.
