@@ -65,7 +65,7 @@ for (const [appId, expectedName, expectedMountPath] of apps) {
 
   const server = await readFile(join(appRoot, "server.mjs"), "utf8");
   const contractSource = appId === "ec2"
-    ? server + (await import(pathToFileURL(join(appRoot, "dashboard.mjs")))).renderEc2Dashboard({ compact: true, basePath: expectedMountPath, appPath: expectedMountPath, configuration: { accounts: [{ profile: "primary", accountId: "111111111111" }], regions: ["us-east-1"], agentId: manifest.assistant.agentId } })
+    ? server + (await import(pathToFileURL(join(appRoot, "command-center.mjs")))).renderCommandCenter({ compact: true, basePath: expectedMountPath, appPath: expectedMountPath, configuration: { accounts: [{ profile: "primary", accountId: "111111111111" }], regions: ["us-east-1"], agentId: manifest.assistant.agentId, powerProfiles: [], labelsEnabled: false, resourceExplorer: true, shutdown: { title: "Shutdown plan", stopDate: null, resumeDate: null } } })
     : appId === "secops"
     ? server + (await import(pathToFileURL(join(appRoot, "dashboard.mjs")))).renderSecopsDashboard({ basePath: expectedMountPath, appPath: expectedMountPath, configuration: { accounts: [], regions: [], repos: [], assistantId: manifest.assistant.agentId } })
     : appId === "finops"

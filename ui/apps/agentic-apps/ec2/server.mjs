@@ -6,7 +6,6 @@ import { readInfrastructureSourceConfiguration } from "../../_lib/infrastructure
 import { createRequiredAgenticAppJwtVerifier } from "../../_lib/jwt-verify.mjs";
 import { authorizeAgenticAppRuntimeRequest } from "../../_lib/runtime-authorization.mjs";
 import { resolveAgenticAppRuntimeBasePath, resolveAgenticAppSurface } from "../../_lib/runtime-base-path.mjs";
-import { renderEc2Dashboard } from "./dashboard.mjs";
 import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
@@ -15,6 +14,7 @@ import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBat
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
+import { ec2ShutdownConfiguration } from "./views/shutdown.mjs";
 import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, Ec2PowerError } from "./power.mjs";
 import { EC2_POWER_SCOPE } from "./power-contract.mjs";
 import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2RebootOwnershipTags, EC2_REBOOT_SCOPE } from "./reboot.mjs";
@@ -23,7 +23,6 @@ import { createEc2PriorityStore, StalePriorityError } from "./priority-store.mjs
 import { createResourceExplorerInventory, readResourceFilters, resourceExplorerScope } from "./resource-explorer.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
-const CLASSIC_ONLY_TABS = new Set(["resources", "analytics", "overview", "costs", "anomalies"]);
 const inventory = createAwsInventoryService(configuration);
 const explorerScope = resourceExplorerScope(configuration);
 const explorer = explorerScope && createResourceExplorerInventory(configuration, explorerScope);
@@ -40,6 +39,7 @@ const priorityEditors = new Set((process.env.EC2_PRIORITY_ALLOWED_SUBJECTS || ""
 const editorTeams = parseEditorTeams(process.env.EC2_EDITOR_TEAMS);
 if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requires EC2_PRIORITY_MONGODB_URI to read Grid teams.");
 const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
+const shutdownSettings = ec2ShutdownConfiguration(process.env);
 const powerSettings = ec2PowerConfiguration(process.env, configuration);
 const power = createEc2PowerRequests({ configuration, settings: powerSettings, inventory });
 const rebootSettings = ec2RebootConfiguration(process.env, configuration);
@@ -161,17 +161,13 @@ const server = createServer(async (request, response) => {
     const appPath = explorerScope && url.searchParams.get("__grid_app_alias") === "aws-resources"
       ? "/apps/aws-resources" : configuredBasePath;
     const compact = resolveAgenticAppSurface(request.headers) === "hosted";
-    // Older links to tabs only the classic page has still open that page.
-    if (url.searchParams.get("view") === "classic" || CLASSIC_ONLY_TABS.has(url.searchParams.get("tab") ?? "")) {
-      response.end(renderEc2Dashboard({ basePath, appPath, compact, configuration: { ...configuration, powerEnabled: powerSettings.enabled, rebootEnabled: rebootSettings.enabled, resourceExplorer: explorerScope && { ...explorerScope, detailRegions: configuration.regions } } }));
-    } else {
-      response.end(renderCommandCenter({ basePath, appPath, compact, configuration: {
-        accounts: configuration.accounts.map(({ profile, accountId, label }) => ({ profile, accountId, label: label || profile })),
-        regions: configuration.regions, agentId: configuration.agentId,
-        powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
-        labelsEnabled: Boolean(labels), resourceExplorer: Boolean(explorerScope),
-      } }));
-    }
+    // One page: older ?view=classic and ?tab= links open the matching tab in the browser.
+    response.end(renderCommandCenter({ basePath, appPath, compact, configuration: {
+      accounts: configuration.accounts.map(({ profile, accountId, label }) => ({ profile, accountId, label: label || profile })),
+      regions: configuration.regions, agentId: configuration.agentId,
+      powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
+      labelsEnabled: Boolean(labels), resourceExplorer: Boolean(explorerScope), shutdown: shutdownSettings,
+    } }));
   } else {
     sendJson(response, 404, { error: "not_found" });
   }
