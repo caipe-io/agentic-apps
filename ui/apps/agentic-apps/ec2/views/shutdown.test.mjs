@@ -3,7 +3,7 @@ import test from "node:test";
 import { gpuView } from "./gpu.mjs";
 import { shutdownView } from "./shutdown.mjs";
 
-const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows } = shutdownView.lib;
+const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, overrideBy } = shutdownView.lib;
 const { gpuModel, gpuFleet } = gpuView.lib;
 
 const instance = (id, extra = {}) => ({
@@ -169,4 +169,14 @@ test("only the owner email or an editor may answer for a linked instance", () =>
   assert.deepEqual(replyChoices(resources, ["i-0000000a"], { viewerEmail: "", canEdit: false }).map((choice) => choice.status), ["not-owner"]);
   assert.deepEqual(keptOnlineRows([...resources, instance("i-00000011", { ownerReply: { decision: "keep", at: "2026-12-19T00:00:00.000Z" } })]).map((row) => row.resourceId), ["i-0000000d"],
     "an instance marked Non-essential again is back in the plan, not in the kept list");
+});
+
+test("an override says whether the owner or an editor kept the instance online", () => {
+  const kept = (by, extra) => ({ ownerEmail: "jane@example.com", ownerReply: { decision: "keep", by, at: "2026-12-18T10:00:00Z", ...extra } });
+  assert.deepEqual(overrideBy(kept("Jane@Example.com", { reason: "Demo on Dec 28" })), { by: "Jane@Example.com", role: "owner", at: "2026-12-18T10:00:00Z", reason: "Demo on Dec 28" });
+  assert.equal(overrideBy(kept("lead@example.com")).role, "editor");
+  assert.equal(overrideBy(kept("lead@example.com")).reason, "");
+  assert.equal(overrideBy({ ownerReply: { decision: "keep", by: "jane@example.com" } }).role, "editor", "without an owner email on record the answer counts as an editor's");
+  assert.equal(overrideBy({ ownerEmail: "jane@example.com", ownerReply: { decision: "keep" } }).role, "unknown");
+  assert.equal(overrideBy({}).by, null);
 });

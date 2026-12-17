@@ -127,6 +127,14 @@ function replyChoices(resources, ids, options) {
   });
 }
 
+/** Who kept an instance online: its owner, or an editor answering for them. */
+function overrideBy(row) {
+  const reply = row.ownerReply || {};
+  const by = String(reply.by || "").toLowerCase();
+  const role = !by ? "unknown" : row.ownerEmail && by === String(row.ownerEmail).toLowerCase() ? "owner" : "editor";
+  return { by: reply.by || null, role, at: reply.at || null, reason: reply.reason || "" };
+}
+
 /** Instances kept online at their owners' answer and not back in the plan, newest first. */
 function keptOnlineRows(resources) {
   return resources.filter((resource) => resource.type === "ec2-instance" && ownerStatus(resource) === "kept")
@@ -237,9 +245,11 @@ export const shutdownView = {
 #view-shutdown .sd-reply[data-reply=awaiting]{color:var(--warn)}
 #view-shutdown .sd-reply[data-reply=not-notified]{color:var(--muted)}
 #view-shutdown textarea{inline-size:100%;box-sizing:border-box;margin-block:4px 8px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text)}
-#view-shutdown .sd-kept{margin-block-end:12px;padding:10px 14px}
-#view-shutdown .sd-kept summary{cursor:pointer;font-weight:600}
-#view-shutdown .sd-kept ul{margin:8px 0 0;padding-inline-start:18px;font-size:.86rem;display:grid;gap:4px}
+#view-shutdown .sd-kept{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-block-end:12px;padding:10px 14px}
+#view-shutdown .sd-kept p{margin:0}
+#view-shutdown .sd-reply[data-reply=kept]{color:var(--accent,var(--good))}
+#view-shutdown .sd-role{font-size:.72rem;padding:1px 6px;border:1px solid var(--line);border-radius:999px;margin-inline-start:6px;color:var(--muted)}
+#view-shutdown .sd-reason{min-inline-size:18ch;max-inline-size:36ch;overflow-wrap:break-word}
 `,
   markup: `
 <div class="sd-head">
@@ -248,12 +258,12 @@ export const shutdownView = {
 </div>
 <div class="sd-tiles" id="shutdown-tiles" aria-live="polite"></div>
 <p class="sd-note small muted" id="shutdown-access"></p>
-<details class="card sd-kept" id="shutdown-kept" hidden><summary id="shutdown-kept-summary"></summary><ul id="shutdown-kept-list"></ul></details>
+<div class="card sd-kept" id="shutdown-kept" hidden><p id="shutdown-kept-summary"></p><button type="button" class="ghost" id="shutdown-kept-view">View overrides</button></div>
 <div class="sd-tools">
   <label class="small" for="shutdown-filter">Filter</label>
   <input type="search" id="shutdown-filter" placeholder="Name, ID, owner, account">
   <label class="small" for="shutdown-status">Show</label>
-  <select id="shutdown-status"><option value="running">Still running</option><option value="confirmed">Owner said OK to stop</option><option value="awaiting">Awaiting owner reply</option><option value="not-notified">Owner not notified</option><option value="all">All Non-essential</option><option value="stopped">Already stopped</option></select>
+  <select id="shutdown-status"><option value="running">Still running</option><option value="confirmed">Owner said OK to stop</option><option value="awaiting">Awaiting owner reply</option><option value="not-notified">Owner not notified</option><option value="all">All Non-essential</option><option value="stopped">Already stopped</option><option value="kept">Owner overrides (kept online)</option></select>
   <span class="sd-spacer"></span>
   <button type="button" class="ghost" id="shutdown-copy">Copy list</button>
   <button type="button" class="ghost" id="shutdown-csv">Download CSV</button>
@@ -293,7 +303,7 @@ export const shutdownView = {
   <ul class="sd-progress" id="shutdown-keep-progress" aria-live="polite"></ul>
   <div class="sd-actions"><button type="button" class="ghost" id="shutdown-keep-cancel">Cancel</button><button type="button" class="primary" id="shutdown-keep-go">Save answers</button></div>
 </dialog>`,
-  lib: { shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, ownerNotices },
+  lib: { shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, overrideBy, ownerNotices },
   init: function initShutdownView(ctx) {
     const { h, lib, money } = ctx;
     const config = ctx.boot.configuration;
@@ -302,6 +312,7 @@ export const shutdownView = {
     const $ = (id) => ctx.root.querySelector("#" + id);
     const selected = new Set();
     let plan = { rows: [], totals: {} };
+    let kept = [];
     let running = false;
     let notifying = false;
     const PLAN_TEXT = { "stop-here": "Stop from dashboard", owner: "Owner stops", stopped: "Already stopped", transition: "Changing state" };
@@ -339,19 +350,45 @@ export const shutdownView = {
       $("shutdown-access").textContent = text;
     }
 
+    const matchesText = (row, text) => !text || [row.name, row.resourceId, row.owner, row.ownerEmail, row.profile, accountLabels[row.profile], row.accountId, row.region, row.instanceType, row.ownerReply?.by, row.ownerReply?.reason]
+      .some((value) => String(value || "").toLowerCase().includes(text));
     function visibleRows() {
       const status = $("shutdown-status").value;
       const text = $("shutdown-filter").value.trim().toLowerCase();
-      return plan.rows.filter((row) => (status === "all" || (status === "running" ? row.running : status === "stopped" ? row.plan === "stopped" : row.running && row.reply === status)) &&
-        (!text || [row.name, row.resourceId, row.owner, row.ownerEmail, row.profile, accountLabels[row.profile], row.accountId, row.region, row.instanceType].some((value) => String(value || "").toLowerCase().includes(text))));
+      if (status === "kept") return kept.filter((row) => matchesText(row, text));
+      return plan.rows.filter((row) => (status === "all" || (status === "running" ? row.running : status === "stopped" ? row.plan === "stopped" : row.running && row.reply === status)) && matchesText(row, text));
+    }
+
+    // Owner overrides: instances taken out of the plan with Keep online, with who answered, when and why.
+    function renderKeptTable(rows) {
+      const head = h("thead", {}, h("tr", {}, ...["Instance", "Owner", "Decision", "Answered by", "Reason", "Account", "Region", "Type", "State"].map((label) => h("th", { scope: "col", text: label }))));
+      const body = h("tbody", {}, ...rows.map((row) => {
+        const override = lib.overrideBy(row);
+        return h("tr", {},
+          h("th", { scope: "row" }, h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }), row.name ? h("div", { class: "sd-id muted", text: row.resourceId }) : null),
+          h("td", {}, row.owner || row.ownerEmail ? h("span", { text: row.owner || row.ownerEmail }) : h("span", { class: "muted", text: "—" }),
+            row.ownerEmail && row.ownerEmail !== row.owner ? h("div", { class: "sd-id muted", text: row.ownerEmail }) : null),
+          h("td", {}, h("span", { class: "sd-reply", "data-reply": "kept", text: "Kept online" + (override.at ? " · " + fmtShort(override.at) : "") })),
+          h("td", {}, h("span", { text: override.by || "Unknown" }), override.role !== "unknown" ? h("span", { class: "sd-role", text: override.role === "owner" ? "Owner" : "Editor" }) : null),
+          h("td", { class: "sd-reason" }, override.reason ? h("span", { text: "“" + override.reason + "”" }) : h("span", { class: "muted", text: "No reason given" })),
+          h("td", { text: accountLabels[row.profile] || row.profile }),
+          h("td", { text: row.region }),
+          h("td", { text: row.instanceType || "—" }),
+          h("td", {}, h("span", { class: "badge", text: row.state })));
+      }));
+      $("shutdown-table").replaceChildren(h("table", { "aria-label": "Owner overrides: " + rows.length + " instance" + (rows.length === 1 ? "" : "s") + " kept online" }, head, body));
     }
 
     function renderTable() {
       const rows = visibleRows();
       const canStop = ctx.canManagePower();
+      const keptView = $("shutdown-status").value === "kept";
       for (const key of [...selected]) if (!plan.rows.some((row) => row.key === key && row.stoppable)) selected.delete(key);
       if (!rows.length) {
-        $("shutdown-table").replaceChildren(h("p", { class: "sd-empty muted", text: plan.rows.length ? "No instances match these filters." : "No instances are labeled Non-essential yet." }));
+        const empty = keptView ? (kept.length ? "No overrides match this filter." : "No owner has kept an instance online yet.") : plan.rows.length ? "No instances match these filters." : "No instances are labeled Non-essential yet.";
+        $("shutdown-table").replaceChildren(h("p", { class: "sd-empty muted", text: empty }));
+      } else if (keptView) {
+        renderKeptTable(rows);
       } else {
         const head = h("thead", {}, h("tr", {},
           h("th", { scope: "col" }, h("span", { class: "sr-only", text: "Select" })),
@@ -388,35 +425,40 @@ export const shutdownView = {
     }
     function renderButtons() {
       const canStop = ctx.canManagePower() && !running;
+      const keptView = $("shutdown-status").value === "kept";
       $("shutdown-stop").disabled = !canStop || !selected.size;
       $("shutdown-stop").textContent = selected.size ? "Stop selected (" + selected.size + ")" : "Stop selected";
       $("shutdown-select").disabled = !canStop || !plan.totals.stoppable;
       $("shutdown-select-confirmed").disabled = !canStop || !plan.totals.confirmedStoppable;
-      $("shutdown-select-confirmed").hidden = !config.powerProfiles?.length;
-      $("shutdown-select").hidden = !config.powerProfiles?.length;
-      $("shutdown-stop").hidden = !config.powerProfiles?.length;
+      // Plan actions do not apply to the overrides view, which lists instances already out of the plan.
+      $("shutdown-select-confirmed").hidden = keptView || !config.powerProfiles?.length;
+      $("shutdown-select").hidden = keptView || !config.powerProfiles?.length;
+      $("shutdown-stop").hidden = keptView || !config.powerProfiles?.length;
       const notify = config.notifications || {};
-      $("shutdown-notify").hidden = !notify.webexBot || !ctx.canNotifyOwners?.();
+      $("shutdown-notify").hidden = keptView || !notify.webexBot || !ctx.canNotifyOwners?.();
       $("shutdown-notify").disabled = notifying || !plan.totals.running;
     }
 
-    function renderKept(resources) {
-      const kept = lib.keptOnlineRows(resources);
+    function renderKept() {
       $("shutdown-kept").hidden = !kept.length;
-      $("shutdown-kept-summary").textContent = kept.length + " instance" + (kept.length === 1 ? " was" : "s were") + " kept online for the break";
-      $("shutdown-kept-list").replaceChildren(...kept.map((row) => h("li", {},
-        h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }),
-        h("span", { class: "muted", text: " · " + (accountLabels[row.profile] || row.profile) + " · by " + (row.ownerReply.by || "unknown") + (row.ownerReply.at ? " on " + new Date(row.ownerReply.at).toLocaleDateString() : "") }),
-        row.ownerReply.reason ? h("div", { class: "small", text: "“" + row.ownerReply.reason + "”" }) : null)));
+      const byOwner = kept.filter((row) => lib.overrideBy(row).role === "owner").length;
+      const byEditor = kept.length - byOwner;
+      $("shutdown-kept-summary").textContent = kept.length + " instance" + (kept.length === 1 ? " was" : "s were") + " kept online for the break" +
+        (!byEditor ? " by " + (kept.length === 1 ? "its owner" : "their owners")
+          : !byOwner ? " by " + (kept.length === 1 ? "an editor" : "editors")
+          : " (" + byOwner + " by " + (byOwner === 1 ? "its owner" : "their owners") + ", " + byEditor + " by " + (byEditor === 1 ? "an editor" : "editors") + ")") + ".";
+      $("shutdown-kept-view").textContent = $("shutdown-status").value === "kept" ? "Back to the plan" : "View overrides";
     }
 
     function update(resources) {
       plan = lib.shutdownPlan(resources, config.powerProfiles);
-      renderWhen(); renderTiles(); renderAccess(); renderKept(resources); renderTable();
+      kept = lib.keptOnlineRows(resources);
+      renderWhen(); renderTiles(); renderAccess(); renderKept(); renderTable();
     }
 
     $("shutdown-filter").addEventListener("input", renderTable);
-    $("shutdown-status").addEventListener("change", renderTable);
+    $("shutdown-status").addEventListener("change", () => { renderKept(); renderTable(); });
+    $("shutdown-kept-view").addEventListener("click", () => { $("shutdown-status").value = $("shutdown-status").value === "kept" ? "running" : "kept"; renderKept(); renderTable(); });
     $("shutdown-select").addEventListener("click", () => { for (const row of plan.rows) if (row.stoppable) selected.add(row.key); renderTable(); });
     $("shutdown-select-confirmed").addEventListener("click", () => { selected.clear(); for (const row of plan.rows) if (row.stoppable && row.reply === "confirmed") selected.add(row.key); renderTable(); });
     $("shutdown-csv").addEventListener("click", () => {
