@@ -3,7 +3,7 @@ import test from "node:test";
 import { gpuView } from "./gpu.mjs";
 import { shutdownView } from "./shutdown.mjs";
 
-const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, webexNoticePrompt, webexNoticeResult } = shutdownView.lib;
+const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, webexNoticePrompt, webexNoticeResult, parseKeepIds, keepOnlineUrl, keepOnlineChoices, keptOnlineRows } = shutdownView.lib;
 const { gpuModel, gpuFleet } = gpuView.lib;
 
 const instance = (id, extra = {}) => ({
@@ -105,7 +105,13 @@ test("owner notices group running instances by owner email and list the ones wit
   assert.equal(jane.owner, "Jane");
   assert.match(jane.markdown, /^\*\*Holiday shutdown: 2 EC2 instances slated to stop by Wed, Dec 23, 2026\*\*/);
   assert.match(jane.markdown, /- build-box \(i-0000000a\) · Dev · us-east-2 · t3\.large/);
-  assert.match(jane.markdown, /https:\/\/grid\.example\.com\/apps\/ec2, or reply to lead@example\.com\.$/);
+  assert.match(jane.markdown, /click \*\*Keep online\*\* next to it/);
+  assert.match(jane.markdown, /- build-box \(i-0000000a\) · Dev · us-east-2 · t3\.large · \[Keep online\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&keep=i-0000000a\)$/m);
+  assert.match(jane.markdown, /\[Review all 2 in the AWS Resource Dashboard\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&keep=i-0000000a,i-0000000b\) · Questions\? Reply to lead@example\.com$/);
+  assert.match(notices[0].markdown, /Open the \[AWS Resource Dashboard\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown\)/);
+  const plain = ownerNotices(plan.rows, { title: "Holiday shutdown", stopDate: "2026-12-23", sender: "lead@example.com" }).notices[1].markdown;
+  assert.doesNotMatch(plain, /Keep online|\]\(/, "without a dashboard URL there are no links");
+  assert.match(plain, /change its priority in the AWS Resource Dashboard, or reply to lead@example\.com\.$/);
   const evil = notices[0].markdown.split("\n").find((line) => line.startsWith("- "));
   assert.doesNotMatch(evil, /[\n`]/, "names stay on one line without Markdown code");
   const many = ownerNotices(Array.from({ length: 30 }, (_, index) => ({ ...instance("i-1" + String(index).padStart(7, "0")), running: true, ownerEmail: "jane@example.com" })), { maxRows: 25 });
@@ -124,4 +130,35 @@ test("the Webex prompt carries the exact message for one recipient and replies a
   assert.equal(webexNoticeResult("FAILED: person not found").detail, "person not found");
   assert.equal(webexNoticeResult("").sent, false);
   assert.equal(webexNoticeResult("Would you like me to send it?").sent, false);
+});
+
+test("keep-online links carry up to 25 valid instance IDs", () => {
+  assert.deepEqual(parseKeepIds(" i-0000000A, i-0000000a,vol-0000000a,i-0123456789abcdef0,<script>,"), ["i-0000000a", "i-0123456789abcdef0"]);
+  assert.deepEqual(parseKeepIds(null), []);
+  assert.equal(parseKeepIds(Array.from({ length: 30 }, (_, index) => "i-" + String(index).padStart(8, "0")).join(",")).length, 25);
+  assert.equal(keepOnlineUrl("https://grid.example.com/apps/ec2#view=costs", ["i-0000000a", "i-0000000b"]), "https://grid.example.com/apps/ec2#view=shutdown&keep=i-0000000a,i-0000000b");
+  assert.equal(keepOnlineUrl("", ["i-0000000a"]), null);
+  assert.equal(keepOnlineUrl("https://grid.example.com/apps/ec2", []), null);
+});
+
+test("only the owner email or an editor may keep a linked instance online", () => {
+  const resources = [
+    instance("i-0000000a", { ownerEmail: "jane@example.com" }),
+    instance("i-0000000b", { ownerEmail: "omar@example.com" }),
+    instance("i-0000000c"),
+    instance("i-0000000d", { ownerEmail: "jane@example.com", priority: "essential", keptOnline: { by: "jane@example.com", at: "2026-12-18T10:00:00.000Z" } }),
+    instance("i-0000000e", { ownerEmail: "jane@example.com", priority: "essential" }),
+    { ...instance("vol-0000000f"), type: "ebs-volume" },
+  ];
+  const ids = ["i-0000000a", "i-0000000b", "i-0000000c", "i-0000000d", "i-0000000e", "i-00000009"];
+  const owner = keepOnlineChoices(resources, ids, { viewerEmail: "Jane@Example.com", canEdit: false });
+  assert.deepEqual(owner.map((choice) => choice.status), ["eligible", "not-owner", "not-owner", "kept", "not-planned", "missing"]);
+  assert.match(owner[1].note, /omar@example\.com/);
+  assert.match(owner[2].note, /No owner email/);
+  assert.match(owner[3].note, /by jane@example\.com/);
+  const editor = keepOnlineChoices(resources, ids, { viewerEmail: null, canEdit: true });
+  assert.deepEqual(editor.map((choice) => choice.status), ["eligible", "eligible", "eligible", "kept", "not-planned", "missing"]);
+  assert.deepEqual(keepOnlineChoices(resources, ["i-0000000a"], { viewerEmail: "", canEdit: false }).map((choice) => choice.status), ["not-owner"]);
+  assert.deepEqual(keptOnlineRows([...resources, instance("i-00000010", { keptOnline: { by: "x", at: "2026-12-19T00:00:00.000Z" } })]).map((row) => row.resourceId), ["i-0000000d"],
+    "an instance marked Non-essential again is back in the plan, not in the kept list");
 });

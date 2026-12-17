@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, parseEc2LabelBatch, parseOwnerEmailDomains, recheckDate, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, parseEc2LabelBatch, parseKeepOnline, parseOwnerEmailDomains, recheckDate, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 
 const configuration = { accounts: [{ profile: "primary", accountId: "111111111111" }], regions: ["us-east-1"] };
 const base = { profile: "primary", accountId: "111111111111", region: "us-east-1", revision: null };
@@ -117,4 +117,60 @@ test("the label store saves and lists owner emails without touching other fields
   assert.equal(second.ownerEmail, "jane@example.com");
   const [row] = await store.list([target]);
   assert.equal(row.workloadLabels.ownerEmail, "jane@example.com");
+});
+
+test("the owner email comes from the saved email, then an owner label or tag that is an allowed address", () => {
+  const keys = ["Owner", "owner_email"];
+  const tags = [{ key: "OWNER-EMAIL", value: "Tag.Owner@Example.com" }];
+  assert.equal(resourceOwnerEmail({ ownerEmail: "saved@example.com", owner: "label@example.com" }, tags, keys), "saved@example.com");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Label@Example.com" }, tags, keys), "label@example.com");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, tags, keys), null, "an owner label that is not an address hides the tag");
+  assert.equal(resourceOwnerEmail(null, tags, keys), "tag.owner@example.com");
+  assert.equal(resourceOwnerEmail(null, tags, keys, ["cisco.com"]), null);
+  assert.equal(resourceOwnerEmail(null, [], keys), null);
+});
+
+test("keep-online requests take instances only, once each, with a short plain reason", () => {
+  const item = { profile: "primary", accountId: "111111111111", region: "us-east-1", resourceId: "i-0123456789abcdef0" };
+  const parsed = parseKeepOnline({ items: [item], reason: "  demo on\nDec 28  " }, configuration);
+  assert.equal(parsed.targets[0].resourceId, "i-0123456789abcdef0");
+  assert.equal(parsed.reason, "demo on Dec 28");
+  assert.equal(parseKeepOnline({ items: [item], reason: "" }, configuration).reason, null);
+  for (const input of [
+    { items: [] },
+    { items: [item, item] },
+    { items: [{ ...item, resourceId: "vol-0123456789abcdef0" }] },
+    { items: [{ ...item, accountId: "222222222222" }] },
+    { items: [item], reason: "x".repeat(201) },
+    { items: [item], reason: 42 },
+    { items: Array.from({ length: 26 }, (_, index) => ({ ...item, resourceId: "i-" + index.toString(16).padStart(17, "0") })) },
+  ]) assert.throws(() => parseKeepOnline(input, configuration));
+});
+
+test("keeping an instance online records who and why without touching other labels", async () => {
+  const docs = new Map();
+  const collection = {
+    async insertOne(doc) { docs.set(doc._id, { ...doc }); },
+    async findOneAndUpdate(filter, update) { const doc = docs.get(filter._id); if (!doc || doc.revision !== filter.revision) return null; Object.assign(doc, update.$set); return { ...doc }; },
+    async updateOne(filter, update, options) {
+      const doc = docs.get(filter._id);
+      if (doc) Object.assign(doc, update.$set);
+      else if (options?.upsert) docs.set(filter._id, { _id: filter._id, ...update.$setOnInsert, ...update.$set });
+    },
+    find(query) { return (async function* () { for (const id of query._id.$in) if (docs.has(id)) yield docs.get(id); })(); },
+  };
+  const store = createEc2LabelStore(collection, "aws", { now: () => Date.parse("2026-12-18T09:00:00Z") });
+  const target = { accountId: "111111111111", region: "us-east-1", resourceId: "i-0123456789abcdef0" };
+  const saved = await store.save({ target, owner: "Jane", revision: null, subject: "editor" });
+  const kept = await store.keepOnline({ target, by: "jane@example.com", reason: "demo", subject: "jane" });
+  assert.deepEqual(kept, { by: "jane@example.com", reason: "demo", at: "2026-12-18T09:00:00.000Z" });
+  const [row] = await store.list([target]);
+  assert.equal(row.workloadLabels.owner, "Jane");
+  assert.equal(row.workloadLabels.revision, saved.revision, "keeping online does not invalidate an editor's open form");
+  assert.deepEqual(row.workloadLabels.keptOnline, kept);
+  const fresh = { ...target, resourceId: "i-0123456789abcdef1" };
+  await store.keepOnline({ target: fresh, by: "jane@example.com", reason: null, subject: "jane" });
+  const [created] = await store.list([fresh]);
+  assert.equal(created.workloadLabels.owner, null);
+  assert.match(created.workloadLabels.revision, /^[a-f0-9-]{36}$/);
 });

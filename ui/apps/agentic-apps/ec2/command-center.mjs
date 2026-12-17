@@ -286,7 +286,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       const ownerEmail = savedEmail || emailOf(owner);
       const list = (findings.get(key) || []).sort((a, b) => (b.savingsUsd || 0) - (a.savingsUsd || 0));
       return { key, type, resourceId, name: row.name || null, accountId: row.accountId, profile: row.profile, region: row.region, tags: row.tags || [],
-        owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null, ownerEmail, ownerEmailSource: savedEmail ? "label" : ownerEmail ? ownerSourceLabel(labelOwner) : null, lifecycle: labels?.lifecycle || null, reviewAt: labels?.reviewAt || null, labelRevision: labels?.revision || null,
+        owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null, ownerEmail, ownerEmailSource: savedEmail ? "label" : ownerEmail ? ownerSourceLabel(labelOwner) : null, lifecycle: labels?.lifecycle || null, reviewAt: labels?.reviewAt || null, labelRevision: labels?.revision || null, keptOnline: labels?.keptOnline || null,
         findings: list, savings: list.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0), ...extra };
     };
     const resources = [
@@ -1043,6 +1043,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
   const getJson = async (path) => readJson(await fetch(route(path), { credentials: "same-origin", headers: { accept: "application/json" } }), "The request failed.");
   const postJson = async (path, body) => readJson(await fetch(route(path), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), "The request failed.");
+  // Deep links such as #view=shutdown&keep=i-… are read before views start and on every hash change.
+  let linkParams = new URLSearchParams(location.hash.slice(1));
+  const linkListeners = [];
   for (const module of VIEW_MODULES) {
     const root = $("view-" + module.id);
     if (!root) continue;
@@ -1056,7 +1059,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
       canEditLabels: () => Boolean(state.data?.canEditLabels), canManagePower: () => Boolean(state.data?.canManagePower),
-      canNotifyOwners: () => Boolean(state.data?.canNotifyOwners),
+      canNotifyOwners: () => Boolean(state.data?.canNotifyOwners), canKeepOnline: () => Boolean(state.data?.canKeepOnline),
+      link: () => linkParams, onLink: (listener) => { linkListeners.push(listener); },
     };
     try { module.init(ctx); }
     catch (error) { console.error("[ec2] view failed to start", module.id, error); root.replaceChildren(h("p", { class: "muted", text: "This view could not load. Reload the page to try again." })); }
@@ -1098,7 +1102,12 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   $("detail").addEventListener("close", publishContext);
 
   if (views.has("explorer")) { $("all-resources").href = "#view=explorer"; $("all-resources").hidden = false; $("all-resources").addEventListener("click", (event) => { event.preventDefault(); showView("explorer", { focus: true }); }); }
-  addEventListener("hashchange", () => showView(new URLSearchParams(location.hash.slice(1)).get("view") || "overview"));
+  addEventListener("hashchange", () => {
+    linkParams = new URLSearchParams(location.hash.slice(1));
+    const params = linkParams;
+    showView(params.get("view") || "overview");
+    for (const listener of linkListeners) { try { listener(params); } catch (error) { console.error("[ec2] link handler failed", error); } }
+  });
 
   renderAgents(); renderFeed(); renderScan();
   // Older links keep working: ?instanceId= and ?search= become a search; classic ?tab= values open the matching view.

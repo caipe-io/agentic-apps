@@ -136,6 +136,13 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
     entry.findings = findWaste(entry, { now: now() });
   }
 
+  /** The scanned instance row (with tags) for a label target, or null. */
+  function findInstance(target) {
+    const entry = results.get(key(target));
+    if (!entry || (entry.accountId && entry.accountId !== target.accountId)) return null;
+    return entry.instances.find((row) => row.instanceId === target.resourceId && row.accountId === target.accountId) || null;
+  }
+
   function hasResource(target) {
     const entry = results.get(key(target));
     if (!entry || (entry.accountId && entry.accountId !== target.accountId)) return false;
@@ -150,5 +157,5 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
     return () => clearTimeout(timer);
   }
 
-  return { scan, snapshot, start, applyInstanceState, hasResource };
+  return { scan, snapshot, start, applyInstanceState, hasResource, findInstance };
 }
