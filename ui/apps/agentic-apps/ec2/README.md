@@ -138,7 +138,7 @@ shutdown plan counts and the selected resource as context.
 |---|---|---|
 | `EC2_SHUTDOWN_TITLE` | `Shutdown plan` | Tab heading, also used in the copied list |
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
-| `EC2_OWNER_ALIAS_TAG_KEYS` | `CiscoMailAlias` | Tag keys holding the owner's mail alias; a bare alias such as `jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`. Empty turns it off |
+| `EC2_OWNER_ALIAS_TAG_KEYS` | Unset (off) | Comma-separated tag keys holding the owner's mail alias, for example `MailAlias`; a bare alias such as `jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`. Up to eight keys |
 | `EC2_WEBEX_AGENT_ID` | Unset (hidden) | Host agent that sends owner notices as Webex direct messages, for example `agent-webex-agent` |
 | `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard; owner notices build their Keep online links from it, so point it at the environment where labels are writable |
 | `EC2_SHUTDOWN_RESUME_DATE` | Unset | `YYYY-MM-DD` after which resources may resume; must be after the stop date |

@@ -18,7 +18,7 @@ Run the playbook in the environment where labels are writable (`EC2_LABEL_WRITES
 3. Make sure each one has an owner email. The dashboard looks for one in this order:
    1. a saved **Owner email** label;
    2. an owner label that is an email address;
-   3. the `CiscoMailAlias` tag (`jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`; set the tag keys with `EC2_OWNER_ALIAS_TAG_KEYS`);
+   3. a mail-alias tag, when the deployment names its keys in `EC2_OWNER_ALIAS_TAG_KEYS` (`jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`);
    4. an owner tag (`EC2_OWNER_TAG_KEYS`) that is an email address.
 
    To find gaps, search Overview for `no owner email`, then set **Owner email** in bulk or one at a time.

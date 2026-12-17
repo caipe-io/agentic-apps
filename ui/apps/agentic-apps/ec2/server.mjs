@@ -41,7 +41,7 @@ if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requ
 const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
 const shutdownSettings = ec2ShutdownConfiguration(process.env);
 const ownerEmailDomains = parseOwnerEmailDomains(process.env.EC2_OWNER_EMAIL_DOMAINS);
-// Tags such as CiscoMailAlias hold the owner's mail alias; "jdoe" becomes jdoe@<first owner email domain>.
+// Mail-alias tag keys (EC2_OWNER_ALIAS_TAG_KEYS, none by default) hold the owner's alias; "jdoe" becomes jdoe@<first owner email domain>.
 const ownerAliasTagKeys = parseOwnerAliasTagKeys(process.env.EC2_OWNER_ALIAS_TAG_KEYS);
 // Owner notices are sent by the host's Webex agent in the viewer's own session; empty hides the action.
 const webexAgentId = String(process.env.EC2_WEBEX_AGENT_ID || "").trim();
@@ -310,7 +310,7 @@ async function handlePriorityRequest(request, response) {
 /**
  * Owner answers from the links in shutdown notices: "stop" (OK to stop) or "keep" (keep online).
  * The caller's signed Grid email must match the instance's owner email (saved email, owner label,
- * CiscoMailAlias tag or owner tag); editors may answer for anyone. "keep" relabels a Non-essential
+ * mail-alias tag or owner tag); editors may answer for anyone. "keep" relabels a Non-essential
  * instance Essential so it leaves the plan; "stop" leaves it in the plan, marked confirmed.
  */
 async function ownerReply(input, identity, editor, response) {

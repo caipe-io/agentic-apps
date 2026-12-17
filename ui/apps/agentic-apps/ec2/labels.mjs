@@ -15,7 +15,7 @@ const OWNER = /^[\p{L}\p{N}][\p{L}\p{N} .,@&()'/_+-]{0,119}$/u;
 const EMAIL = /^[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9_%+-])?@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 export const EC2_LABEL_BATCH_LIMIT = 50;
 
-/** Comma-separated email domains (for example "cisco.com") that owner emails must use. Empty allows any domain. */
+/** Comma-separated email domains (for example "example.com") that owner emails must use. Empty allows any domain. */
 export function parseOwnerEmailDomains(value) {
   const domains = String(value || "").split(",").map((domain) => domain.trim().toLowerCase()).filter(Boolean);
   for (const domain of domains) {
@@ -35,9 +35,9 @@ export function normalizeOwnerEmail(value, domains = []) {
 
 const tagKey = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
 
-/** Comma-separated tag keys (for example "CiscoMailAlias") whose value is the owner's mail alias. */
+/** Comma-separated tag keys whose value is the owner's mail alias (for example "MailAlias"). Empty by default: set per deployment. */
 export function parseOwnerAliasTagKeys(value) {
-  const keys = [...new Set(String(value ?? "CiscoMailAlias").split(",").map((key) => key.trim()).filter(Boolean))];
+  const keys = [...new Set(String(value ?? "").split(",").map((key) => key.trim()).filter(Boolean))];
   if (keys.length > 8 || keys.some((key) => key.length > 128)) throw new Error("EC2_OWNER_ALIAS_TAG_KEYS takes up to eight tag keys of at most 128 characters.");
   return keys;
 }
@@ -53,7 +53,7 @@ export function aliasTagEmail(tags, aliasTagKeys, domains = []) {
 
 /**
  * The owner email the dashboard uses for a resource, in order: a saved owner email; an owner label
- * that is an allowed address; a mail-alias tag (CiscoMailAlias); and, with no owner label, an owner
+ * that is an allowed address; a mail-alias tag (EC2_OWNER_ALIAS_TAG_KEYS); and, with no owner label, an owner
  * tag that is an allowed address.
  */
 export function resourceOwnerEmail(labels, tags, ownerTagKeys, domains = [], aliasTagKeys = []) {

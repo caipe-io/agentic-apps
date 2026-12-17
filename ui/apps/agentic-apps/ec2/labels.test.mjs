@@ -119,33 +119,33 @@ test("the label store saves and lists owner emails without touching other fields
   assert.equal(row.workloadLabels.ownerEmail, "jane@example.com");
 });
 
-test("the owner email comes from the saved email, an owner label, CiscoMailAlias, then an owner tag", () => {
+test("the owner email comes from the saved email, an owner label, a mail-alias tag, then an owner tag", () => {
   const keys = ["Owner", "owner_email"];
-  const alias = ["CiscoMailAlias"];
+  const alias = ["MailAlias"];
   const tags = [{ key: "OWNER-EMAIL", value: "Tag.Owner@Example.com" }];
-  const withAlias = [...tags, { key: "CiscoMailAlias", value: " JDoe " }];
+  const withAlias = [...tags, { key: "MailAlias", value: " JDoe " }];
   assert.equal(resourceOwnerEmail({ ownerEmail: "saved@example.com", owner: "label@example.com" }, withAlias, keys, [], alias), "saved@example.com");
   assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Label@Example.com" }, withAlias, keys, ["example.com"], alias), "label@example.com");
   assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, withAlias, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag names a person even when the owner label is a team");
   assert.equal(resourceOwnerEmail(null, withAlias, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag wins over an owner tag");
   assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, tags, keys, [], alias), null, "an owner label that is not an address hides the owner tag");
   assert.equal(resourceOwnerEmail(null, tags, keys), "tag.owner@example.com");
-  assert.equal(resourceOwnerEmail(null, tags, keys, ["cisco.com"]), null);
+  assert.equal(resourceOwnerEmail(null, tags, keys, ["corp.example.com"]), null);
   assert.equal(resourceOwnerEmail(null, [], keys), null);
 });
 
-test("CiscoMailAlias tags become addresses at the first allowed domain", () => {
-  assert.deepEqual(parseOwnerAliasTagKeys(undefined), ["CiscoMailAlias"]);
+test("mail-alias tags become addresses at the first allowed domain", () => {
+  assert.deepEqual(parseOwnerAliasTagKeys(undefined), [], "no alias tags unless the deployment names them");
   assert.deepEqual(parseOwnerAliasTagKeys(""), []);
-  assert.deepEqual(parseOwnerAliasTagKeys("CiscoMailAlias, mail_alias,CiscoMailAlias"), ["CiscoMailAlias", "mail_alias"]);
+  assert.deepEqual(parseOwnerAliasTagKeys("MailAlias, mail_alias,MailAlias"), ["MailAlias", "mail_alias"]);
   assert.throws(() => parseOwnerAliasTagKeys(Array.from({ length: 9 }, (_, index) => "k" + index).join(",")));
-  const tag = (value) => [{ key: "ciscomailalias", value }];
-  assert.equal(aliasTagEmail(tag("jdoe"), ["CiscoMailAlias"], ["cisco.com", "example.com"]), "jdoe@cisco.com");
-  assert.equal(aliasTagEmail(tag("JDoe@Cisco.com"), ["CiscoMailAlias"], ["cisco.com"]), "jdoe@cisco.com");
-  assert.equal(aliasTagEmail(tag("jdoe@gmail.com"), ["CiscoMailAlias"], ["cisco.com"]), null);
-  assert.equal(aliasTagEmail(tag("jdoe"), ["CiscoMailAlias"], []), null, "a bare alias needs a domain");
-  assert.equal(aliasTagEmail(tag("j doe; rm"), ["CiscoMailAlias"], ["cisco.com"]), null);
-  assert.equal(aliasTagEmail(tag("jdoe"), [], ["cisco.com"]), null);
+  const tag = (value) => [{ key: "mailalias", value }];
+  assert.equal(aliasTagEmail(tag("jdoe"), ["MailAlias"], ["example.com", "corp.example.com"]), "jdoe@example.com");
+  assert.equal(aliasTagEmail(tag("JDoe@Example.com"), ["MailAlias"], ["example.com"]), "jdoe@example.com");
+  assert.equal(aliasTagEmail(tag("jdoe@other.test"), ["MailAlias"], ["example.com"]), null);
+  assert.equal(aliasTagEmail(tag("jdoe"), ["MailAlias"], []), null, "a bare alias needs a domain");
+  assert.equal(aliasTagEmail(tag("j doe; rm"), ["MailAlias"], ["example.com"]), null);
+  assert.equal(aliasTagEmail(tag("jdoe"), [], ["example.com"]), null);
 });
 
 test("owner replies take instances only, once each, OK to stop or keep online, with a short plain reason", () => {
