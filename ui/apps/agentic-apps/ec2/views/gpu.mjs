@@ -134,7 +134,8 @@ export const gpuView = {
       $("gpu-table").replaceChildren(h("table", { "aria-label": "GPU instances: " + rows.length }, head, body));
     }
     function update(resources) { fleet = lib.gpuFleet(resources, 5); renderTiles(); renderModels(); renderTable(); }
-    for (const id of ["gpu-filter", "gpu-idle-only", "gpu-running-only"]) $(id).addEventListener("input", renderTable);
+    for (const id of ["gpu-filter", "gpu-idle-only", "gpu-running-only"]) $(id).addEventListener("input", () => { renderTable(); ctx.queryChanged?.(); });
+    ctx.bindQuery?.({ q: "gpu-filter", idle: "gpu-idle-only", running: "gpu-running-only" }, renderTable);
     ctx.onData((raw, resources) => update(resources));
     update(ctx.resources());
   },

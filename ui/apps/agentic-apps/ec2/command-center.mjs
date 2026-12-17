@@ -1,5 +1,6 @@
 import { renderAgenticAppConversationClient } from "../../_lib/conversation-client.mjs";
 import { renderMicrofrontendClient } from "../../_lib/microfrontend-client.mjs";
+import { createQueryNavigation } from "../../_lib/query-navigation.mjs";
 import { EC2_LIFECYCLES } from "./labels.mjs";
 import { EC2_PRIORITIES, validateEc2PriorityReview } from "./priority.mjs";
 import { runEc2PriorityReview } from "./priority-ui.mjs";
@@ -8,6 +9,7 @@ import { explorerView } from "./views/explorer.mjs";
 import { gpuView } from "./views/gpu.mjs";
 import { investigationsView } from "./views/investigations.mjs";
 import { shutdownView } from "./views/shutdown.mjs";
+import { dashboardSearch, LEGACY_TABS, readDashboardLocation, readQueryFields, writeQueryFields } from "./url-state.mjs";
 
 /** Tabs after Overview, in order. Each is a module that follows views/CONTRACT.md. */
 export const DASHBOARD_VIEWS = [shutdownView, costsView, gpuView, explorerView, investigationsView];
@@ -23,6 +25,12 @@ export function serializeViews(views) {
   const source = "[" + views.map((view) => "{id:" + JSON.stringify(view.id) + ",init:(" + view.init.toString() + "),lib:" + lib(view) + "}").join(",") + "]";
   if (/<\/script|<!--/i.test(source)) throw new Error("A dashboard view's code would end the page's script element.");
   return source;
+}
+
+/** Browser source for address-bar state: the history bridge and the URL helpers, by toString(). */
+export function serializeUrlState() {
+  const fns = { createNavigation: createQueryNavigation, readLocation: readDashboardLocation, search: dashboardSearch, readFields: readQueryFields, writeFields: writeQueryFields };
+  return "{" + Object.entries(fns).map(([name, fn]) => name + ":(" + fn.toString() + ")").join(",") + ",legacyTabs:" + JSON.stringify(LEGACY_TABS) + "}";
 }
 
 const SPARK = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>`;
@@ -194,11 +202,11 @@ ${panels}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" aria-live="polite"></ol></section>
-${renderMicrofrontendClient("ec2")}${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)});</script></body></html>`;
+${renderMicrofrontendClient("ec2")}${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
-export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = []) {
+export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null) {
   const { basePath, appPath, configuration } = boot;
   const route = (path) => (basePath === "/" ? "" : basePath) + path;
   const $ = (id) => document.getElementById(id);
@@ -994,17 +1002,49 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
 
   // ---------- Search wiring ----------
   function setQuery(value) {
+    applyQuery(value);
+    commitUrl("replace");
+  }
+  function applyQuery(value) {
     $("q").value = value; state.query = value.trim(); state.parsed = parseQuery(state.query); state.shown = PAGE; state.wasteShown = 6;
-    writeHash();
     render();
   }
-  function writeHash() {
-    const params = new URLSearchParams();
-    if (activeView !== "overview") params.set("view", activeView);
-    else if (state.query) params.set("q", state.query);
-    const text = params.toString();
-    const hash = text ? "#" + text : "";
-    if (location.hash !== hash) history.replaceState(null, "", location.pathname + location.search + hash);
+
+  // ---------- Address bar ----------
+  // The open tab and its filters live in the query (?view=gpu&q=a100). Inside Grid the
+  // history bridge mirrors them into Grid's own address bar: a tab change adds a history
+  // entry, typing replaces it, and Back/Forward restore both.
+  let navigation = null;
+  let restoring = false;
+  let urlTimer;
+  function currentSearch() {
+    if (!URL_STATE) return "";
+    if (activeView === "overview") return URL_STATE.search("overview", state.query ? [["q", state.query]] : []);
+    const binding = views.get(activeView)?.query;
+    return URL_STATE.search(activeView, binding ? URL_STATE.readFields((id) => binding.root.querySelector("#" + id), binding.fields) : []);
+  }
+  function commitUrl(mode) {
+    clearTimeout(urlTimer);
+    if (!restoring && navigation) navigation.commit(currentSearch(), mode);
+  }
+  function scheduleUrl() { clearTimeout(urlTimer); urlTimer = setTimeout(() => commitUrl("replace"), 300); }
+  function restoreLocation() {
+    if (!URL_STATE) return;
+    const parsed = URL_STATE.readLocation(location.search, location.hash, URL_STATE.legacyTabs);
+    restoring = true;
+    try {
+      if (parsed.overviewQuery !== null && parsed.overviewQuery !== state.query) applyQuery(parsed.overviewQuery.slice(0, 200));
+      // Filters go in before the tab shows, so a tab that loads on show loads them once.
+      const binding = views.get(parsed.view)?.query;
+      if (binding) {
+        URL_STATE.writeFields((id) => binding.root.querySelector("#" + id), binding.fields, parsed.params, (select, value) => select.append(h("option", { value, text: value })));
+        try { binding.apply(); } catch (error) { console.error("[ec2] view failed to restore its filters", error); }
+      }
+      showView(parsed.view);
+    } finally { restoring = false; }
+    // Older #view= and #q= links move to the query; other fragments, such as owner reply links, stay.
+    if (location.hash !== parsed.hash) history.replaceState(null, "", location.pathname + location.search + parsed.hash);
+    commitUrl("replace");
   }
   $("search-form").addEventListener("submit", (event) => { event.preventDefault(); setQuery($("q").value); });
   let inputTimer;
@@ -1041,7 +1081,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
     $("view-overview").hidden = id !== "overview";
     for (const [viewId, view] of views) view.root.hidden = viewId !== id;
-    writeHash();
+    if (changed) commitUrl("push");
     if (changed) publishContext();
     if (changed) for (const listener of views.get(id)?.show || []) { try { listener(); } catch (error) { console.error("[ec2] view failed to show", error); } }
   }
@@ -1075,6 +1115,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       canEditLabels: () => Boolean(state.data?.canEditLabels), canManagePower: () => Boolean(state.data?.canManagePower),
       canNotifyOwners: () => Boolean(state.data?.canNotifyOwners), canKeepOnline: () => Boolean(state.data?.canKeepOnline),
       link: () => linkParams, onLink: (listener) => { linkListeners.push(listener); },
+      bindQuery: (fields, apply) => { entry.query = { root, fields, apply }; },
+      queryChanged: () => { if (activeView === module.id) scheduleUrl(); },
     };
     try { module.init(ctx); }
     catch (error) { console.error("[ec2] view failed to start", module.id, error); root.replaceChildren(h("p", { class: "muted", text: "This view could not load. Reload the page to try again." })); }
@@ -1115,23 +1157,22 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   dataListeners.push(publishContext);
   $("detail").addEventListener("close", publishContext);
 
-  if (views.has("explorer")) { $("all-resources").href = "#view=explorer"; $("all-resources").hidden = false; $("all-resources").addEventListener("click", (event) => { event.preventDefault(); showView("explorer", { focus: true }); }); }
+  if (views.has("explorer")) { $("all-resources").href = "?view=explorer"; $("all-resources").hidden = false; $("all-resources").addEventListener("click", (event) => { event.preventDefault(); showView("explorer", { focus: true }); }); }
   addEventListener("hashchange", () => {
     linkParams = new URLSearchParams(location.hash.slice(1));
     const params = linkParams;
-    showView(params.get("view") || "overview");
+    if (params.has("view") || params.has("q")) restoreLocation();
     for (const listener of linkListeners) { try { listener(params); } catch (error) { console.error("[ec2] link handler failed", error); } }
   });
 
   renderAgents(); renderFeed(); renderScan();
-  // Older links keep working: ?instanceId= and ?search= become a search; classic ?tab= values open the matching view.
-  const legacy = new URLSearchParams(location.search);
-  const LEGACY_TABS = { resources: "explorer", analytics: "costs", overview: "costs", costs: "costs", anomalies: "investigations", gpu: "gpu", shutdown: "shutdown", search: "overview", instances: "overview" };
-  const hashParams = new URLSearchParams(location.hash.slice(1));
-  const initial = hashParams.get("q") || legacy.get("instanceId") || legacy.get("search") || "";
-  if (initial) { $("q").value = initial.slice(0, 200); state.query = initial.slice(0, 200); state.parsed = parseQuery(state.query); }
+  // Older links keep working (see url-state.mjs): #view=, #q=, ?tab=, ?instanceId= and ?search=.
   activeView = "";
-  showView(hashParams.get("view") || LEGACY_TABS[legacy.get("tab")] || "overview");
+  if (URL_STATE) {
+    restoreLocation();
+    navigation = URL_STATE.createNavigation({ appId: "ec2", appPath, restore: restoreLocation });
+    commitUrl("replace");
+  } else showView("overview");
   void load(false);
 }
 

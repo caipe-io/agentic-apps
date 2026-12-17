@@ -527,7 +527,8 @@ function initInvestigationsView(ctx) {
     if (event.target.id === "investigations-rule") return;
     state.shown = PAGE; render();
   });
-  $("investigations-rule").addEventListener("change", () => { state.shown = PAGE; render(); });
+  $("investigations-rule").addEventListener("change", () => { state.shown = PAGE; render(); ctx.queryChanged?.(); });
+  ctx.bindQuery?.({ rule: "investigations-rule" }, () => { state.shown = PAGE; render(); });
   $("investigations-select-top").addEventListener("click", () => {
     if (!state.view) return;
     state.touched = true;

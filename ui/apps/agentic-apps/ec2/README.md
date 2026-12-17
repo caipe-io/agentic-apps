@@ -110,7 +110,8 @@ Without them the page still loads and lists the missing data per account.
 
 Each tab after Overview is a module in `views/` that follows `views/CONTRACT.md`.
 All tabs share one fleet scan, the detail sheet and the agent activity feed. The
-address bar records the tab (`#view=shutdown`) and, on Overview, the search (`#q=idle`).
+address bar records the tab and its filters (`?view=gpu&q=a100`); inside Grid they show in
+Grid's own address bar. See [Links](#links).
 
 | Tab | What it shows |
 |---|---|
@@ -126,9 +127,16 @@ shutdown plan counts and the selected resource as context.
 
 ## Links
 
-- `#view=<tab>` opens a tab; `#q=<search>` runs an Overview search.
-- Older links keep working: `?search=` and `?instanceId=` become a search, and classic
-  `?tab=` values open the matching tab (`resources`, `analytics`, `costs`, `anomalies`, `gpu`).
+- The query holds the open tab and its filters, so any view can be shared or bookmarked:
+  `?q=no+owner` (Overview search), `?view=shutdown&show=kept&q=jane`,
+  `?view=gpu&q=a100&idle=1`, `?view=explorer&q=orders&type=rds`,
+  `?view=investigations&rule=aged_stopped`. Default filter values stay out of the URL.
+- Inside Grid the page uses the host history bridge (`caipe.agenticApp.navigate.v1`), so
+  Grid's address bar follows along. Switching tabs adds a history entry; typing or
+  changing a filter replaces it. Back and Forward restore the tab and its filters.
+- Older links keep working: `#view=` and `#q=` move into the query on load (owner reply
+  fragments such as `#respond=` stay), `?search=` and `?instanceId=` become a search, and
+  classic `?tab=` values open the matching tab (`resources`, `analytics`, `costs`, `anomalies`, `gpu`).
 - Instance labels prefer the AWS `Name` tag; IDs stay visible for disambiguation.
 - Stop approvals and actions are never encoded in URLs.
 
