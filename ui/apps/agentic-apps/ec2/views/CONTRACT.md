@@ -37,7 +37,7 @@ constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
 | `search(query)` | Switch to Overview and run a search |
 | `toast(message)` / `activity(agent, message)` | Notifications and the agent activity feed |
 | `refresh()` | Reload `/api/overview` (fires `onData` when done) |
-| `canEditLabels()` / `canManagePower()` | Caller permissions from the latest payload |
+| `canEditLabels()` / `canManagePower()` / `canNotifyOwners()` | Caller permissions from the latest payload |
 
 Use the page's CSS variables (`--bg`, `--surface`, `--raised`, `--line`, `--line-2`, `--text`,
 `--muted`, `--faint`, `--accent`, `--accent-wash`, `--track`, `--radius`, categorical

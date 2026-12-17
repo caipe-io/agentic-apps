@@ -12,7 +12,26 @@ export const EC2_LIFECYCLES = {
 const RESOURCE_ID = /^(?:i-[a-f0-9]{8}(?:[a-f0-9]{9})?|vol-[a-f0-9]{8}(?:[a-f0-9]{9})?|eipalloc-[a-f0-9]{8}(?:[a-f0-9]{9})?)$/;
 const REVISION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const OWNER = /^[\p{L}\p{N}][\p{L}\p{N} .,@&()'/_+-]{0,119}$/u;
+const EMAIL = /^[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9_%+-])?@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 export const EC2_LABEL_BATCH_LIMIT = 50;
+
+/** Comma-separated email domains (for example "cisco.com") that owner emails must use. Empty allows any domain. */
+export function parseOwnerEmailDomains(value) {
+  const domains = String(value || "").split(",").map((domain) => domain.trim().toLowerCase()).filter(Boolean);
+  for (const domain of domains) {
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(domain)) throw new Error("EC2_OWNER_EMAIL_DOMAINS has an invalid domain: " + domain);
+  }
+  return [...new Set(domains)];
+}
+
+/** A normalized owner email, or null when the value is not an acceptable address. */
+export function normalizeOwnerEmail(value, domains = []) {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  if (email.length > 254 || !EMAIL.test(email) || email.includes("..")) return null;
+  if (domains.length && !domains.includes(email.slice(email.indexOf("@") + 1))) return null;
+  return email;
+}
 
 export class StaleLabelError extends Error {}
 
@@ -36,8 +55,8 @@ export function resolveEc2LabelTarget(input, configuration) {
   return { ...scope, accountId: input.accountId, resourceId: input.resourceId };
 }
 
-/** One bulk request: each item may change owner, lifecycle and (instances only) priority. */
-export function parseEc2LabelBatch(input, configuration) {
+/** One bulk request: each item may change owner, owner email, lifecycle and (instances only) priority. */
+export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [] } = {}) {
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > EC2_LABEL_BATCH_LIMIT) {
     throw new Error("Apply between 1 and " + EC2_LABEL_BATCH_LIMIT + " label changes at a time.");
   }
@@ -53,6 +72,13 @@ export function parseEc2LabelBatch(input, configuration) {
       if (item.owner !== null && (typeof item.owner !== "string" || !OWNER.test(item.owner.trim()))) throw new Error("Owners use up to 120 letters, numbers and common punctuation.");
       change.owner = item.owner === null ? null : item.owner.trim();
     }
+    if (Object.hasOwn(item, "ownerEmail")) {
+      const email = item.ownerEmail === null || item.ownerEmail === "" ? null : normalizeOwnerEmail(item.ownerEmail, ownerEmailDomains);
+      if (item.ownerEmail !== null && item.ownerEmail !== "" && !email) {
+        throw new Error(ownerEmailDomains.length ? "Owner emails must be valid addresses at " + ownerEmailDomains.join(" or ") + "." : "Owner emails must be valid email addresses.");
+      }
+      change.ownerEmail = email;
+    }
     if (Object.hasOwn(item, "lifecycle")) {
       if (item.lifecycle !== null && (typeof item.lifecycle !== "string" || !Object.hasOwn(EC2_LIFECYCLES, item.lifecycle))) throw new Error("Choose DELETE, Recheck in 6 months or Check with owner.");
       change.lifecycle = item.lifecycle;
@@ -66,7 +92,7 @@ export function parseEc2LabelBatch(input, configuration) {
     }
     if (!(item.revision === null || (typeof item.revision === "string" && REVISION.test(item.revision)))) throw new Error("Reload the resource before changing its labels.");
     change.revision = item.revision;
-    if (!["owner", "lifecycle", "priority"].some((field) => Object.hasOwn(change, field))) throw new Error("Each item needs at least one label change.");
+    if (!["owner", "ownerEmail", "lifecycle", "priority"].some((field) => Object.hasOwn(change, field))) throw new Error("Each item needs at least one label change.");
     return change;
   });
 }
@@ -88,25 +114,26 @@ export function createEc2LabelStore(collection, partition, { now = Date.now } = 
       const labels = new Map();
       for (let offset = 0; offset < rows.length; offset += 1000) {
         const ids = rows.slice(offset, offset + 1000).map((row) => labelKey(partition, row));
-        for await (const label of collection.find({ _id: { $in: ids } }, { projection: { owner: 1, lifecycle: 1, reviewAt: 1, revision: 1, updatedAt: 1 } })) {
-          labels.set(label._id, { owner: label.owner ?? null, lifecycle: label.lifecycle ?? null, reviewAt: label.reviewAt ?? null, revision: label.revision, updatedAt: label.updatedAt instanceof Date ? label.updatedAt.toISOString() : null });
+        for await (const label of collection.find({ _id: { $in: ids } }, { projection: { owner: 1, ownerEmail: 1, lifecycle: 1, reviewAt: 1, revision: 1, updatedAt: 1 } })) {
+          labels.set(label._id, { owner: label.owner ?? null, ownerEmail: label.ownerEmail ?? null, lifecycle: label.lifecycle ?? null, reviewAt: label.reviewAt ?? null, revision: label.revision, updatedAt: label.updatedAt instanceof Date ? label.updatedAt.toISOString() : null });
         }
       }
       return rows.map((row) => ({ ...row, workloadLabels: labels.get(labelKey(partition, row)) ?? null }));
     },
 
     /** Fields left undefined keep their stored value; a recheck label always restarts its six-month clock. */
-    async save({ target, owner, lifecycle, revision, subject }) {
+    async save({ target, owner, ownerEmail, lifecycle, revision, subject }) {
       const _id = labelKey(partition, target);
       const changes = { revision: randomUUID(), updatedBy: subject, updatedAt: new Date(now()) };
       if (owner !== undefined) changes.owner = owner;
+      if (ownerEmail !== undefined) changes.ownerEmail = ownerEmail;
       if (lifecycle !== undefined) {
         changes.lifecycle = lifecycle;
         changes.reviewAt = lifecycle === "recheck-6m" ? recheckDate(now()) : null;
       }
       let stored;
       if (revision === null) {
-        stored = { _id, owner: null, lifecycle: null, reviewAt: null, ...changes };
+        stored = { _id, owner: null, ownerEmail: null, lifecycle: null, reviewAt: null, ...changes };
         try { await collection.insertOne(stored); }
         catch (error) {
           if (error?.code === 11000) throw new StaleLabelError();
@@ -117,7 +144,7 @@ export function createEc2LabelStore(collection, partition, { now = Date.now } = 
         if (stored && Object.hasOwn(stored, "value") && Object.hasOwn(stored, "ok")) stored = stored.value;
         if (!stored) throw new StaleLabelError();
       }
-      return { owner: stored.owner ?? null, lifecycle: stored.lifecycle ?? null, reviewAt: stored.reviewAt ?? null, revision: stored.revision, updatedAt: changes.updatedAt.toISOString() };
+      return { owner: stored.owner ?? null, ownerEmail: stored.ownerEmail ?? null, lifecycle: stored.lifecycle ?? null, reviewAt: stored.reviewAt ?? null, revision: stored.revision, updatedAt: changes.updatedAt.toISOString() };
     },
   };
 }

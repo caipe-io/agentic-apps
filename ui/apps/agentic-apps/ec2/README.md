@@ -69,6 +69,7 @@ Without them the page still loads and lists the missing data per account.
 | `EC2_PRIORITY_MONGODB_DATABASE` | `ec2_dashboard` | Database for the `workload_priorities` collection |
 | `EC2_PRIORITY_ALLOWED_SUBJECTS` | Unset | Comma-separated, signed app JWT subjects allowed to edit priority and labels. Callers with a signed `is_admin` claim may edit without being listed |
 | `EC2_LABEL_WRITES_ENABLED` | `false` | Set `true` where the host grants `ec2:priority:write` (preview). The host signs that scope only on the save request, so the page cannot detect it on load; with this unset, labels show read-only and saves are refused |
+| `EC2_OWNER_EMAIL_DOMAINS` | Unset (any domain) | Comma-separated domains owner emails must use, for example `example.com`. Applies to saved owner emails and to owner labels or tags that are addresses |
 | `EC2_EDITOR_TEAMS` | Unset | Comma-separated Grid team slugs. Active members may edit labels and, where enabled, use power controls. Membership is read from Grid's `team_membership_sources` (by subject or email) and the team's `members` list, cached for 60 seconds. Requires `EC2_PRIORITY_MONGODB_URI`; the host must still sign the write or power scope |
 | `EC2_GRID_MONGODB_DATABASE` | `caipe` | Grid database that holds `teams` and `team_membership_sources`, on the same connection as `EC2_PRIORITY_MONGODB_URI` |
 
@@ -114,7 +115,7 @@ address bar records the tab (`#view=shutdown`) and, on Overview, the search (`#q
 | Tab | What it shows |
 |---|---|
 | **Overview** | Search, KPIs, AI waste recommendations, the resource table, bulk agent labeling, lifecycle and coverage. |
-| **Shutdown plan** | Running instances labeled **Non-essential**, slated to stop by `EC2_SHUTDOWN_STOP_DATE`. Copy the list grouped by owner, download CSV, and, where the caller may use power controls, stop a selection with one confirmation (type the count). Each stop uses the same audited prepare and confirm requests as a single Stop. Instances in accounts without dashboard stop are marked "Owner stops". The tab shows the count still running. |
+| **Shutdown plan** | Running instances labeled **Non-essential**, slated to stop by `EC2_SHUTDOWN_STOP_DATE`. Copy the list grouped by owner, download CSV, and, where the caller may use power controls, stop a selection with one confirmation (type the count). Each stop uses the same audited prepare and confirm requests as a single Stop. Instances in accounts without dashboard stop are marked "Owner stops". **Notify owners on Webex** (when `EC2_WEBEX_AGENT_ID` is set, for label editors) groups running instances by owner email, shows every message for review, then asks the host Webex agent, in the viewer's own session, to send each one as a direct message and reports a result per owner. The tab shows the count still running. |
 | **Costs & analytics** | Estimated monthly cost and counts by account, region, owner, family, type, state, priority, lifecycle, resource type, CPU architecture, GPU and OS; waste savings by rule; top spenders. Click a bar to search Overview. |
 | **GPU** | GPU instances by model with running and idle cost (average CPU under 5% or an idle finding). |
 | **All resources** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
@@ -137,6 +138,8 @@ shutdown plan counts and the selected resource as context.
 |---|---|---|
 | `EC2_SHUTDOWN_TITLE` | `Shutdown plan` | Tab heading, also used in the copied list |
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
+| `EC2_WEBEX_AGENT_ID` | Unset (hidden) | Host agent that sends owner notices as Webex direct messages, for example `agent-webex-agent` |
+| `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard included in owner notices |
 | `EC2_SHUTDOWN_RESUME_DATE` | Unset | `YYYY-MM-DD` after which resources may resume; must be after the stop date |
 
 ## Workload priority
