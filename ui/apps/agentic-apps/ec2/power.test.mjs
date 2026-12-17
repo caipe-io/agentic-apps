@@ -163,3 +163,12 @@ test("an explicit subject allowlist grants power without the admin claim", () =>
   assert.equal(canManageEc2Power({ subject: "sre-user", scopes, raw: {} }, { ...allowed, enabled: false }), false);
   assert.deepEqual(ec2PowerConfiguration({ EC2_POWER_ENABLED: "true", EC2_POWER_PROFILES: "primary", EC2_POWER_ROLE_NAME: "example-power", EC2_POWER_ALLOWED_SUBJECTS: " a, b ,a" }, configuration).subjects, ["a", "b"]);
 });
+
+test("team members marked by the server can prepare and confirm a stop", async () => {
+  const { power, changes } = fixture();
+  const member = { subject: "team-member", scopes: ["ec2:read", "ec2:power"], raw: {} };
+  await assert.rejects(power.prepare({ ...scope, action: "stop" }, member), /power access is required/);
+  const approval = await power.prepare({ ...scope, action: "stop" }, { ...member, teamMember: true });
+  await power.confirm(confirm(approval), { ...member, teamMember: true });
+  assert.equal(changes.length, 1);
+});

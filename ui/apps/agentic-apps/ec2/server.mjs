@@ -40,6 +40,9 @@ const editorTeams = parseEditorTeams(process.env.EC2_EDITOR_TEAMS);
 if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requires EC2_PRIORITY_MONGODB_URI to read Grid teams.");
 const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
 const shutdownSettings = ec2ShutdownConfiguration(process.env);
+// Label writes are on where the host grants ec2:priority:write (preview). The host signs that
+// scope only on the save request, so page loads cannot see it; this flag says the deployment allows writes.
+const labelWritesEnabled = process.env.EC2_LABEL_WRITES_ENABLED === "true";
 const powerSettings = ec2PowerConfiguration(process.env, configuration);
 const power = createEc2PowerRequests({ configuration, settings: powerSettings, inventory });
 const rebootSettings = ec2RebootConfiguration(process.env, configuration);
@@ -187,8 +190,9 @@ server.on("close", () => {
 });
 
 async function handlePowerRequest(request, response) {
-  const caller = request.caipeIdentity;
-  if (!canManageEc2Power(caller, powerSettings, await teamMembership.isMember(caller))) {
+  const teamMember = await teamMembership.isMember(request.caipeIdentity);
+  const caller = request.caipeIdentity && { ...request.caipeIdentity, teamMember };
+  if (!canManageEc2Power(caller, powerSettings, teamMember)) {
     sendJson(response, 403, { success: false, error: "Grid administrator access is required." });
     return;
   }
@@ -228,6 +232,10 @@ function hasJsonContentType(request) {
 
 async function handlePriorityRequest(request, response) {
   const identity = request.caipeIdentity;
+  if (!labelWritesEnabled) {
+    sendJson(response, 403, { success: false, error: "Labels are read-only in this environment." });
+    return;
+  }
   if (!canEditEc2Labels(identity, priorityEditors, await teamMembership.isMember(identity))) {
     sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
     return;
@@ -333,10 +341,9 @@ async function handleOverview(request, response, url) {
     ...snapshot, instances, volumes, addresses, proposals, labelStatus,
     rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys,
     powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
-    canEditLabels: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE) && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
-    canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember),
-    // Label writes exist only where the host signs the write scope (preview, not prod).
-    labelsWritable: Boolean(labels && request.caipeIdentity?.scopes?.includes(EC2_PRIORITY_WRITE_SCOPE)),
+    canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
+    canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
+    labelsWritable: Boolean(labels && labelWritesEnabled),
     editorTeams: teamMembership.slugs,
     viewer: { subject: request.caipeIdentity?.subject || null },
   } });
