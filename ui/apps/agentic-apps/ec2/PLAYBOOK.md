@@ -38,7 +38,7 @@ The dashboard opens **Can we stop these over the break?** with their instances:
 
 - **OK to stop**: the instance stays in the plan and is marked **OK to stop**, with who answered and when.
 - **Keep online**: the instance is relabeled **Essential** and leaves the plan. It is listed under
-  *kept online for the break* with who answered and the optional reason.
+  **Show → Owner overrides (kept online)** (or **View overrides**), with who answered (owner or editor), when, and the optional reason.
 
 A link only preselects an answer. Nothing is saved until the owner chooses **Save answers**, so link previews cannot answer for anyone.
 The server checks the signed-in email against each instance's owner email. Someone else's instance shows who owns it and cannot be answered.
