@@ -137,6 +137,9 @@ ${panels}
   <button type="button" class="primary" id="bulk-agents">${SPARK}Label with agents</button>
   <label class="sr-only" for="bulk-life">Set lifecycle on selected</label>
   <select id="bulk-life"><option value="">Set lifecycle…</option>${lifecycleOptions}</select>
+  <form class="bulk-email" id="bulk-email-form"><label class="sr-only" for="bulk-email">Owner email for selected</label>
+    <input id="bulk-email" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="owner@example.com">
+    <button type="submit" id="bulk-email-save">Set owner email</button></form>
   <button type="button" class="ghost" id="bulk-clear">Clear</button>
 </div>
 <dialog class="modal" id="run-dialog" aria-labelledby="run-title">
@@ -182,6 +185,7 @@ ${panels}
   <div class="d-body" id="detail-body"></div>
   <form class="d-foot" id="label-form">
     <label class="field">Owner<input id="label-owner" maxlength="120" autocomplete="off"></label>
+    <label class="field">Owner email<input id="label-owner-email" type="email" maxlength="254" autocomplete="off" spellcheck="false"></label>
     <label class="field" id="label-priority-field">Priority<select id="label-priority"><option value="">Unclassified</option>${priorityOptions}</select></label>
     <label class="field">Lifecycle<select id="label-life"><option value="">None</option>${lifecycleOptions}</select></label>
     <button class="primary" type="submit" id="label-save">Save labels</button>
@@ -271,14 +275,18 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
     const ownerKeys = data.ownerTagKeys.map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
     const tagOwner = (tags) => tags?.find((tag) => ownerKeys.includes(tag.key.toLowerCase().replace(/[^a-z0-9]/g, "")) && tag.value.trim())?.value.trim() || null;
+    const emailOf = (value) => { const email = ownerEmailOf(value); return email && emailAllowed(email) ? email : null; };
     const common = (row, type, resourceId, extra) => {
       const key = row.accountId + ":" + row.region + ":" + resourceId;
       const labels = row.workloadLabels || null;
       const labelOwner = labels?.owner || null;
       const owner = labelOwner || tagOwner(row.tags);
+      // A saved owner email wins; otherwise an owner label or owner tag that is itself an address.
+      const savedEmail = labels?.ownerEmail || null;
+      const ownerEmail = savedEmail || emailOf(owner);
       const list = (findings.get(key) || []).sort((a, b) => (b.savingsUsd || 0) - (a.savingsUsd || 0));
       return { key, type, resourceId, name: row.name || null, accountId: row.accountId, profile: row.profile, region: row.region, tags: row.tags || [],
-        owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null, lifecycle: labels?.lifecycle || null, reviewAt: labels?.reviewAt || null, labelRevision: labels?.revision || null,
+        owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null, ownerEmail, ownerEmailSource: savedEmail ? "label" : ownerEmail ? ownerSourceLabel(labelOwner) : null, lifecycle: labels?.lifecycle || null, reviewAt: labels?.reviewAt || null, labelRevision: labels?.revision || null,
         findings: list, savings: list.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0), ...extra };
     };
     const resources = [
@@ -295,6 +303,20 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     state.proposals = new Map(data.proposals.map((proposal) => [proposal.id, proposal]));
   }
 
+  function ownerEmailOf(value) {
+    const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+    return email.length <= 254 && /^[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email) && !email.includes("..") ? email : null;
+  }
+  function emailAllowed(email) {
+    const domains = configuration.ownerEmailDomains || [];
+    return !domains.length || domains.includes(email.slice(email.indexOf("@") + 1));
+  }
+  function ownerSourceLabel(labelOwner) { return labelOwner ? "owner label" : "AWS tag"; }
+  function emailError(email) {
+    const domains = configuration.ownerEmailDomains || [];
+    return "Enter a valid email address" + (domains.length ? " at " + domains.join(" or ") : "") + ".";
+  }
+
   // ---------- Search ----------
   const SUGGESTIONS = ["idle", "waste over $100", "no owner", "stopped over 30 days", "unattached volumes", "lifecycle delete", "gpu"];
   function parseQuery(raw) {
@@ -302,6 +324,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     let q = " " + raw.toLowerCase().trim() + " ";
     const take = (pattern, fn) => { q = q.replace(pattern, (...match) => { fn(...match); return " "; }); };
     take(/\b(?:waste|savings?)\s*(?:over|above|>|more than)\s*\$?(\d+(?:\.\d+)?)/g, (_, amount) => { parsed.minWaste = Number(amount); });
+    // Before "owner …" so "no owner email" is not read as owner "email".
+    take(/\b(?:no|without|missing)\s+(?:owner\s+)?e-?mails?\b/g, () => parsed.flags.add("noEmail"));
     take(/\b(?:owned by|owner[:=]?)\s+([\w.@+-]+)/g, (_, owner) => { parsed.owner = owner; });
     take(/\b(?:no|without|missing)\s+owners?\b|\bunowned\b/g, () => parsed.flags.add("noOwner"));
     take(/\b(?:no|without|missing)\s+priority\b|\bunclassified\b/g, () => parsed.flags.add("noPriority"));
@@ -332,7 +356,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     parsed.accounts.forEach((value) => add("account " + accountLabel.get(value)));
     parsed.priorities.forEach((value) => add("priority " + PRIORITIES[value]));
     parsed.lifecycles.forEach((value) => add("lifecycle " + LIFECYCLES[value]));
-    const flagLabels = { noOwner: "no owner", noPriority: "no priority", noLifecycle: "no lifecycle", idle: "idle", oversized: "oversized", waste: "has waste", gpu: "GPU", stoppedLong: "stopped 30+ days" };
+    const flagLabels = { noOwner: "no owner", noEmail: "no owner email", noPriority: "no priority", noLifecycle: "no lifecycle", idle: "idle", oversized: "oversized", waste: "has waste", gpu: "GPU", stoppedLong: "stopped 30+ days" };
     parsed.flags.forEach((flag) => add(flagLabels[flag]));
     if (parsed.minWaste !== null) add("savings ≥ " + money(parsed.minWaste));
     if (parsed.owner) add("owner " + parsed.owner);
@@ -341,7 +365,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
   const textIndex = new WeakMap();
   function haystack(resource) {
-    if (!textIndex.has(resource)) textIndex.set(resource, [resource.resourceId, resource.name, resource.owner, resource.instanceType, resource.platform, resource.region, accountLabel.get(resource.profile), resource.accountId, ...resource.tags.flatMap((tag) => [tag.key, tag.value])].filter(Boolean).join(" ").toLowerCase());
+    if (!textIndex.has(resource)) textIndex.set(resource, [resource.resourceId, resource.name, resource.owner, resource.ownerEmail, resource.instanceType, resource.platform, resource.region, accountLabel.get(resource.profile), resource.accountId, ...resource.tags.flatMap((tag) => [tag.key, tag.value])].filter(Boolean).join(" ").toLowerCase());
     return textIndex.get(resource);
   }
   function matches(resource, parsed) {
@@ -355,6 +379,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const kinds = new Set(resource.findings.map((finding) => finding.kind));
     for (const flag of parsed.flags) {
       if (flag === "noOwner" && resource.owner) return false;
+      if (flag === "noEmail" && resource.ownerEmail) return false;
       if (flag === "noPriority" && (resource.type !== "ec2-instance" || resource.priority)) return false;
       if (flag === "noLifecycle" && resource.lifecycle) return false;
       if (flag === "idle" && !kinds.has("idle")) return false;
@@ -521,7 +546,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         h("td", {}, h("input", { type: "checkbox", checked: selected, "aria-label": "Select " + (resource.name || resource.resourceId), onchange: (event) => { if (event.target.checked) state.selected.add(resource.key); else state.selected.delete(resource.key); render(); } })),
         h("th", { scope: "row" }, h("div", { class: "rname" }, h("button", { type: "button", onclick: () => openDetail(resource), text: resource.name || resource.resourceId }),
           h("span", { class: "meta", text: [TYPE_LABEL[resource.type], resource.instanceType || (resource.sizeGiB ? resource.sizeGiB + " GiB " + resource.volumeType : null), accountLabel.get(resource.profile), resource.region].filter(Boolean).join(" · ") }), stateBadge(resource))),
-        h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner ? h("span", { text: resource.owner }) : h("span", { class: "flag", text: "⚑ No owner" }), resource.owner ? h("span", { class: "meta", text: resource.ownerSource === "label" ? "Label" : "AWS tag" }) : null)),
+        h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner ? h("span", { text: resource.owner }) : h("span", { class: "flag", text: "⚑ No owner" }), resource.owner ? h("span", { class: "meta", text: resource.ownerSource === "label" ? "Label" : "AWS tag" }) : null,
+          resource.ownerEmail && resource.ownerEmail !== resource.owner ? h("span", { class: "meta", text: resource.ownerEmail }) : null)),
         h("td", { "data-label": "Labels" }, h("div", { class: "tags-cell" }, priorityBadge(resource), lifecycleBadge(resource))),
         h("td", { "data-label": "CPU" }, resource.type === "ec2-instance" ? (resource.state === "running" ? sparkline(resource.usage) : h("span", { class: "faint", text: "Not running" })) : h("span", { class: "faint", text: "—" })),
         h("td", { "data-label": "Cost" }, h("div", { class: "cost-cell" }, h("span", { class: "num", text: resource.monthly === null ? "Unpriced" : money(resource.monthly) }), resource.savings ? h("span", { class: "save num", text: "save " + money(resource.savings) }) : null)),
@@ -568,6 +594,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("bulkbar").hidden = count === 0;
     $("bulk-count").textContent = count + " selected";
     $("bulk-life").disabled = !state.data.canEditLabels;
+    $("bulk-email").disabled = $("bulk-email-save").disabled = !state.data.canEditLabels;
   }
   function renderScan() {
     const data = state.data;
@@ -625,6 +652,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("detail-title").textContent = resource.name || resource.resourceId;
     $("detail-id").textContent = resource.resourceId + " · account " + resource.accountId;
     const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
+      ["Owner email", resource.ownerEmail ? resource.ownerEmail + (resource.ownerEmailSource === "label" ? "" : " (from " + resource.ownerEmailSource + ")") : "None"],
       resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
       resource.platform ? ["Platform", [resource.platform, resource.osVersion].filter(Boolean).join(" · ")] : null,
       resource.sizeGiB ? ["Volume", resource.sizeGiB + " GiB " + resource.volumeType] : null,
@@ -645,11 +673,13 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("detail-body").replaceChildren(...body);
     $("label-owner").value = resource.ownerSource === "label" ? resource.owner : "";
     $("label-owner").placeholder = resource.ownerSource === "tag" ? resource.owner + " (from AWS tag)" : "Team or person";
+    $("label-owner-email").value = resource.ownerEmailSource === "label" ? resource.ownerEmail : "";
+    $("label-owner-email").placeholder = resource.ownerEmail && resource.ownerEmailSource !== "label" ? resource.ownerEmail + " (from " + resource.ownerEmailSource + ")" : "owner@example.com";
     $("label-priority-field").hidden = resource.type !== "ec2-instance";
     $("label-priority").value = resource.priority || "";
     $("label-life").value = resource.lifecycle || "";
     const editable = state.data.canEditLabels;
-    for (const id of ["label-owner", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
+    for (const id of ["label-owner", "label-owner-email", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
     $("label-status").classList.toggle("notice", !editable);
     $("label-status").textContent = editable ? "" : labelReadOnlyReason();
     if (!$("detail").open) $("detail").showModal();
@@ -661,9 +691,13 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const item = itemFor(resource);
     const owner = $("label-owner").value.trim();
     if ((owner || null) !== (resource.ownerSource === "label" ? resource.owner : null)) item.owner = owner || null;
+    const rawEmail = $("label-owner-email").value.trim();
+    const email = rawEmail ? ownerEmailOf(rawEmail) : null;
+    if (rawEmail && !(email && emailAllowed(email))) { $("label-status").textContent = emailError(); $("label-owner-email").focus(); return; }
+    if ((email || null) !== (resource.ownerEmailSource === "label" ? resource.ownerEmail : null)) item.ownerEmail = email || null;
     if (($("label-life").value || null) !== resource.lifecycle) item.lifecycle = $("label-life").value || null;
     if (resource.type === "ec2-instance" && ($("label-priority").value || null) !== resource.priority) Object.assign(item, { priority: $("label-priority").value || null, priorityRevision: resource.priorityRevision });
-    if (!["owner", "lifecycle", "priority"].some((key) => Object.hasOwn(item, key))) { $("label-status").textContent = "Nothing changed."; return; }
+    if (!["owner", "ownerEmail", "lifecycle", "priority"].some((key) => Object.hasOwn(item, key))) { $("label-status").textContent = "Nothing changed."; return; }
     if (item.priority === null && !resource.priorityRevision) delete item.priority;
     $("label-save").disabled = true; $("label-status").textContent = "Saving…";
     const [result] = await saveLabels([item]);
@@ -693,6 +727,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         Object.assign(resource, { lifecycle: result.labels.lifecycle, reviewAt: result.labels.reviewAt, labelRevision: result.labels.revision });
         if (result.labels.owner) Object.assign(resource, { owner: result.labels.owner, ownerSource: "label" });
         else if (resource.ownerSource === "label") Object.assign(resource, { owner: null, ownerSource: null });
+        const derived = ownerEmailOf(resource.owner);
+        const fallback = derived && emailAllowed(derived) ? derived : null;
+        Object.assign(resource, result.labels.ownerEmail
+          ? { ownerEmail: result.labels.ownerEmail, ownerEmailSource: "label" }
+          : { ownerEmail: fallback, ownerEmailSource: fallback ? ownerSourceLabel(resource.ownerSource === "label" ? resource.owner : null) : null });
       }
       if (Object.hasOwn(result, "priority")) Object.assign(resource, { priority: result.priority?.value || null, priorityRevision: result.priority?.revision || null });
       textIndex.delete(resource);
@@ -708,6 +747,20 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const failed = results.filter((result) => result.error);
     toast("Set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources" + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
     activity("Labeling agent", "set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources.");
+    render();
+  });
+  $("bulk-email-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const email = ownerEmailOf($("bulk-email").value);
+    if (!email || !emailAllowed(email)) { toast(emailError()); $("bulk-email").focus(); return; }
+    const items = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean).map((resource) => ({ ...itemFor(resource), ownerEmail: email }));
+    $("bulk-email-save").disabled = true;
+    const results = await saveLabels(items);
+    $("bulk-email-save").disabled = false;
+    const failed = results.filter((result) => result.error);
+    if (!failed.length) $("bulk-email").value = "";
+    toast("Set owner email on " + (results.length - failed.length) + " resources" + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
+    activity("You", "set owner email " + email + " on " + (results.length - failed.length) + " resources.");
     render();
   });
   $("bulk-clear").addEventListener("click", () => { state.selected.clear(); render(); });
@@ -1003,6 +1056,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
       canEditLabels: () => Boolean(state.data?.canEditLabels), canManagePower: () => Boolean(state.data?.canManagePower),
+      canNotifyOwners: () => Boolean(state.data?.canNotifyOwners),
     };
     try { module.init(ctx); }
     catch (error) { console.error("[ec2] view failed to start", module.id, error); root.replaceChildren(h("p", { class: "muted", text: "This view could not load. Reload the page to try again." })); }
@@ -1153,6 +1207,7 @@ tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody
 .empty-state{padding:30px;text-align:center;color:var(--muted)}
 @container (width < 760px){table,thead,tbody,tr,th,td{display:block}thead{display:none}tbody tr{padding:10px 14px;border-bottom:1px solid var(--line)}tbody th,tbody td{border:0;padding:4px 0;width:auto}tbody td[data-label]::before{content:attr(data-label) " · ";color:var(--faint);font-size:12px}tbody td:first-child{float:right}.row-actions{justify-content:flex-start}}
 .accounts{display:grid;gap:8px}.accounts li{display:grid;grid-template-columns:22px 1fr;gap:4px 8px;font-size:13px;align-items:start}.warnline{grid-column:2;color:light-dark(#8a5a00,#ffd98a)}
+.bulk-email{display:flex;gap:6px;align-items:center}.bulk-email input{width:min(15rem,40vw)}
 .bulkbar{position:fixed;left:50%;bottom:18px;translate:-50% 0;z-index:6;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 10px 9px 16px;border-radius:14px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 18px 50px -10px rgb(0 0 0/.45);max-width:calc(100vw - 24px)}
 .feed{display:grid;gap:2px;padding:0 8px 10px}.feed li{display:grid;grid-template-columns:28px 1fr;gap:9px;padding:8px;border-radius:9px}.feed li:first-child{background:var(--accent-wash)}
 .avatar{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:11px;font-weight:800;color:var(--on-accent,#04201c);background:var(--accent)}.feed p{font-size:12.5px}.feed time{font-size:11px;color:var(--faint)}

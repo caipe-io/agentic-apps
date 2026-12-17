@@ -10,7 +10,7 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
-import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBatch, resourceKind, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBatch, parseOwnerEmailDomains, resourceKind, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
@@ -40,6 +40,12 @@ const editorTeams = parseEditorTeams(process.env.EC2_EDITOR_TEAMS);
 if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requires EC2_PRIORITY_MONGODB_URI to read Grid teams.");
 const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
 const shutdownSettings = ec2ShutdownConfiguration(process.env);
+const ownerEmailDomains = parseOwnerEmailDomains(process.env.EC2_OWNER_EMAIL_DOMAINS);
+// Owner notices are sent by the host's Webex agent in the viewer's own session; empty hides the action.
+const webexAgentId = String(process.env.EC2_WEBEX_AGENT_ID || "").trim();
+if (webexAgentId && !/^[a-z0-9][a-z0-9-]{0,127}$/.test(webexAgentId)) throw new Error("EC2_WEBEX_AGENT_ID must be an agent ID such as agent-webex-agent.");
+const dashboardUrl = String(process.env.EC2_DASHBOARD_URL || "").trim();
+if (dashboardUrl && !/^https:\/\/[^\s"'<>]+$/.test(dashboardUrl)) throw new Error("EC2_DASHBOARD_URL must be an https URL.");
 // Label writes are on where the host grants ec2:priority:write (preview). The host signs that
 // scope only on the save request, so page loads cannot see it; this flag says the deployment allows writes.
 const labelWritesEnabled = process.env.EC2_LABEL_WRITES_ENABLED === "true";
@@ -170,6 +176,7 @@ const server = createServer(async (request, response) => {
       regions: configuration.regions, agentId: configuration.agentId,
       powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
       labelsEnabled: Boolean(labels), resourceExplorer: Boolean(explorerScope), shutdown: shutdownSettings,
+      ownerEmailDomains, notifications: { webexAgentId: webexAgentId || null, dashboardUrl: dashboardUrl || null },
     } }));
   } else {
     sendJson(response, 404, { error: "not_found" });
@@ -292,7 +299,7 @@ async function handlePriorityRequest(request, response) {
 async function saveLabelBatch(input, identity, response) {
   if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
   let changes;
-  try { changes = parseEc2LabelBatch(input, configuration); }
+  try { changes = parseEc2LabelBatch(input, configuration, { ownerEmailDomains }); }
   catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
   const results = [];
   for (const change of changes) {
@@ -300,8 +307,8 @@ async function saveLabelBatch(input, identity, response) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
     if (!fleet.hasResource(target)) { results.push({ ...result, error: "The resource is not in the latest scan of this account and region." }); continue; }
     try {
-      if (Object.hasOwn(change, "owner") || Object.hasOwn(change, "lifecycle")) {
-        result.labels = await labels.save({ target, owner: change.owner, lifecycle: change.lifecycle, revision: change.revision, subject: identity.subject });
+      if (["owner", "ownerEmail", "lifecycle"].some((field) => Object.hasOwn(change, field))) {
+        result.labels = await labels.save({ target, owner: change.owner, ownerEmail: change.ownerEmail, lifecycle: change.lifecycle, revision: change.revision, subject: identity.subject });
       }
       if (Object.hasOwn(change, "priority") && resourceKind(target.resourceId) === "instance") {
         result.priority = await priorities.save({ target: { ...target, instanceId: target.resourceId }, priority: change.priority, revision: change.priorityRevision, subject: identity.subject });
@@ -344,8 +351,10 @@ async function handleOverview(request, response, url) {
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
     labelsWritable: Boolean(labels && labelWritesEnabled),
+    // Same people who may edit labels (admins, listed editors, editor teams); independent of label writes.
+    canNotifyOwners: Boolean(webexAgentId && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     editorTeams: teamMembership.slugs,
-    viewer: { subject: request.caipeIdentity?.subject || null },
+    viewer: { subject: request.caipeIdentity?.subject || null, email: typeof request.caipeIdentity?.email === "string" ? request.caipeIdentity.email : null },
   } });
 }
 
