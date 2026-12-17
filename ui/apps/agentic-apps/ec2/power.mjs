@@ -29,11 +29,14 @@ export function ec2PowerConfiguration(env, configuration) {
 }
 
 /** Grid administrators, subjects named in EC2_POWER_ALLOWED_SUBJECTS, or members of the configured Grid teams, with the host-granted power scope. */
-export function canManageEc2Power(identity, settings, teamMember = false) {
+// The host signs ec2:power only on power requests, not on page loads. Pass
+// { requireScope: false } to decide whether to show the controls; every power
+// request still requires the signed scope.
+export function canManageEc2Power(identity, settings, teamMember = false, { requireScope = true } = {}) {
   const allowed = identity?.raw?.is_admin === true || teamMember === true ||
     Boolean(identity?.subject && settings.subjects?.includes(identity.subject));
   return Boolean(settings.enabled && identity?.subject && allowed &&
-    identity.scopes?.includes("ec2:read") && identity.scopes.includes(EC2_POWER_SCOPE));
+    identity.scopes?.includes("ec2:read") && (!requireScope || identity.scopes.includes(EC2_POWER_SCOPE)));
 }
 
 export function ec2PowerSessionPolicy(scope, action, partition, priority) {
@@ -72,7 +75,7 @@ export function createEc2PowerRequests({
   const approvals = new Map();
   const operations = new Map();
   function authorize(identity) {
-    if (!canManageEc2Power(identity, settings)) throw new Ec2PowerError("Instance power access is required.");
+    if (!canManageEc2Power(identity, settings, identity?.teamMember === true)) throw new Ec2PowerError("Instance power access is required.");
   }
 
   async function readTarget(clients, scope) {

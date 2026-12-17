@@ -102,3 +102,12 @@ test("team members may edit labels and use power controls, still only with the s
   assert.equal(canManageEc2Power({ ...member, scopes: ["ec2:read"] }, settings, true), false);
   assert.equal(canManageEc2Power({ ...member, scopes: powerScopes }, { ...settings, enabled: false }, true), false);
 });
+
+test("page loads show power controls without the power scope; power requests still need it", () => {
+  const settings = { enabled: true, subjects: [] };
+  const pageLoad = { subject: "sub-1", scopes: ["ec2:read"], raw: {} };
+  assert.equal(canManageEc2Power(pageLoad, settings, true, { requireScope: false }), true);
+  assert.equal(canManageEc2Power(pageLoad, settings, false, { requireScope: false }), false);
+  assert.equal(canManageEc2Power(pageLoad, settings, true), false);
+  assert.equal(canManageEc2Power({ ...pageLoad, scopes: [] }, settings, true, { requireScope: false }), false);
+});
