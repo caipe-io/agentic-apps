@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, parseEc2LabelBatch, parseKeepOnline, parseOwnerEmailDomains, recheckDate, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, aliasTagEmail, parseEc2LabelBatch, parseNoticeSent, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerReply, recheckDate, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 
 const configuration = { accounts: [{ profile: "primary", accountId: "111111111111" }], regions: ["us-east-1"] };
 const base = { profile: "primary", accountId: "111111111111", region: "us-east-1", revision: null };
@@ -119,35 +119,59 @@ test("the label store saves and lists owner emails without touching other fields
   assert.equal(row.workloadLabels.ownerEmail, "jane@example.com");
 });
 
-test("the owner email comes from the saved email, then an owner label or tag that is an allowed address", () => {
+test("the owner email comes from the saved email, an owner label, CiscoMailAlias, then an owner tag", () => {
   const keys = ["Owner", "owner_email"];
+  const alias = ["CiscoMailAlias"];
   const tags = [{ key: "OWNER-EMAIL", value: "Tag.Owner@Example.com" }];
-  assert.equal(resourceOwnerEmail({ ownerEmail: "saved@example.com", owner: "label@example.com" }, tags, keys), "saved@example.com");
-  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Label@Example.com" }, tags, keys), "label@example.com");
-  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, tags, keys), null, "an owner label that is not an address hides the tag");
+  const withAlias = [...tags, { key: "CiscoMailAlias", value: " JDoe " }];
+  assert.equal(resourceOwnerEmail({ ownerEmail: "saved@example.com", owner: "label@example.com" }, withAlias, keys, [], alias), "saved@example.com");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Label@Example.com" }, withAlias, keys, ["example.com"], alias), "label@example.com");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, withAlias, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag names a person even when the owner label is a team");
+  assert.equal(resourceOwnerEmail(null, withAlias, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag wins over an owner tag");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, tags, keys, [], alias), null, "an owner label that is not an address hides the owner tag");
   assert.equal(resourceOwnerEmail(null, tags, keys), "tag.owner@example.com");
   assert.equal(resourceOwnerEmail(null, tags, keys, ["cisco.com"]), null);
   assert.equal(resourceOwnerEmail(null, [], keys), null);
 });
 
-test("keep-online requests take instances only, once each, with a short plain reason", () => {
-  const item = { profile: "primary", accountId: "111111111111", region: "us-east-1", resourceId: "i-0123456789abcdef0" };
-  const parsed = parseKeepOnline({ items: [item], reason: "  demo on\nDec 28  " }, configuration);
-  assert.equal(parsed.targets[0].resourceId, "i-0123456789abcdef0");
-  assert.equal(parsed.reason, "demo on Dec 28");
-  assert.equal(parseKeepOnline({ items: [item], reason: "" }, configuration).reason, null);
-  for (const input of [
-    { items: [] },
-    { items: [item, item] },
-    { items: [{ ...item, resourceId: "vol-0123456789abcdef0" }] },
-    { items: [{ ...item, accountId: "222222222222" }] },
-    { items: [item], reason: "x".repeat(201) },
-    { items: [item], reason: 42 },
-    { items: Array.from({ length: 26 }, (_, index) => ({ ...item, resourceId: "i-" + index.toString(16).padStart(17, "0") })) },
-  ]) assert.throws(() => parseKeepOnline(input, configuration));
+test("CiscoMailAlias tags become addresses at the first allowed domain", () => {
+  assert.deepEqual(parseOwnerAliasTagKeys(undefined), ["CiscoMailAlias"]);
+  assert.deepEqual(parseOwnerAliasTagKeys(""), []);
+  assert.deepEqual(parseOwnerAliasTagKeys("CiscoMailAlias, mail_alias,CiscoMailAlias"), ["CiscoMailAlias", "mail_alias"]);
+  assert.throws(() => parseOwnerAliasTagKeys(Array.from({ length: 9 }, (_, index) => "k" + index).join(",")));
+  const tag = (value) => [{ key: "ciscomailalias", value }];
+  assert.equal(aliasTagEmail(tag("jdoe"), ["CiscoMailAlias"], ["cisco.com", "example.com"]), "jdoe@cisco.com");
+  assert.equal(aliasTagEmail(tag("JDoe@Cisco.com"), ["CiscoMailAlias"], ["cisco.com"]), "jdoe@cisco.com");
+  assert.equal(aliasTagEmail(tag("jdoe@gmail.com"), ["CiscoMailAlias"], ["cisco.com"]), null);
+  assert.equal(aliasTagEmail(tag("jdoe"), ["CiscoMailAlias"], []), null, "a bare alias needs a domain");
+  assert.equal(aliasTagEmail(tag("j doe; rm"), ["CiscoMailAlias"], ["cisco.com"]), null);
+  assert.equal(aliasTagEmail(tag("jdoe"), [], ["cisco.com"]), null);
 });
 
-test("keeping an instance online records who and why without touching other labels", async () => {
+test("owner replies take instances only, once each, OK to stop or keep online, with a short plain reason", () => {
+  const item = { profile: "primary", accountId: "111111111111", region: "us-east-1", resourceId: "i-0123456789abcdef0" };
+  const parsed = parseOwnerReply({ kind: "owner-reply", items: [{ ...item, decision: "stop" }], reason: "  demo on\nDec 28  " }, configuration);
+  assert.equal(parsed.replies[0].target.resourceId, "i-0123456789abcdef0");
+  assert.equal(parsed.replies[0].decision, "stop");
+  assert.equal(parsed.reason, "demo on Dec 28");
+  assert.equal(parseOwnerReply({ kind: "keep-online", items: [item] }, configuration).replies[0].decision, "keep", "older keep-online links still mean keep");
+  assert.equal(parseOwnerReply({ kind: "owner-reply", items: [{ ...item, decision: "keep" }], reason: "" }, configuration).reason, null);
+  for (const input of [
+    { kind: "owner-reply", items: [] },
+    { kind: "owner-reply", items: [item] },
+    { kind: "owner-reply", items: [{ ...item, decision: "delete" }] },
+    { kind: "owner-reply", items: [{ ...item, decision: "stop" }, { ...item, decision: "keep" }] },
+    { kind: "owner-reply", items: [{ ...item, resourceId: "vol-0123456789abcdef0", decision: "stop" }] },
+    { kind: "owner-reply", items: [{ ...item, accountId: "222222222222", decision: "stop" }] },
+    { kind: "owner-reply", items: [{ ...item, decision: "stop" }], reason: "x".repeat(201) },
+    { kind: "owner-reply", items: [{ ...item, decision: "stop" }], reason: 42 },
+    { kind: "owner-reply", items: Array.from({ length: 26 }, (_, index) => ({ ...item, decision: "stop", resourceId: "i-" + index.toString(16).padStart(17, "0") })) },
+  ]) assert.throws(() => parseOwnerReply(input, configuration));
+  assert.equal(parseNoticeSent({ items: [item] }, configuration)[0].resourceId, "i-0123456789abcdef0");
+  assert.throws(() => parseNoticeSent({ items: [{ ...item, resourceId: "vol-0123456789abcdef0" }] }, configuration));
+});
+
+test("replies and notices are recorded without touching other labels", async () => {
   const docs = new Map();
   const collection = {
     async insertOne(doc) { docs.set(doc._id, { ...doc }); },
@@ -162,15 +186,23 @@ test("keeping an instance online records who and why without touching other labe
   const store = createEc2LabelStore(collection, "aws", { now: () => Date.parse("2026-12-18T09:00:00Z") });
   const target = { accountId: "111111111111", region: "us-east-1", resourceId: "i-0123456789abcdef0" };
   const saved = await store.save({ target, owner: "Jane", revision: null, subject: "editor" });
-  const kept = await store.keepOnline({ target, by: "jane@example.com", reason: "demo", subject: "jane" });
-  assert.deepEqual(kept, { by: "jane@example.com", reason: "demo", at: "2026-12-18T09:00:00.000Z" });
+  const notice = await store.recordNotice({ target, by: "lead@example.com", subject: "lead" });
+  const reply = await store.recordReply({ target, decision: "stop", by: "jane@example.com", reason: null, subject: "jane" });
+  assert.deepEqual(notice, { by: "lead@example.com", at: "2026-12-18T09:00:00.000Z" });
+  assert.deepEqual(reply, { decision: "stop", by: "jane@example.com", reason: null, at: "2026-12-18T09:00:00.000Z" });
   const [row] = await store.list([target]);
   assert.equal(row.workloadLabels.owner, "Jane");
-  assert.equal(row.workloadLabels.revision, saved.revision, "keeping online does not invalidate an editor's open form");
-  assert.deepEqual(row.workloadLabels.keptOnline, kept);
+  assert.equal(row.workloadLabels.revision, saved.revision, "replies do not invalidate an editor's open form");
+  assert.deepEqual(row.workloadLabels.ownerReply, reply);
+  assert.deepEqual(row.workloadLabels.notice, notice);
   const fresh = { ...target, resourceId: "i-0123456789abcdef1" };
-  await store.keepOnline({ target: fresh, by: "jane@example.com", reason: null, subject: "jane" });
+  await store.recordReply({ target: fresh, decision: "keep", by: "jane@example.com", reason: "demo", subject: "jane" });
   const [created] = await store.list([fresh]);
   assert.equal(created.workloadLabels.owner, null);
+  assert.equal(created.workloadLabels.ownerReply.decision, "keep");
   assert.match(created.workloadLabels.revision, /^[a-f0-9-]{36}$/);
+  const legacy = { ...target, resourceId: "i-0123456789abcdef2" };
+  docs.set("aws:111111111111:us-east-1:i-0123456789abcdef2", { _id: "aws:111111111111:us-east-1:i-0123456789abcdef2", revision: "r", keptOnline: { by: "jane@example.com", reason: null, at: "2026-12-17T00:00:00.000Z" } });
+  const [old] = await store.list([legacy]);
+  assert.deepEqual(old.workloadLabels.ownerReply, { decision: "keep", by: "jane@example.com", reason: null, at: "2026-12-17T00:00:00.000Z" }, "answers saved by the first keep-online release still count");
 });

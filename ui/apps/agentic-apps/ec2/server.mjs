@@ -10,7 +10,7 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
-import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseKeepOnline, parseOwnerEmailDomains, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseNoticeSent, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerReply, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
@@ -41,6 +41,8 @@ if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requ
 const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
 const shutdownSettings = ec2ShutdownConfiguration(process.env);
 const ownerEmailDomains = parseOwnerEmailDomains(process.env.EC2_OWNER_EMAIL_DOMAINS);
+// Tags such as CiscoMailAlias hold the owner's mail alias; "jdoe" becomes jdoe@<first owner email domain>.
+const ownerAliasTagKeys = parseOwnerAliasTagKeys(process.env.EC2_OWNER_ALIAS_TAG_KEYS);
 // Owner notices are sent by the host's Webex agent in the viewer's own session; empty hides the action.
 const webexAgentId = String(process.env.EC2_WEBEX_AGENT_ID || "").trim();
 if (webexAgentId && !/^[a-z0-9][a-z0-9-]{0,127}$/.test(webexAgentId)) throw new Error("EC2_WEBEX_AGENT_ID must be an agent ID such as agent-webex-agent.");
@@ -256,12 +258,16 @@ async function handlePriorityRequest(request, response) {
   try {
     const input = await readJsonBody(request, 65_536);
     // Owners may take their own instances off the shutdown plan; every other change needs an editor.
-    if (input.kind === "keep-online") {
-      await keepOnline(input, identity, editor, response);
+    if (input.kind === "owner-reply" || input.kind === "keep-online") {
+      await ownerReply(input, identity, editor, response);
       return;
     }
     if (!editor) {
       sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
+      return;
+    }
+    if (input.kind === "notice-sent") {
+      await recordNotices(input, identity, response);
       return;
     }
     if (input.kind === "capability") {
@@ -302,39 +308,57 @@ async function handlePriorityRequest(request, response) {
 }
 
 /**
- * Keep-online links in owner notices land here. The caller's signed Grid email must match the
- * instance's owner email (saved label, or an owner label or tag that is an allowed address);
- * editors may act for anyone. Each Non-essential instance becomes Essential and the record says
- * who kept it online and why.
+ * Owner answers from the links in shutdown notices: "stop" (OK to stop) or "keep" (keep online).
+ * The caller's signed Grid email must match the instance's owner email (saved email, owner label,
+ * CiscoMailAlias tag or owner tag); editors may answer for anyone. "keep" relabels a Non-essential
+ * instance Essential so it leaves the plan; "stop" leaves it in the plan, marked confirmed.
  */
-async function keepOnline(input, identity, editor, response) {
+async function ownerReply(input, identity, editor, response) {
   if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
   const email = normalizeOwnerEmail(identity?.email);
   if (!email && !editor) { sendJson(response, 403, { success: false, error: "Your Grid sign-in has no email address, so ownership cannot be checked." }); return; }
   let request;
-  try { request = parseKeepOnline(input, configuration); }
+  try { request = parseOwnerReply(input, configuration); }
   catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
   const results = [];
-  for (const target of request.targets) {
-    const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
+  for (const { target, decision } of request.replies) {
+    const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId, decision };
     const row = fleet.findInstance(target);
     if (!row) { results.push({ ...result, error: "The instance is not in the latest scan of this account and region." }); continue; }
     try {
       const [withPriority] = await priorities.list([row]);
       const [withLabels] = await labels.list([{ ...row, resourceId: target.resourceId }]);
-      const owner = resourceOwnerEmail(withLabels.workloadLabels, row.tags, configuration.ownerTagKeys, ownerEmailDomains);
-      if (!editor && owner !== email) { results.push({ ...result, error: owner ? "Only the owner, " + owner + ", or an editor can keep this instance online." : "This instance has no owner email. Ask an editor to keep it online." }); continue; }
+      const owner = resourceOwnerEmail(withLabels.workloadLabels, row.tags, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys);
+      if (!editor && owner !== email) { results.push({ ...result, error: owner ? "Only the owner, " + owner + ", or an editor can answer for this instance." : "This instance has no owner email. Ask an editor." }); continue; }
       const current = withPriority.workloadPriority;
       if (current?.value !== "non-essential") { results.push({ ...result, unchanged: true, priority: current ?? null }); continue; }
-      result.priority = await priorities.save({ target: { ...target, instanceId: target.resourceId }, priority: "essential", revision: current.revision, subject: identity.subject });
-      result.keptOnline = await labels.keepOnline({ target, by: email || identity.subject, reason: request.reason, subject: identity.subject });
+      if (decision === "keep") result.priority = await priorities.save({ target: { ...target, instanceId: target.resourceId }, priority: "essential", revision: current.revision, subject: identity.subject });
+      result.ownerReply = await labels.recordReply({ target, decision, by: email || identity.subject, reason: request.reason, subject: identity.subject });
     } catch (error) {
-      if (!(error instanceof StalePriorityError)) console.warn("[ec2-keep-online] Save failed", { error: error?.name || "Error" });
-      result.error = error instanceof StalePriorityError ? "Someone else changed this instance. Reload and try again." : "Could not keep this instance online. Try again.";
+      if (!(error instanceof StalePriorityError)) console.warn("[ec2-owner-reply] Save failed", { error: error?.name || "Error" });
+      result.error = error instanceof StalePriorityError ? "Someone else changed this instance. Reload and try again." : "Could not save this answer. Try again.";
     }
     results.push(result);
   }
-  console.info("[ec2-keep-online] Owner kept instances online", { subject: identity.subject, decisionId: identity.decisionId, editor, kept: results.filter((item) => item.keptOnline).length, failed: results.filter((item) => item.error).length });
+  const saved = results.filter((item) => item.ownerReply);
+  console.info("[ec2-owner-reply] Shutdown answers saved", { subject: identity.subject, decisionId: identity.decisionId, editor, stop: saved.filter((item) => item.decision === "stop").length, keep: saved.filter((item) => item.decision === "keep").length, failed: results.filter((item) => item.error).length });
+  sendJson(response, 200, { success: true, data: { results } });
+}
+
+/** Editors record which instances a Webex notice covered, so the plan can show who is still awaiting a reply. */
+async function recordNotices(input, identity, response) {
+  if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
+  let targets;
+  try { targets = parseNoticeSent(input, configuration); }
+  catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
+  const results = [];
+  for (const target of targets) {
+    const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
+    if (!fleet.findInstance(target)) { results.push({ ...result, error: "The instance is not in the latest scan of this account and region." }); continue; }
+    try { result.notice = await labels.recordNotice({ target, by: normalizeOwnerEmail(identity?.email) || identity.subject, subject: identity.subject }); }
+    catch (error) { console.warn("[ec2-notice] Save failed", { error: error?.name || "Error" }); result.error = "Could not record the notice."; }
+    results.push(result);
+  }
   sendJson(response, 200, { success: true, data: { results } });
 }
 
@@ -389,7 +413,7 @@ async function handleOverview(request, response, url) {
   const proposals = proposeLabels({ instances, volumes, addresses, findings: snapshot.findings }, configuration.ownerTagKeys);
   sendJson(response, 200, { success: true, data: {
     ...snapshot, instances, volumes, addresses, proposals, labelStatus,
-    rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys,
+    rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys, ownerAliasTagKeys,
     powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),

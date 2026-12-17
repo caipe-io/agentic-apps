@@ -33,38 +33,83 @@ export function normalizeOwnerEmail(value, domains = []) {
   return email;
 }
 
-/**
- * The owner email the dashboard shows for a resource: a saved owner email first, otherwise an
- * owner label, or (with no owner label) an owner tag, that is itself an allowed address.
- */
-export function resourceOwnerEmail(labels, tags, ownerTagKeys, domains = []) {
-  if (labels?.ownerEmail) return normalizeOwnerEmail(labels.ownerEmail, domains);
-  const keys = (ownerTagKeys || []).map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
-  const tagOwner = (tags || []).find((tag) => keys.includes(String(tag.key).toLowerCase().replace(/[^a-z0-9]/g, "")) && String(tag.value).trim())?.value;
-  return normalizeOwnerEmail(labels?.owner || tagOwner || null, domains);
+const tagKey = (key) => String(key).toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** Comma-separated tag keys (for example "CiscoMailAlias") whose value is the owner's mail alias. */
+export function parseOwnerAliasTagKeys(value) {
+  const keys = [...new Set(String(value ?? "CiscoMailAlias").split(",").map((key) => key.trim()).filter(Boolean))];
+  if (keys.length > 8 || keys.some((key) => key.length > 128)) throw new Error("EC2_OWNER_ALIAS_TAG_KEYS takes up to eight tag keys of at most 128 characters.");
+  return keys;
 }
 
-export const EC2_KEEP_ONLINE_LIMIT = 25;
+/** An owner email from a mail-alias tag: "jdoe" becomes jdoe@<first allowed domain>; a full address must be allowed. */
+export function aliasTagEmail(tags, aliasTagKeys, domains = []) {
+  const keys = (aliasTagKeys || []).map(tagKey);
+  const value = String((tags || []).find((tag) => keys.includes(tagKey(tag.key)) && String(tag.value).trim())?.value || "").trim().toLowerCase();
+  if (!value) return null;
+  if (value.includes("@")) return normalizeOwnerEmail(value, domains);
+  return domains.length && /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(value) ? normalizeOwnerEmail(value + "@" + domains[0], domains) : null;
+}
 
-/** An owner's request to keep Non-essential instances running: instance targets and an optional reason. */
-export function parseKeepOnline(input, configuration) {
-  if (!Array.isArray(input.items) || !input.items.length || input.items.length > EC2_KEEP_ONLINE_LIMIT) {
-    throw new Error("Keep between 1 and " + EC2_KEEP_ONLINE_LIMIT + " instances online at a time.");
-  }
-  if (input.reason !== undefined && input.reason !== null && typeof input.reason !== "string") throw new Error("The reason must be text.");
-  const reason = String(input.reason || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+/**
+ * The owner email the dashboard uses for a resource, in order: a saved owner email; an owner label
+ * that is an allowed address; a mail-alias tag (CiscoMailAlias); and, with no owner label, an owner
+ * tag that is an allowed address.
+ */
+export function resourceOwnerEmail(labels, tags, ownerTagKeys, domains = [], aliasTagKeys = []) {
+  if (labels?.ownerEmail) return normalizeOwnerEmail(labels.ownerEmail, domains);
+  const labelEmail = normalizeOwnerEmail(labels?.owner || null, domains);
+  if (labelEmail) return labelEmail;
+  const alias = aliasTagEmail(tags, aliasTagKeys, domains);
+  if (alias) return alias;
+  if (labels?.owner) return null;
+  const keys = (ownerTagKeys || []).map(tagKey);
+  const tagOwner = (tags || []).find((tag) => keys.includes(tagKey(tag.key)) && String(tag.value).trim())?.value;
+  return normalizeOwnerEmail(tagOwner || null, domains);
+}
+
+/** Owner answers to a shutdown notice. */
+export const EC2_OWNER_REPLIES = { stop: "OK to stop", keep: "Keep online" };
+export const EC2_OWNER_REPLY_LIMIT = 25;
+
+function plainReason(value) {
+  if (value !== undefined && value !== null && typeof value !== "string") throw new Error("The reason must be text.");
+  const reason = String(value || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   if (reason.length > 200) throw new Error("Keep the reason under 200 characters.");
+  return reason || null;
+}
+
+function instanceTargets(items, configuration, limit, verb) {
+  if (!Array.isArray(items) || !items.length || items.length > limit) throw new Error(verb + " between 1 and " + limit + " instances at a time.");
   const seen = new Set();
-  const targets = input.items.map((item) => {
+  return items.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid instance.");
     const target = resolveEc2LabelTarget(item, configuration);
-    if (resourceKind(target.resourceId) !== "instance") throw new Error("Only EC2 instances can be kept online.");
+    if (resourceKind(target.resourceId) !== "instance") throw new Error("Only EC2 instances are in the shutdown plan.");
     const key = [target.accountId, target.region, target.resourceId].join(":");
     if (seen.has(key)) throw new Error("Each instance can appear once per request.");
     seen.add(key);
-    return target;
+    return { target, item };
   });
-  return { targets, reason: reason || null };
+}
+
+/**
+ * An owner's answers to a shutdown notice: each item says "stop" (OK to stop) or "keep" (keep online).
+ * The older keep-online request (kind "keep-online") means "keep" for every item.
+ */
+export function parseOwnerReply(input, configuration) {
+  const legacy = input.kind === "keep-online";
+  const replies = instanceTargets(input.items, configuration, EC2_OWNER_REPLY_LIMIT, "Answer for").map(({ target, item }) => {
+    const decision = legacy ? "keep" : item.decision;
+    if (!Object.hasOwn(EC2_OWNER_REPLIES, decision)) throw new Error("Choose OK to stop or Keep online for each instance.");
+    return { target, decision };
+  });
+  return { replies, reason: plainReason(input.reason) };
+}
+
+/** Instances an editor just notified on Webex. */
+export function parseNoticeSent(input, configuration) {
+  return instanceTargets(input.items, configuration, EC2_LABEL_BATCH_LIMIT, "Record notices for").map(({ target }) => target);
 }
 
 export class StaleLabelError extends Error {}
@@ -143,13 +188,18 @@ function labelKey(partition, target) {
 
 /** Owner and lifecycle labels with optimistic revisions, next to the existing priority labels. */
 export function createEc2LabelStore(collection, partition, { now = Date.now } = {}) {
+  const upsertField = (target, fields, subject, at) => collection.updateOne({ _id: labelKey(partition, target) }, {
+    $set: fields,
+    $setOnInsert: { owner: null, ownerEmail: null, lifecycle: null, reviewAt: null, revision: randomUUID(), updatedBy: subject, updatedAt: at },
+  }, { upsert: true });
   return {
     async list(rows) {
       const labels = new Map();
       for (let offset = 0; offset < rows.length; offset += 1000) {
         const ids = rows.slice(offset, offset + 1000).map((row) => labelKey(partition, row));
-        for await (const label of collection.find({ _id: { $in: ids } }, { projection: { owner: 1, ownerEmail: 1, lifecycle: 1, reviewAt: 1, revision: 1, updatedAt: 1, keptOnline: 1 } })) {
-          labels.set(label._id, { owner: label.owner ?? null, ownerEmail: label.ownerEmail ?? null, lifecycle: label.lifecycle ?? null, reviewAt: label.reviewAt ?? null, revision: label.revision, updatedAt: label.updatedAt instanceof Date ? label.updatedAt.toISOString() : null, keptOnline: label.keptOnline ?? null });
+        for await (const label of collection.find({ _id: { $in: ids } }, { projection: { owner: 1, ownerEmail: 1, lifecycle: 1, reviewAt: 1, revision: 1, updatedAt: 1, keptOnline: 1, ownerReply: 1, notice: 1 } })) {
+          labels.set(label._id, { owner: label.owner ?? null, ownerEmail: label.ownerEmail ?? null, lifecycle: label.lifecycle ?? null, reviewAt: label.reviewAt ?? null, revision: label.revision, updatedAt: label.updatedAt instanceof Date ? label.updatedAt.toISOString() : null,
+            ownerReply: label.ownerReply ?? (label.keptOnline ? { decision: "keep", ...label.keptOnline } : null), notice: label.notice ?? null });
         }
       }
       return rows.map((row) => ({ ...row, workloadLabels: labels.get(labelKey(partition, row)) ?? null }));
@@ -181,16 +231,20 @@ export function createEc2LabelStore(collection, partition, { now = Date.now } = 
       return { owner: stored.owner ?? null, ownerEmail: stored.ownerEmail ?? null, lifecycle: stored.lifecycle ?? null, reviewAt: stored.reviewAt ?? null, revision: stored.revision, updatedAt: changes.updatedAt.toISOString() };
     },
 
-    /** Records who kept an instance online and why. Other labels and their revision are left as they are. */
-    async keepOnline({ target, by, reason, subject }) {
-      const _id = labelKey(partition, target);
+    /** Records an owner's answer (OK to stop, or keep online) and who gave it. Other labels and their revision are left as they are. */
+    async recordReply({ target, decision, by, reason, subject }) {
       const at = new Date(now());
-      const keptOnline = { by, reason: reason || null, at: at.toISOString() };
-      await collection.updateOne({ _id }, {
-        $set: { keptOnline },
-        $setOnInsert: { owner: null, ownerEmail: null, lifecycle: null, reviewAt: null, revision: randomUUID(), updatedBy: subject, updatedAt: at },
-      }, { upsert: true });
-      return keptOnline;
+      const ownerReply = { decision, by, reason: reason || null, at: at.toISOString() };
+      await upsertField(target, { ownerReply }, subject, at);
+      return ownerReply;
+    },
+
+    /** Records that the owner was sent a Webex notice, and by whom. */
+    async recordNotice({ target, by, subject }) {
+      const at = new Date(now());
+      const notice = { by, at: at.toISOString() };
+      await upsertField(target, { notice }, subject, at);
+      return notice;
     },
   };
 }
