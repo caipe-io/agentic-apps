@@ -3,7 +3,7 @@ import test from "node:test";
 import { gpuView } from "./gpu.mjs";
 import { shutdownView } from "./shutdown.mjs";
 
-const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, webexNoticePrompt, webexNoticeResult, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows } = shutdownView.lib;
+const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, ownerNotices, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows } = shutdownView.lib;
 const { gpuModel, gpuFleet } = gpuView.lib;
 
 const instance = (id, extra = {}) => ({
@@ -124,20 +124,6 @@ test("owner notices group running instances by owner email and list the ones wit
   assert.doesNotMatch(evil, /[\n`]/, "names stay on one line without Markdown code");
   const many = ownerNotices(Array.from({ length: 30 }, (_, index) => ({ ...instance("i-1" + String(index).padStart(7, "0")), running: true, ownerEmail: "jane@example.com" })), { maxRows: 25 });
   assert.match(many.notices[0].markdown, /…and 5 more in the dashboard/);
-});
-
-test("the Webex prompt carries the exact message for one recipient and replies are read strictly", () => {
-  const notice = { email: "jane@example.com", markdown: "**Hello**\n- i-0000000a", rows: [] };
-  const prompt = webexNoticePrompt(notice);
-  assert.match(prompt, /Recipient email: jane@example\.com\n/);
-  assert.ok(prompt.includes("BEGIN MESSAGE\n**Hello**\n- i-0000000a\nEND MESSAGE"));
-  assert.match(prompt, /do not ask for confirmation/);
-  assert.deepEqual(webexNoticeResult("SENT"), { sent: true, detail: "Sent" });
-  assert.deepEqual(webexNoticeResult("I checked who you are.\n\n**SENT**"), { sent: true, detail: "Sent" });
-  assert.equal(webexNoticeResult("FAILED: person not found").sent, false);
-  assert.equal(webexNoticeResult("FAILED: person not found").detail, "person not found");
-  assert.equal(webexNoticeResult("").sent, false);
-  assert.equal(webexNoticeResult("Would you like me to send it?").sent, false);
 });
 
 test("reply links carry up to 25 valid instance IDs and an optional choice", () => {

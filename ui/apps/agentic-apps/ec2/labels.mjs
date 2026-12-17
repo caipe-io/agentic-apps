@@ -107,9 +107,12 @@ export function parseOwnerReply(input, configuration) {
   return { replies, reason: plainReason(input.reason) };
 }
 
-/** Instances an editor just notified on Webex. */
-export function parseNoticeSent(input, configuration) {
-  return instanceTargets(input.items, configuration, EC2_LABEL_BATCH_LIMIT, "Record notices for").map(({ target }) => target);
+/** One owner notice an editor asks the server to send: the owner's email and the instances it covers. */
+export function parseOwnerNotice(input, configuration, domains = []) {
+  const email = normalizeOwnerEmail(input.email, domains);
+  if (!email) throw new Error(domains.length ? "Send notices to an owner email at " + domains.join(" or ") + "." : "Send notices to a valid owner email.");
+  const targets = instanceTargets(input.items, configuration, EC2_OWNER_REPLY_LIMIT, "Notify about").map(({ target }) => target);
+  return { email, targets };
 }
 
 export class StaleLabelError extends Error {}
