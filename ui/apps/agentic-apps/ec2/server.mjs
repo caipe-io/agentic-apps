@@ -10,7 +10,7 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
-import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, parseEc2LabelBatch, parseOwnerEmailDomains, resourceKind, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseKeepOnline, parseOwnerEmailDomains, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
@@ -243,10 +243,6 @@ async function handlePriorityRequest(request, response) {
     sendJson(response, 403, { success: false, error: "Labels are read-only in this environment." });
     return;
   }
-  if (!canEditEc2Labels(identity, priorityEditors, await teamMembership.isMember(identity))) {
-    sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
-    return;
-  }
   if (!hasJsonContentType(request)) {
     sendJson(response, 415, { success: false, error: "Send a JSON priority request." });
     return;
@@ -255,9 +251,19 @@ async function handlePriorityRequest(request, response) {
     sendJson(response, 503, { success: false, error: "Shared priority storage is unavailable." });
     return;
   }
+  const editor = canEditEc2Labels(identity, priorityEditors, await teamMembership.isMember(identity));
   let change;
   try {
     const input = await readJsonBody(request, 65_536);
+    // Owners may take their own instances off the shutdown plan; every other change needs an editor.
+    if (input.kind === "keep-online") {
+      await keepOnline(input, identity, editor, response);
+      return;
+    }
+    if (!editor) {
+      sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
+      return;
+    }
     if (input.kind === "capability") {
       sendJson(response, 200, { success: true, data: { labels: Boolean(labels) } });
       return;
@@ -293,6 +299,43 @@ async function handlePriorityRequest(request, response) {
     console.warn("[ec2-priority] Label save failed", { error: error?.name || "Error" });
     sendJson(response, 503, { success: false, error: "Could not verify the instance or save its priority. Try again." });
   }
+}
+
+/**
+ * Keep-online links in owner notices land here. The caller's signed Grid email must match the
+ * instance's owner email (saved label, or an owner label or tag that is an allowed address);
+ * editors may act for anyone. Each Non-essential instance becomes Essential and the record says
+ * who kept it online and why.
+ */
+async function keepOnline(input, identity, editor, response) {
+  if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
+  const email = normalizeOwnerEmail(identity?.email);
+  if (!email && !editor) { sendJson(response, 403, { success: false, error: "Your Grid sign-in has no email address, so ownership cannot be checked." }); return; }
+  let request;
+  try { request = parseKeepOnline(input, configuration); }
+  catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
+  const results = [];
+  for (const target of request.targets) {
+    const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
+    const row = fleet.findInstance(target);
+    if (!row) { results.push({ ...result, error: "The instance is not in the latest scan of this account and region." }); continue; }
+    try {
+      const [withPriority] = await priorities.list([row]);
+      const [withLabels] = await labels.list([{ ...row, resourceId: target.resourceId }]);
+      const owner = resourceOwnerEmail(withLabels.workloadLabels, row.tags, configuration.ownerTagKeys, ownerEmailDomains);
+      if (!editor && owner !== email) { results.push({ ...result, error: owner ? "Only the owner, " + owner + ", or an editor can keep this instance online." : "This instance has no owner email. Ask an editor to keep it online." }); continue; }
+      const current = withPriority.workloadPriority;
+      if (current?.value !== "non-essential") { results.push({ ...result, unchanged: true, priority: current ?? null }); continue; }
+      result.priority = await priorities.save({ target: { ...target, instanceId: target.resourceId }, priority: "essential", revision: current.revision, subject: identity.subject });
+      result.keptOnline = await labels.keepOnline({ target, by: email || identity.subject, reason: request.reason, subject: identity.subject });
+    } catch (error) {
+      if (!(error instanceof StalePriorityError)) console.warn("[ec2-keep-online] Save failed", { error: error?.name || "Error" });
+      result.error = error instanceof StalePriorityError ? "Someone else changed this instance. Reload and try again." : "Could not keep this instance online. Try again.";
+    }
+    results.push(result);
+  }
+  console.info("[ec2-keep-online] Owner kept instances online", { subject: identity.subject, decisionId: identity.decisionId, editor, kept: results.filter((item) => item.keptOnline).length, failed: results.filter((item) => item.error).length });
+  sendJson(response, 200, { success: true, data: { results } });
 }
 
 /** Bulk owner, lifecycle and priority labels. Each item succeeds or fails on its own revision. */
@@ -353,6 +396,7 @@ async function handleOverview(request, response, url) {
     labelsWritable: Boolean(labels && labelWritesEnabled),
     // Same people who may edit labels (admins, listed editors, editor teams); independent of label writes.
     canNotifyOwners: Boolean(webexAgentId && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
+    canKeepOnline: Boolean(labels && priorities && labelWritesEnabled),
     editorTeams: teamMembership.slugs,
     viewer: { subject: request.caipeIdentity?.subject || null, email: typeof request.caipeIdentity?.email === "string" ? request.caipeIdentity.email : null },
   } });

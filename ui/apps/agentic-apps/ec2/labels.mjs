@@ -33,6 +33,40 @@ export function normalizeOwnerEmail(value, domains = []) {
   return email;
 }
 
+/**
+ * The owner email the dashboard shows for a resource: a saved owner email first, otherwise an
+ * owner label, or (with no owner label) an owner tag, that is itself an allowed address.
+ */
+export function resourceOwnerEmail(labels, tags, ownerTagKeys, domains = []) {
+  if (labels?.ownerEmail) return normalizeOwnerEmail(labels.ownerEmail, domains);
+  const keys = (ownerTagKeys || []).map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const tagOwner = (tags || []).find((tag) => keys.includes(String(tag.key).toLowerCase().replace(/[^a-z0-9]/g, "")) && String(tag.value).trim())?.value;
+  return normalizeOwnerEmail(labels?.owner || tagOwner || null, domains);
+}
+
+export const EC2_KEEP_ONLINE_LIMIT = 25;
+
+/** An owner's request to keep Non-essential instances running: instance targets and an optional reason. */
+export function parseKeepOnline(input, configuration) {
+  if (!Array.isArray(input.items) || !input.items.length || input.items.length > EC2_KEEP_ONLINE_LIMIT) {
+    throw new Error("Keep between 1 and " + EC2_KEEP_ONLINE_LIMIT + " instances online at a time.");
+  }
+  if (input.reason !== undefined && input.reason !== null && typeof input.reason !== "string") throw new Error("The reason must be text.");
+  const reason = String(input.reason || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (reason.length > 200) throw new Error("Keep the reason under 200 characters.");
+  const seen = new Set();
+  const targets = input.items.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid instance.");
+    const target = resolveEc2LabelTarget(item, configuration);
+    if (resourceKind(target.resourceId) !== "instance") throw new Error("Only EC2 instances can be kept online.");
+    const key = [target.accountId, target.region, target.resourceId].join(":");
+    if (seen.has(key)) throw new Error("Each instance can appear once per request.");
+    seen.add(key);
+    return target;
+  });
+  return { targets, reason: reason || null };
+}
+
 export class StaleLabelError extends Error {}
 
 /** Grid admins, listed editors and members of the configured Grid teams may save labels; everyone else sees them read-only. */
@@ -114,8 +148,8 @@ export function createEc2LabelStore(collection, partition, { now = Date.now } = 
       const labels = new Map();
       for (let offset = 0; offset < rows.length; offset += 1000) {
         const ids = rows.slice(offset, offset + 1000).map((row) => labelKey(partition, row));
-        for await (const label of collection.find({ _id: { $in: ids } }, { projection: { owner: 1, ownerEmail: 1, lifecycle: 1, reviewAt: 1, revision: 1, updatedAt: 1 } })) {
-          labels.set(label._id, { owner: label.owner ?? null, ownerEmail: label.ownerEmail ?? null, lifecycle: label.lifecycle ?? null, reviewAt: label.reviewAt ?? null, revision: label.revision, updatedAt: label.updatedAt instanceof Date ? label.updatedAt.toISOString() : null });
+        for await (const label of collection.find({ _id: { $in: ids } }, { projection: { owner: 1, ownerEmail: 1, lifecycle: 1, reviewAt: 1, revision: 1, updatedAt: 1, keptOnline: 1 } })) {
+          labels.set(label._id, { owner: label.owner ?? null, ownerEmail: label.ownerEmail ?? null, lifecycle: label.lifecycle ?? null, reviewAt: label.reviewAt ?? null, revision: label.revision, updatedAt: label.updatedAt instanceof Date ? label.updatedAt.toISOString() : null, keptOnline: label.keptOnline ?? null });
         }
       }
       return rows.map((row) => ({ ...row, workloadLabels: labels.get(labelKey(partition, row)) ?? null }));
@@ -145,6 +179,18 @@ export function createEc2LabelStore(collection, partition, { now = Date.now } = 
         if (!stored) throw new StaleLabelError();
       }
       return { owner: stored.owner ?? null, ownerEmail: stored.ownerEmail ?? null, lifecycle: stored.lifecycle ?? null, reviewAt: stored.reviewAt ?? null, revision: stored.revision, updatedAt: changes.updatedAt.toISOString() };
+    },
+
+    /** Records who kept an instance online and why. Other labels and their revision are left as they are. */
+    async keepOnline({ target, by, reason, subject }) {
+      const _id = labelKey(partition, target);
+      const at = new Date(now());
+      const keptOnline = { by, reason: reason || null, at: at.toISOString() };
+      await collection.updateOne({ _id }, {
+        $set: { keptOnline },
+        $setOnInsert: { owner: null, ownerEmail: null, lifecycle: null, reviewAt: null, revision: randomUUID(), updatedBy: subject, updatedAt: at },
+      }, { upsert: true });
+      return keptOnline;
     },
   };
 }
