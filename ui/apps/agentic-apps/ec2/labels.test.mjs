@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, aliasTagEmail, parseEc2LabelBatch, parseNoticeSent, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerReply, recheckDate, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, aliasTagEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, recheckDate, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 
 const configuration = { accounts: [{ profile: "primary", accountId: "111111111111" }], regions: ["us-east-1"] };
 const base = { profile: "primary", accountId: "111111111111", region: "us-east-1", revision: null };
@@ -167,8 +167,17 @@ test("owner replies take instances only, once each, OK to stop or keep online, w
     { kind: "owner-reply", items: [{ ...item, decision: "stop" }], reason: 42 },
     { kind: "owner-reply", items: Array.from({ length: 26 }, (_, index) => ({ ...item, decision: "stop", resourceId: "i-" + index.toString(16).padStart(17, "0") })) },
   ]) assert.throws(() => parseOwnerReply(input, configuration));
-  assert.equal(parseNoticeSent({ items: [item] }, configuration)[0].resourceId, "i-0123456789abcdef0");
-  assert.throws(() => parseNoticeSent({ items: [{ ...item, resourceId: "vol-0123456789abcdef0" }] }, configuration));
+  const notice = parseOwnerNotice({ email: " Jane@Example.com ", items: [item] }, configuration, ["example.com"]);
+  assert.equal(notice.email, "jane@example.com");
+  assert.equal(notice.targets[0].resourceId, "i-0123456789abcdef0");
+  for (const input of [
+    { email: "jane@other.com", items: [item] },
+    { email: "not an email", items: [item] },
+    { email: "jane@example.com", items: [] },
+    { email: "jane@example.com", items: [{ ...item, resourceId: "vol-0123456789abcdef0" }] },
+    { email: "jane@example.com", items: [item, item] },
+    { email: "jane@example.com", items: Array.from({ length: 26 }, (_, index) => ({ ...item, resourceId: "i-" + index.toString(16).padStart(17, "0") })) },
+  ]) assert.throws(() => parseOwnerNotice(input, configuration, ["example.com"]));
 });
 
 test("replies and notices are recorded without touching other labels", async () => {

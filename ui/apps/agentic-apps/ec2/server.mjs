@@ -10,11 +10,12 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
-import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseNoticeSent, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerReply, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
-import { ec2ShutdownConfiguration } from "./views/shutdown.mjs";
+import { ec2ShutdownConfiguration, shutdownView } from "./views/shutdown.mjs";
+import { sendWebexDirectMessage, webexBotConfiguration, WebexSendError } from "./webex.mjs";
 import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, Ec2PowerError } from "./power.mjs";
 import { EC2_POWER_SCOPE } from "./power-contract.mjs";
 import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2RebootOwnershipTags, EC2_REBOOT_SCOPE } from "./reboot.mjs";
@@ -43,9 +44,8 @@ const shutdownSettings = ec2ShutdownConfiguration(process.env);
 const ownerEmailDomains = parseOwnerEmailDomains(process.env.EC2_OWNER_EMAIL_DOMAINS);
 // Mail-alias tag keys (EC2_OWNER_ALIAS_TAG_KEYS, none by default) hold the owner's alias; "jdoe" becomes jdoe@<first owner email domain>.
 const ownerAliasTagKeys = parseOwnerAliasTagKeys(process.env.EC2_OWNER_ALIAS_TAG_KEYS);
-// Owner notices are sent by the host's Webex agent in the viewer's own session; empty hides the action.
-const webexAgentId = String(process.env.EC2_WEBEX_AGENT_ID || "").trim();
-if (webexAgentId && !/^[a-z0-9][a-z0-9-]{0,127}$/.test(webexAgentId)) throw new Error("EC2_WEBEX_AGENT_ID must be an agent ID such as agent-webex-agent.");
+// Owner notices are sent as this Webex bot (EC2_WEBEX_BOT_TOKEN, a secret); unset hides the action.
+const webexBot = webexBotConfiguration(process.env);
 const dashboardUrl = String(process.env.EC2_DASHBOARD_URL || "").trim();
 if (dashboardUrl && !/^https:\/\/[^\s"'<>]+$/.test(dashboardUrl)) throw new Error("EC2_DASHBOARD_URL must be an https URL.");
 // Label writes are on where the host grants ec2:priority:write (preview). The host signs that
@@ -178,7 +178,7 @@ const server = createServer(async (request, response) => {
       regions: configuration.regions, agentId: configuration.agentId,
       powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
       labelsEnabled: Boolean(labels), resourceExplorer: Boolean(explorerScope), shutdown: shutdownSettings,
-      ownerEmailDomains, notifications: { webexAgentId: webexAgentId || null, dashboardUrl: dashboardUrl || null },
+      ownerEmailDomains, notifications: { webexBot: Boolean(webexBot), dashboardUrl: dashboardUrl || null },
     } }));
   } else {
     sendJson(response, 404, { error: "not_found" });
@@ -266,8 +266,8 @@ async function handlePriorityRequest(request, response) {
       sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
       return;
     }
-    if (input.kind === "notice-sent") {
-      await recordNotices(input, identity, response);
+    if (input.kind === "owner-notice") {
+      await sendOwnerNotice(input, identity, response);
       return;
     }
     if (input.kind === "capability") {
@@ -345,21 +345,56 @@ async function ownerReply(input, identity, editor, response) {
   sendJson(response, 200, { success: true, data: { results } });
 }
 
-/** Editors record which instances a Webex notice covered, so the plan can show who is still awaiting a reply. */
-async function recordNotices(input, identity, response) {
-  if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
-  let targets;
-  try { targets = parseNoticeSent(input, configuration); }
+/**
+ * Sends one owner notice as the Webex bot. The server writes the message from its own scan and
+ * labels, so the bot only ever tells an owner about their own running Non-essential instances;
+ * instances that do not qualify are left out and reported. Sent instances are recorded as notified.
+ */
+async function sendOwnerNotice(input, identity, response) {
+  if (!labels || !webexBot) { sendJson(response, 503, { success: false, error: "Owner notices are not configured here." }); return; }
+  let request;
+  try { request = parseOwnerNotice(input, configuration, ownerEmailDomains); }
   catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
+  const rows = [];
   const results = [];
-  for (const target of targets) {
+  for (const target of request.targets) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
-    if (!fleet.findInstance(target)) { results.push({ ...result, error: "The instance is not in the latest scan of this account and region." }); continue; }
-    try { result.notice = await labels.recordNotice({ target, by: normalizeOwnerEmail(identity?.email) || identity.subject, subject: identity.subject }); }
-    catch (error) { console.warn("[ec2-notice] Save failed", { error: error?.name || "Error" }); result.error = "Could not record the notice."; }
+    const row = fleet.findInstance(target);
+    if (!row) { results.push({ ...result, error: "The instance is not in the latest scan of this account and region." }); continue; }
+    try {
+      const [withPriority] = await priorities.list([row]);
+      const [withLabels] = await labels.list([{ ...withPriority, resourceId: target.resourceId }]);
+      const owner = resourceOwnerEmail(withLabels.workloadLabels, row.tags, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys);
+      if (owner !== request.email) { results.push({ ...result, error: owner ? "Its owner is " + owner + "." : "It has no owner email." }); continue; }
+      if (withPriority.workloadPriority?.value !== "non-essential") { results.push({ ...result, error: "It is not in the shutdown plan." }); continue; }
+      if (row.state !== "running") { results.push({ ...result, error: "It is not running." }); continue; }
+      rows.push({ ...withLabels, resourceId: target.resourceId, running: true, ownerEmail: request.email, target, result });
+    } catch (error) {
+      console.warn("[ec2-owner-notice] Label read failed", { error: error?.name || "Error" });
+      results.push({ ...result, error: "Could not check this instance. Try again." });
+    }
+  }
+  if (!rows.length) { sendJson(response, 400, { success: false, error: "None of these instances can go in a notice to " + request.email + ".", data: { results } }); return; }
+  const accountLabels = Object.fromEntries(configuration.accounts.map((account) => [account.profile, account.label || account.profile]));
+  const [notice] = shutdownView.lib.ownerNotices(rows, {
+    title: shutdownSettings.title, stopDate: shutdownSettings.stopDate, resumeDate: shutdownSettings.resumeDate,
+    dashboardUrl, accountLabels, sender: normalizeOwnerEmail(identity?.email),
+  }).notices;
+  try {
+    await sendWebexDirectMessage(webexBot, { toPersonEmail: request.email, markdown: notice.markdown });
+  } catch (error) {
+    console.warn("[ec2-owner-notice] Send failed", { subject: identity.subject, decisionId: identity.decisionId, error: error instanceof WebexSendError ? error.message : error?.name || "Error" });
+    sendJson(response, 502, { success: false, error: error instanceof WebexSendError ? error.message : "Could not send the Webex message. Try again.", data: { results } });
+    return;
+  }
+  const by = normalizeOwnerEmail(identity?.email) || identity.subject;
+  for (const { target, result } of rows) {
+    try { result.notice = await labels.recordNotice({ target, by, subject: identity.subject }); }
+    catch (error) { console.warn("[ec2-owner-notice] Record failed", { error: error?.name || "Error" }); result.error = "Sent, but the notice could not be recorded."; }
     results.push(result);
   }
-  sendJson(response, 200, { success: true, data: { results } });
+  console.info("[ec2-owner-notice] Owner notice sent", { subject: identity.subject, decisionId: identity.decisionId, instances: rows.length, skipped: request.targets.length - rows.length });
+  sendJson(response, 200, { success: true, data: { sent: true, instances: rows.length, results } });
 }
 
 /** Bulk owner, lifecycle and priority labels. Each item succeeds or fails on its own revision. */
@@ -418,8 +453,8 @@ async function handleOverview(request, response, url) {
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
     labelsWritable: Boolean(labels && labelWritesEnabled),
-    // Same people who may edit labels (admins, listed editors, editor teams); independent of label writes.
-    canNotifyOwners: Boolean(webexAgentId && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
+    // Label editors (admins, listed editors, editor teams), where the bot is set up and notices can be recorded.
+    canNotifyOwners: Boolean(webexBot && labels && priorities && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canKeepOnline: Boolean(labels && priorities && labelWritesEnabled),
     editorTeams: teamMembership.slugs,
     viewer: { subject: request.caipeIdentity?.subject || null, email: typeof request.caipeIdentity?.email === "string" ? request.caipeIdentity.email : null },

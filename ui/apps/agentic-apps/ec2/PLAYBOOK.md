@@ -28,7 +28,7 @@ Run the playbook in the environment where labels are writable (`EC2_LABEL_WRITES
 1. On **Shutdown plan**, choose **Notify owners on Webex**.
 2. Review each message. There is one per owner email, listing their running Non-essential instances.
    Every instance line has an **OK to stop** link and a **Keep online** link, and the message ends with **Review and answer all** and your email for questions.
-3. Choose **Send**. The host Webex agent sends each message as a direct message from your Grid session and reports a result per owner.
+3. Choose **Send**. The dashboard's Webex bot sends each message as a direct message and reports a result per owner. The server builds each message from its own data, and leaves out any instance the recipient no longer owns or that is no longer running and Non-essential.
    Each instance that was sent a notice shows **Awaiting** under **Owner reply**.
 
 ## 3. The owner confirms
