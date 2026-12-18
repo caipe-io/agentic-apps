@@ -48,3 +48,39 @@ test("a failed rescan keeps the last good data and marks it stale", async () => 
   assert.equal(scope.error, "ExpiredToken");
   assert.equal(fleet.snapshot().instances.length, 1);
 });
+
+test("label tags refresh from AWS without a rescan, and a tag write updates one resource", async () => {
+  const inventory = { read: async (scope) => ({ instances: [{ ...instanceRow(scope, scope.profile === "dev" ? "i-00000000000000001" : "i-00000000000000002"), tags: [{ key: "Name", value: "web" }, { key: "Priority", value: "Essential" }], tagCount: 2 }], warnings: [], nextToken: null }) };
+  let failProd = false;
+  const clientsForScope = (scope) => ({
+    cloudwatch: { send: async () => ({ MetricDataResults: [] }) },
+    ec2: { send: async (command) => {
+      const name = command.constructor.name;
+      if (name === "DescribeVolumesCommand") return { Volumes: [] };
+      if (name === "DescribeAddressesCommand") return { Addresses: [] };
+      if (name === "DescribeTagsCommand") {
+        assert.deepEqual(command.input.Filters[0], { Name: "key", Values: ["Priority", "OwnerEmail"] });
+        if (scope.profile === "prod" && failProd) throw Object.assign(new Error("denied"), { name: "AccessDenied" });
+        return { Tags: scope.profile === "dev" ? [{ ResourceId: "i-00000000000000001", Key: "Priority", Value: "Non-essential" }, { ResourceId: "i-00000000000000001", Key: "OwnerEmail", Value: "jane@example.com" }] : [] };
+      }
+      throw new Error("unexpected " + name);
+    } },
+  });
+  const warnings = [];
+  const fleet = createFleetScan(configuration, { inventory, clientsForScope, now, log: { warn: (...args) => warnings.push(args) } });
+  await fleet.scan();
+  assert.equal(await fleet.refreshTags(["Priority", "OwnerEmail"]), 2, "dev gains labels, prod loses its Priority tag");
+  const dev = fleet.findResource({ profile: "dev", region: "us-east-1", accountId: "111111111111", resourceId: "i-00000000000000001" });
+  assert.deepEqual(dev.tags, [{ key: "Name", value: "web" }, { key: "Priority", value: "Non-essential" }, { key: "OwnerEmail", value: "jane@example.com" }]);
+  assert.equal(dev.tagCount, 3);
+  const prod = fleet.findResource({ profile: "prod", region: "us-east-1", accountId: "222222222222", resourceId: "i-00000000000000002" });
+  assert.deepEqual(prod.tags, [{ key: "Name", value: "web" }]);
+  assert.equal(await fleet.refreshTags(["Priority", "OwnerEmail"]), 0, "nothing changed");
+  failProd = true;
+  fleet.applyTags({ profile: "prod", region: "us-east-1", accountId: "222222222222", resourceId: "i-00000000000000002" }, [{ key: "Name", value: "api" }, { key: "Priority", value: "Critical" }]);
+  assert.equal(await fleet.refreshTags(["Priority", "OwnerEmail"]), 0);
+  assert.deepEqual(prod.tags.map((tag) => tag.value), ["api", "Critical"], "a failed refresh keeps what the scope had");
+  assert.equal(prod.name, "api");
+  assert.equal(warnings.length, 1);
+  assert.equal(fleet.findResource({ profile: "dev", region: "us-east-1", accountId: "222222222222", resourceId: "i-00000000000000001" }), null);
+});

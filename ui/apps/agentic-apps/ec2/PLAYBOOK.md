@@ -8,8 +8,13 @@ owner confirming first. It all happens on the dashboard's **Shutdown plan** tab.
 | **Admin**: a member of `EC2_EDITOR_TEAMS`, a subject in `EC2_PRIORITY_ALLOWED_SUBJECTS`, or a signed Grid admin | Label instances, send Webex notices, answer for any owner, stop instances |
 | **Owner**: anyone whose Grid sign-in email matches the instance's owner email | Answer **OK to stop** or **Keep online** for their own instances |
 
-Run the playbook in the environment where labels are writable (`EC2_LABEL_WRITES_ENABLED=true`).
+Run steps 1–4 in the environment where labels are writable (`EC2_LABEL_WRITES_ENABLED=true`).
 `EC2_DASHBOARD_URL` must point at that same environment, because the links in the notices are built from it.
+
+With labels kept as AWS tags (`EC2_LABEL_STORE=tags`), every deployment shows the same labels.
+So labels, notices and owner answers can happen in one environment while instances are
+stopped (step 5) in another where power controls are on. Labels saved in one appear in the
+other within `EC2_LABEL_TAG_REFRESH_SECONDS` (five minutes by default).
 
 ## 1. Identify the resources
 
@@ -25,8 +30,9 @@ Run the playbook in the environment where labels are writable (`EC2_LABEL_WRITES
 
 ## 2. Send the Webex notice
 
-1. On **Shutdown plan**, choose **Notify owners on Webex**.
-2. Review each message. There is one per owner email, listing their running Non-essential instances.
+1. On **Shutdown plan**, choose **Notify owners on Webex**. (From any other screen, **Notify on Webex** in the
+   header messages the owners of what is on screen; resources outside the plan get a request to review them.)
+2. Review each message. There is one per owner email (at most 25 resources each), listing their running Non-essential instances.
    Every instance line has an **OK to stop** link and a **Keep online** link, and the message ends with **Review and answer all** and your email for questions.
 3. Choose **Send**. The dashboard's Webex bot sends each message as a direct message and reports a result per owner. The server builds each message from its own data, and leaves out any instance the recipient no longer owns or that is no longer running and Non-essential.
    Each instance that was sent a notice shows **Awaiting** under **Owner reply**.

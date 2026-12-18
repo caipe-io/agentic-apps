@@ -71,6 +71,11 @@ Without them the page still loads and lists the missing data per account.
 | `EC2_LABEL_WRITES_ENABLED` | `false` | Set `true` where the host grants `ec2:priority:write` (preview). The host signs that scope only on the save request, so the page cannot detect it on load; with this unset, labels show read-only and saves are refused |
 | `EC2_OWNER_EMAIL_DOMAINS` | Unset (any domain) | Comma-separated domains owner emails must use, for example `example.com`. Applies to saved owner emails and to owner labels or tags that are addresses |
 | `EC2_EDITOR_TEAMS` | Unset | Comma-separated Grid team slugs. Active members may edit labels and, where enabled, use power controls. Membership is read from Grid's `team_membership_sources` (by subject or email) and the team's `members` list, cached for 60 seconds. Requires `EC2_PRIORITY_MONGODB_URI`; the host must still sign the write or power scope |
+| `EC2_LABEL_STORE` | Unset (database) | `tags` keeps every label as an AWS tag on the resource itself (see [Labels as AWS tags](#labels-as-aws-tags)). Every deployment that scans the same accounts then shows the same labels, with no label database to keep in step |
+| `EC2_LABEL_TAG_ROLE_NAME` | Unset (read-only) | With `EC2_LABEL_STORE=tags`: a dedicated role in each account that may only create and delete the label tags. Unset leaves labels read-only, even with `EC2_LABEL_WRITES_ENABLED=true` |
+| `EC2_LABEL_TAG_BASE_ROLE_ARN` | Unset (pod identity) | Optional web-identity role that only this dashboard's service account can assume; tag writes start from it instead of the shared pod identity, so other workloads using that identity cannot reach the tag role |
+| `EC2_LABEL_TAG_KEYS` | See below | Override tag keys, for example `ownerEmail=owner-email,priority=Priority` |
+| `EC2_LABEL_TAG_REFRESH_SECONDS` | `300` | How often label tags are re-read in every scanned scope (one read-only `DescribeTags` call per scope), so labels another deployment saved appear without a full rescan; 60–86400 |
 | `EC2_GRID_MONGODB_DATABASE` | `caipe` | Grid database that holds `teams` and `team_membership_sources`, on the same connection as `EC2_PRIORITY_MONGODB_URI` |
 
 - The landing page automatically loads all configured accounts and regions. Account
@@ -116,7 +121,7 @@ Grid's own address bar. See [Links](#links).
 | Tab | What it shows |
 |---|---|
 | **Overview** | Search, KPIs, AI waste recommendations, the resource table, bulk agent labeling, lifecycle and coverage. |
-| **Shutdown plan** | Running instances labeled **Non-essential**, slated to stop by `EC2_SHUTDOWN_STOP_DATE`. Copy the list grouped by owner, download CSV, and, where the caller may use power controls, stop a selection with one confirmation (type the count). Each stop uses the same audited prepare and confirm requests as a single Stop. Instances in accounts without dashboard stop are marked "Owner stops". **Notify owners on Webex** (when `EC2_WEBEX_BOT_TOKEN` is set and labels are writable, for label editors) groups running instances by owner email, shows every message for review, then sends each one as a direct message from the deployment's Webex bot and reports a result per owner. The server writes each message itself from its own scan and labels, and leaves out any instance the recipient does not own or that is not a running Non-essential instance, so the bot cannot be used to send other text. With `EC2_DASHBOARD_URL` set, each message asks the owner to answer **OK to stop** or **Keep online** per instance, with links (`#view=shutdown&respond=i-…[&choice=stop|keep]`; older `#keep=` links still work). Sent notices are recorded, so each row shows its **Owner reply**: Not notified, Awaiting, or OK to stop. Tiles, filters and the CSV track the replies, reminders leave out confirmed instances, and **Select owner-confirmed** picks the instances to stop. The owner's signed Grid email must match the instance's owner email; editors may answer for anyone. **Keep online** relabels the instance Essential, so it leaves the plan. **Show → Owner overrides (kept online)**, or **View overrides** in the summary above the table, lists those instances with who answered (owner or editor), when, and their reason. Answers are label writes (`EC2_LABEL_WRITES_ENABLED=true`) on the existing `/api/workload-priority` route (`kind: "owner-reply"` and `"owner-notice"`), so no new host policy action is needed. See [PLAYBOOK.md](PLAYBOOK.md) for the admin procedure. The tab shows the count still running. |
+| **Shutdown plan** | Running instances labeled **Non-essential**, slated to stop by `EC2_SHUTDOWN_STOP_DATE`. Copy the list grouped by owner, download CSV, and, where the caller may use power controls, stop a selection with one confirmation (type the count). Each stop uses the same audited prepare and confirm requests as a single Stop. Instances in accounts without dashboard stop are marked "Owner stops". **Notify owners on Webex** opens the page's Webex dialog (see [Webex owner notices](#webex-owner-notices)) with the plan's running instances. With `EC2_DASHBOARD_URL` set, each message asks the owner to answer **OK to stop** or **Keep online** per instance, with links (`#view=shutdown&respond=i-…[&choice=stop|keep]`; older `#keep=` links still work). Sent notices are recorded, so each row shows its **Owner reply**: Not notified, Awaiting, or OK to stop. Tiles, filters and the CSV track the replies, reminders leave out confirmed instances, and **Select owner-confirmed** picks the instances to stop. The owner's signed Grid email must match the instance's owner email; editors may answer for anyone. **Keep online** relabels the instance Essential, so it leaves the plan. **Show → Owner overrides (kept online)**, or **View overrides** in the summary above the table, lists those instances with who answered (owner or editor), when, and their reason. Answers are label writes (`EC2_LABEL_WRITES_ENABLED=true`) on the existing `/api/workload-priority` route (`kind: "owner-reply"` and `"owner-notice"`), so no new host policy action is needed. See [PLAYBOOK.md](PLAYBOOK.md) for the admin procedure. The tab shows the count still running. |
 | **Costs & analytics** | Estimated monthly cost and counts by account, region, owner, family, type, state, priority, lifecycle, resource type, CPU architecture, GPU and OS; waste savings by rule; top spenders. Click a bar to search Overview. |
 | **GPU** | GPU instances by model with running and idle cost (average CPU under 5% or an idle finding). |
 | **All resources** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
@@ -124,6 +129,28 @@ Grid's own address bar. See [Links](#links).
 
 The **Ask AWS** button opens the host assistant with the current tab, search,
 shutdown plan counts and the selected resource as context.
+
+## Webex owner notices
+
+With `EC2_WEBEX_BOT_TOKEN` set and labels writable, label editors can message owners from any screen:
+
+- **Notify on Webex** in the header covers what is on screen: the open resource, the rows
+  selected on Overview (or Overview's current results), or the open tab's list (Shutdown
+  plan rows, GPU instances, All resources rows that match a scanned resource, Investigations
+  candidates).
+- **Notify owner on Webex** in a resource's detail sheet, and **Notify owners on Webex** in
+  Overview's selection bar and on the Shutdown plan.
+- The dialog groups resources by owner email (at most 25 per message), shows every message
+  for review, lists resources without an owner email, and reports a result per message.
+- Running Non-essential instances ask **OK to stop** or **Keep online**; any other resource
+  asks the owner to review it, with an **Open** link (`?q=<id>`).
+- The server writes each message from its own scan and labels and leaves out anything the
+  recipient does not own, so the bot cannot be used to send other text. Notices for plan
+  instances are recorded.
+
+Owner email and AWS account show as badges across the page: the email as a pill (a dashed
+"No owner email" when missing) and the account as a colored dot with its name, one hue per
+configured account in configuration order, with the account ID in the tooltip.
 
 ## Links
 
@@ -148,7 +175,7 @@ shutdown plan counts and the selected resource as context.
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
 | `EC2_OWNER_ALIAS_TAG_KEYS` | Unset (off) | Comma-separated tag keys holding the owner's mail alias, for example `MailAlias`; a bare alias such as `jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`. Up to eight keys |
 | `EC2_WEBEX_BOT_TOKEN` | Unset (hidden) | Webex bot access token used to send owner notices as direct messages. A secret: load it from a Kubernetes Secret, never a values file |
-| `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard; owner notices build their Keep online links from it, so point it at the environment where labels are writable |
+| `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard; owner notices build their OK to stop, Keep online and Open links from it, so point it at the environment where labels are writable |
 | `EC2_SHUTDOWN_RESUME_DATE` | Unset | `YYYY-MM-DD` after which resources may resume; must be after the stop date |
 
 ## Workload priority
@@ -172,6 +199,33 @@ shutdown plan counts and the selected resource as context.
   the editors; hosts that sign `is_admin` also let admins edit. Declare `ec2:priority:write` in the hosted app manifest and allow
   `ec2.priority.write` on `POST /api/workload-priority` with both `ec2:read` and
   `ec2:priority:write`. The runtime checks the editor list on every save.
+
+## Labels as AWS tags
+
+With `EC2_LABEL_STORE=tags`, labels live on the resources as AWS tags, so a resource labeled
+Non-essential in one deployment shows up in every other deployment's shutdown plan:
+
+| Label | Tag key (default) | Value |
+|---|---|---|
+| Priority | `Priority` | `Critical`, `Essential` or `Non-essential` |
+| Owner | first `EC2_OWNER_TAG_KEYS` key | Team or person |
+| Owner email | `OwnerEmail` | Lowercase address |
+| Lifecycle | `Lifecycle` | `delete`, `recheck-6m` or `check-owner` |
+| Review date | `ReviewAt` | `YYYY-MM-DD` (set with `recheck-6m`) |
+| Owner reply | `ShutdownReply`, `ShutdownReplyReason` | `stop|keep <email> <time>`, and the reason |
+| Notice sent | `ShutdownNotice` | `<time> <sender email>` |
+
+- Reads come from the scan; label tags are re-read every `EC2_LABEL_TAG_REFRESH_SECONDS`.
+- Each save re-reads the resource's live tags, rejects the save if another person or
+  deployment changed them (the page asks for a reload), writes, and updates the page at once.
+- Writes use `EC2_LABEL_TAG_ROLE_NAME` in the resource's account. Each session is
+  narrowed to that one resource and to `ec2:CreateTags` / `ec2:DeleteTags` on the label
+  tag keys only, plus `ec2:DescribeTags`. Every write is logged as `[ec2-label-tags]`.
+- Tag values keep letters, numbers, spaces and `+ - = . _ : / @`; other characters in a
+  reason become spaces.
+- A typical split: one deployment writes labels (`EC2_LABEL_WRITES_ENABLED=true` with the
+  tag role) and sends owner notices; another only stops instances (power controls on,
+  label writes off). Both read the same labels.
 
 ## Anomalies
 

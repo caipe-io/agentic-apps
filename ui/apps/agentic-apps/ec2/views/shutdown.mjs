@@ -141,48 +141,6 @@ function keptOnlineRows(resources) {
     .sort((a, b) => String(b.ownerReply.at || "").localeCompare(String(a.ownerReply.at || "")));
 }
 
-/**
- * One Webex message per owner email for running Non-essential instances, asking the owner to answer
- * OK to stop or Keep online for each. With onlyAwaiting, instances the owner already confirmed are left out
- * (for reminders). Rows without an owner email are returned in missing so people can add one first.
- */
-function ownerNotices(rows, options) {
-  const { title, stopDate, resumeDate, dashboardUrl, accountLabels, sender, maxRows = 25, onlyAwaiting = false } = options || {};
-  const byEmail = new Map();
-  const missing = [];
-  const answered = [];
-  for (const row of rows) {
-    if (!row.running) continue;
-    if (onlyAwaiting && ownerStatus(row) === "confirmed") { answered.push(row); continue; }
-    if (!row.ownerEmail) { missing.push(row); continue; }
-    byEmail.set(row.ownerEmail, [...(byEmail.get(row.ownerEmail) || []), row]);
-  }
-  const date = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" });
-  const label = noticeText(title || "Shutdown plan", 60);
-  const notices = [...byEmail.keys()].sort().map((email) => {
-    const owned = byEmail.get(email);
-    const shown = owned.slice(0, maxRows);
-    const ids = shown.map((row) => row.resourceId);
-    const lines = [
-      "**" + label + ": please confirm " + owned.length + " EC2 instance" + (owned.length === 1 ? "" : "s") + " slated to stop" + (stopDate ? " by " + date(stopDate) : "") + "**",
-      "",
-      "You are listed as the owner of these running instances labeled Non-essential. To cut security alert noise and cost while they are not in use, we plan to stop them" + (stopDate ? " by " + date(stopDate) : "") + ". Disks are kept, and they can be started again" + (resumeDate ? " after " + date(resumeDate) : " later") + ".",
-      "",
-      dashboardUrl ? "Please answer for each one: **OK to stop**, or **Keep online** if you would like to keep it online during the break." : null,
-      dashboardUrl ? "" : null,
-      ...shown.map((row) => "- " + (row.name ? noticeText(row.name, 60) + " (" + row.resourceId + ")" : row.resourceId) + " · " + noticeText((accountLabels && accountLabels[row.profile]) || row.profile, 40) + " · " + row.region + (row.instanceType ? " · " + noticeText(row.instanceType, 24) : "") +
-        (dashboardUrl ? " · [OK to stop](" + replyUrl(dashboardUrl, [row.resourceId], "stop") + ") · [Keep online](" + replyUrl(dashboardUrl, [row.resourceId], "keep") + ")" : "")),
-      owned.length > maxRows ? "- …and " + (owned.length - maxRows) + " more in the dashboard" : null,
-      "",
-      dashboardUrl
-        ? "[" + (shown.length > 1 ? "Review and answer all " + shown.length : "Review in the AWS Resource Dashboard") + "](" + replyUrl(dashboardUrl, ids) + ")" + (sender ? " · Questions? Reply to " + sender : "")
-        : "If an instance must stay on, change its priority in the AWS Resource Dashboard" + (sender ? ", or reply to " + sender : "") + ".",
-    ].filter((line) => line !== null);
-    return { email, owner: owned.find((row) => row.owner)?.owner || null, rows: owned, markdown: lines.join("\n") };
-  });
-  return { notices, missing, answered };
-}
-
 /** Deployment settings for the plan: EC2_SHUTDOWN_TITLE, EC2_SHUTDOWN_STOP_DATE, EC2_SHUTDOWN_RESUME_DATE (YYYY-MM-DD). */
 export function ec2ShutdownConfiguration(env) {
   const date = (name) => {
@@ -281,15 +239,6 @@ export const shutdownView = {
   <ul class="sd-progress" id="shutdown-progress" aria-live="polite"></ul>
   <div class="sd-actions"><button type="button" class="ghost" id="shutdown-cancel">Cancel</button><button type="button" class="primary" id="shutdown-go" disabled>Stop</button></div>
 </dialog>
-<dialog id="shutdown-notify-dialog" aria-labelledby="shutdown-notify-title">
-  <h3 id="shutdown-notify-title">Notify owners on Webex</h3>
-  <p id="shutdown-notify-summary"></p>
-  <label class="small"><input type="checkbox" id="shutdown-notify-awaiting" checked> Leave out instances whose owner already said OK to stop</label>
-  <p class="small muted" id="shutdown-notify-missing" hidden></p>
-  <div class="sd-notices" id="shutdown-notify-list"></div>
-  <ul class="sd-progress" id="shutdown-notify-progress" aria-live="polite"></ul>
-  <div class="sd-actions"><button type="button" class="ghost" id="shutdown-notify-cancel">Cancel</button><button type="button" class="primary" id="shutdown-notify-go">Send</button></div>
-</dialog>
 <dialog id="shutdown-keep-dialog" aria-labelledby="shutdown-keep-title">
   <h3 id="shutdown-keep-title">Can we stop these over the break?</h3>
   <p id="shutdown-keep-summary"></p>
@@ -303,7 +252,7 @@ export const shutdownView = {
   <ul class="sd-progress" id="shutdown-keep-progress" aria-live="polite"></ul>
   <div class="sd-actions"><button type="button" class="ghost" id="shutdown-keep-cancel">Cancel</button><button type="button" class="primary" id="shutdown-keep-go">Save answers</button></div>
 </dialog>`,
-  lib: { shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, overrideBy, ownerNotices },
+  lib: { shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, overrideBy },
   init: function initShutdownView(ctx) {
     const { h, lib, money } = ctx;
     const config = ctx.boot.configuration;
@@ -314,7 +263,6 @@ export const shutdownView = {
     let plan = { rows: [], totals: {} };
     let kept = [];
     let running = false;
-    let notifying = false;
     const PLAN_TEXT = { "stop-here": "Stop from dashboard", owner: "Owner stops", stopped: "Already stopped", transition: "Changing state" };
 
     $("shutdown-title").textContent = shutdown.title || "Shutdown plan";
@@ -366,12 +314,11 @@ export const shutdownView = {
         const override = lib.overrideBy(row);
         return h("tr", {},
           h("th", { scope: "row" }, h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }), row.name ? h("div", { class: "sd-id muted", text: row.resourceId }) : null),
-          h("td", {}, row.owner || row.ownerEmail ? h("span", { text: row.owner || row.ownerEmail }) : h("span", { class: "muted", text: "—" }),
-            row.ownerEmail && row.ownerEmail !== row.owner ? h("div", { class: "sd-id muted", text: row.ownerEmail }) : null),
+          ownerCell(row),
           h("td", {}, h("span", { class: "sd-reply", "data-reply": "kept", text: "Kept online" + (override.at ? " · " + fmtShort(override.at) : "") })),
           h("td", {}, h("span", { text: override.by || "Unknown" }), override.role !== "unknown" ? h("span", { class: "sd-role", text: override.role === "owner" ? "Owner" : "Editor" }) : null),
           h("td", { class: "sd-reason" }, override.reason ? h("span", { text: "“" + override.reason + "”" }) : h("span", { class: "muted", text: "No reason given" })),
-          h("td", { text: accountLabels[row.profile] || row.profile }),
+          h("td", {}, ctx.accountBadge ? ctx.accountBadge(row.profile) : (accountLabels[row.profile] || row.profile)),
           h("td", { text: row.region }),
           h("td", { text: row.instanceType || "—" }),
           h("td", {}, h("span", { class: "badge", text: row.state })));
@@ -401,10 +348,9 @@ export const shutdownView = {
           return h("tr", {},
             h("td", {}, box),
             h("th", { scope: "row" }, h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }), row.name ? h("div", { class: "sd-id muted", text: row.resourceId }) : null),
-            h("td", {}, row.owner || row.ownerEmail ? h("span", { text: row.owner || row.ownerEmail }) : h("span", { class: "muted", text: "—" }),
-              row.ownerEmail && row.ownerEmail !== row.owner ? h("div", { class: "sd-id muted", text: row.ownerEmail }) : null),
+            ownerCell(row),
             h("td", {}, replyCell(row)),
-            h("td", { text: accountLabels[row.profile] || row.profile }),
+            h("td", {}, ctx.accountBadge ? ctx.accountBadge(row.profile) : (accountLabels[row.profile] || row.profile)),
             h("td", { text: row.region }),
             h("td", { text: row.instanceType || "—" }),
             h("td", {}, h("span", { class: "badge", text: row.state })),
@@ -415,6 +361,11 @@ export const shutdownView = {
         $("shutdown-table").replaceChildren(h("table", { "aria-label": label }, head, body));
       }
       renderButtons();
+    }
+    // Owner email and account stand out as badges (from the page) so a glance tells whose and where.
+    function ownerCell(row) {
+      return h("td", {}, h("div", { class: "sd-owner" }, row.owner && row.owner !== row.ownerEmail ? h("span", { text: row.owner }) : null,
+        ctx.ownerBadge ? ctx.ownerBadge(row.ownerEmail) : h("span", { class: row.ownerEmail ? "" : "muted", text: row.ownerEmail || "—" })));
     }
     const fmtShort = (iso) => iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
     function replyCell(row) {
@@ -436,7 +387,7 @@ export const shutdownView = {
       $("shutdown-stop").hidden = keptView || !config.powerProfiles?.length;
       const notify = config.notifications || {};
       $("shutdown-notify").hidden = keptView || !notify.webexBot || !ctx.canNotifyOwners?.();
-      $("shutdown-notify").disabled = notifying || !plan.totals.running;
+      $("shutdown-notify").disabled = !plan.totals.running;
     }
 
     function renderKept() {
@@ -543,70 +494,10 @@ export const shutdownView = {
 
     // Owner notices: the dashboard shows every message first, then asks the server to send each one
     // as the Webex bot. The server writes the same message from its own data and records the notice.
-    const notifyDialog = $("shutdown-notify-dialog");
-    let notices = [];
-    let notifyCancelled = false;
-    function buildNotices() {
-      const viewer = ctx.data()?.viewer || {};
-      const result = lib.ownerNotices(plan.rows, { title: shutdown.title, stopDate: shutdown.stopDate, resumeDate: shutdown.resumeDate, dashboardUrl: config.notifications?.dashboardUrl, accountLabels, sender: viewer.email || null, onlyAwaiting: $("shutdown-notify-awaiting").checked });
-      notices = result.notices;
-      const instances = notices.reduce((sum, notice) => sum + notice.rows.length, 0);
-      $("shutdown-notify-summary").textContent = notices.length
-        ? "Send " + notices.length + " Webex direct message" + (notices.length === 1 ? "" : "s") + " covering " + instances + " running instance" + (instances === 1 ? "" : "s") + ". The Webex bot sends them; review each message below."
-        : result.answered.length ? "Every owner with an email has already said OK to stop. Clear the box above to send the message again anyway."
-        : "No running Non-essential instance has an owner email yet. Add owner emails from Overview first.";
-      $("shutdown-notify-missing").hidden = !result.missing.length;
-      $("shutdown-notify-missing").textContent = result.missing.length ? result.missing.length + " running instance" + (result.missing.length === 1 ? " has" : "s have") + " no owner email and will not be notified. Search Overview for “no owner email” to add them." : "";
-      $("shutdown-notify-list").replaceChildren(...notices.map((notice, index) => h("details", { open: index === 0 || null },
-        h("summary", { text: notice.email + " · " + notice.rows.length + " instance" + (notice.rows.length === 1 ? "" : "s") }), h("pre", { text: notice.markdown }))));
-      $("shutdown-notify-list").hidden = false;
-      $("shutdown-notify-progress").replaceChildren();
-      $("shutdown-notify-go").hidden = !notices.length; $("shutdown-notify-go").disabled = false;
-      $("shutdown-notify-go").textContent = "Send " + notices.length + " message" + (notices.length === 1 ? "" : "s");
-      $("shutdown-notify-cancel").textContent = "Cancel";
-    }
-    $("shutdown-notify").addEventListener("click", () => { $("shutdown-notify-awaiting").disabled = false; buildNotices(); notifyDialog.showModal(); });
-    $("shutdown-notify-awaiting").addEventListener("change", () => { if (!notifying) buildNotices(); });
-    $("shutdown-notify-cancel").addEventListener("click", () => { if (!notifying) notifyDialog.close(); else notifyCancelled = true; });
-    notifyDialog.addEventListener("cancel", (event) => { if (notifying) event.preventDefault(); });
-    $("shutdown-notify-go").addEventListener("click", async () => {
-      notifying = true; notifyCancelled = false;
-      $("shutdown-notify-awaiting").disabled = true;
-      $("shutdown-notify-go").hidden = true; $("shutdown-notify-list").hidden = true;
-      $("shutdown-notify-cancel").textContent = "Stop after current";
-      renderButtons();
-      const status = new Map(notices.map((notice) => {
-        const node = h("span", { "data-status": "queued", text: "Queued" });
-        $("shutdown-notify-progress").append(h("li", {}, h("span", { text: notice.email + " · " + notice.rows.length }), node));
-        return [notice.email, node];
-      }));
-      const set = (notice, value, text) => { const node = status.get(notice.email); node.dataset.status = value; node.textContent = text; };
-      let sent = 0; let failed = 0;
-      ctx.activity("Webex", "notifying " + notices.length + " owner(s) about the " + (shutdown.title || "shutdown plan") + ".");
-      for (const notice of notices) {
-        if (notifyCancelled) { set(notice, "skipped", "Not sent"); continue; }
-        set(notice, "working", "Sending…");
-        try {
-          const items = notice.rows.map((row) => ({ profile: row.profile, region: row.region, accountId: row.accountId, resourceId: row.resourceId }));
-          const result = await ctx.postJson("/api/workload-priority", { kind: "owner-notice", email: notice.email, items });
-          const results = result.data?.results || [];
-          // Plan rows are copies; update the shared resources so every tab sees the notice.
-          const byKey = new Map(ctx.resources().map((resource) => [resource.key, resource]));
-          for (const item of results) { const resource = byKey.get(item.accountId + ":" + item.region + ":" + item.resourceId); if (resource && item.notice) resource.notice = item.notice; }
-          const left = results.filter((item) => item.error && !item.notice).length;
-          sent += 1; set(notice, "requested", left ? "Sent; " + left + " instance" + (left === 1 ? "" : "s") + " left out" : "Sent");
-        } catch (error) {
-          failed += 1;
-          set(notice, "failed", lib.noticeText(error instanceof Error ? error.message : error, 160) || "Failed");
-        }
-      }
-      notifying = false;
-      $("shutdown-notify-cancel").textContent = "Close";
-      const summary = sent + " Webex message" + (sent === 1 ? "" : "s") + " sent" + (failed ? ", " + failed + " failed" : "");
-      ctx.activity("Webex", summary + ".");
-      ctx.toast(summary + ".");
-      update(ctx.resources());
-    });
+    // Notify owners opens the page's shared Webex dialog with the plan's running instances.
+    $("shutdown-notify").addEventListener("click", () => ctx.notify?.(plan.rows.filter((row) => row.running).map((row) => row.key), { scope: (shutdown.title || "Shutdown plan") + ": running Non-essential instances" }));
+    // The header's Notify on Webex covers what this tab lists right now.
+    ctx.notifyTargets?.(() => visibleRows().map((row) => row.key));
 
     // Owner reply: notice links open here (#view=shutdown&respond=i-…[&choice=stop|keep]; older links use keep=).
     // The owner answers OK to stop or Keep online per instance; the server checks the signed-in email against each owner email.

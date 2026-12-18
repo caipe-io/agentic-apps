@@ -14,7 +14,7 @@ import { canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEm
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
-import { ec2ShutdownConfiguration, shutdownView } from "./views/shutdown.mjs";
+import { ec2ShutdownConfiguration } from "./views/shutdown.mjs";
 import { sendWebexDirectMessage, webexBotConfiguration, WebexSendError } from "./webex.mjs";
 import { canManageEc2Power, createEc2PowerRequests, ec2PowerConfiguration, Ec2PowerError } from "./power.mjs";
 import { EC2_POWER_SCOPE } from "./power-contract.mjs";
@@ -22,6 +22,8 @@ import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2Re
 import { buildEc2PriorityReview, EC2_PRIORITY_WRITE_SCOPE, parseEc2PriorityChange } from "./priority.mjs";
 import { createEc2PriorityStore, StalePriorityError } from "./priority-store.mjs";
 import { createResourceExplorerInventory, readResourceFilters, resourceExplorerScope } from "./resource-explorer.mjs";
+import { createEc2TagLabelStores, createEc2TagWriter, ec2LabelTagConfiguration, labelTagKeys } from "./tag-labels.mjs";
+import { ownerMessages } from "./notices.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
 const inventory = createAwsInventoryService(configuration);
@@ -31,9 +33,14 @@ const priorityMongo = process.env.EC2_PRIORITY_MONGODB_URI
   ? new MongoClient(process.env.EC2_PRIORITY_MONGODB_URI, { serverSelectionTimeoutMS: 3_000, socketTimeoutMS: 5_000 })
   : null;
 const labelDatabase = priorityMongo?.db(process.env.EC2_PRIORITY_MONGODB_DATABASE || "ec2_dashboard");
-const priorities = labelDatabase && createEc2PriorityStore(labelDatabase.collection("workload_priorities"), configuration.partition);
-const labels = labelDatabase && createEc2LabelStore(labelDatabase.collection("workload_labels"), configuration.partition);
 const fleet = createFleetScan(configuration, { inventory, clientsForScope: createAwsScopeClients(configuration) });
+// EC2_LABEL_STORE=tags keeps labels as AWS tags on the resources, so every deployment that scans the
+// same accounts shows the same labels. Otherwise labels live in this deployment's database.
+const labelTags = ec2LabelTagConfiguration(process.env, configuration);
+const tagWriter = labelTags.enabled && labelTags.roleName ? createEc2TagWriter(configuration, labelTags) : null;
+const tagStores = labelTags.enabled ? createEc2TagLabelStores({ keys: labelTags.keys, ownerKey: labelTags.ownerKey, writer: tagWriter, fleet }) : null;
+const priorities = tagStores ? tagStores.priorities : labelDatabase && createEc2PriorityStore(labelDatabase.collection("workload_priorities"), configuration.partition);
+const labels = tagStores ? tagStores.labels : labelDatabase && createEc2LabelStore(labelDatabase.collection("workload_labels"), configuration.partition);
 const priorityEditors = new Set((process.env.EC2_PRIORITY_ALLOWED_SUBJECTS || "")
   .split(",").map((subject) => subject.trim()).filter(Boolean));
 // Members of these Grid teams may save labels and use Stop/Start where those are enabled.
@@ -50,7 +57,8 @@ const dashboardUrl = String(process.env.EC2_DASHBOARD_URL || "").trim();
 if (dashboardUrl && !/^https:\/\/[^\s"'<>]+$/.test(dashboardUrl)) throw new Error("EC2_DASHBOARD_URL must be an https URL.");
 // Label writes are on where the host grants ec2:priority:write (preview). The host signs that
 // scope only on the save request, so page loads cannot see it; this flag says the deployment allows writes.
-const labelWritesEnabled = process.env.EC2_LABEL_WRITES_ENABLED === "true";
+const labelWritesEnabled = process.env.EC2_LABEL_WRITES_ENABLED === "true" && (!labelTags.enabled || Boolean(tagWriter));
+if (process.env.EC2_LABEL_WRITES_ENABLED === "true" && !labelWritesEnabled) console.warn("[ec2-labels] Label writes need EC2_LABEL_TAG_ROLE_NAME with EC2_LABEL_STORE=tags; labels stay read-only.");
 const powerSettings = ec2PowerConfiguration(process.env, configuration);
 const power = createEc2PowerRequests({ configuration, settings: powerSettings, inventory });
 const rebootSettings = ec2RebootConfiguration(process.env, configuration);
@@ -187,14 +195,21 @@ const server = createServer(async (request, response) => {
 
 let stopBackgroundRefresh;
 let stopFleetScan;
+let labelTagTimer;
 server.listen(Number(process.env.EC2_APP_PORT || "3043"), () => {
   console.log(`AWS Resource Dashboard listening on http://localhost:${server.address().port}`);
   if (configuration.backgroundRefreshEnabled) stopFleetScan = fleet.start();
+  // Labels another deployment saved as tags show up within one refresh, without a full rescan.
+  if (labelTags.enabled) {
+    const refreshLabels = () => { void fleet.refreshTags(labelTagKeys(labelTags)).then((updated) => { if (updated) console.info("[ec2-label-tags] Label tags refreshed", { updated }); }).finally(() => { labelTagTimer = setTimeout(refreshLabels, labelTags.refreshMs); labelTagTimer.unref?.(); }); };
+    labelTagTimer = setTimeout(refreshLabels, labelTags.refreshMs); labelTagTimer.unref?.();
+  }
   if (configuration.backgroundRefreshEnabled) stopBackgroundRefresh = inventory.startBackgroundRefresh({ onRefresh: (status) => console.log("[ec2] Background cache refresh", { completedScopes: status.completedScopes, totalScopes: status.totalScopes, failures: status.failures, nextRefreshAt: status.nextRefreshAt }) });
 });
 server.on("close", () => {
   stopBackgroundRefresh?.();
   stopFleetScan?.();
+  clearTimeout(labelTagTimer);
   void priorityMongo?.close();
 });
 
@@ -347,8 +362,10 @@ async function ownerReply(input, identity, editor, response) {
 
 /**
  * Sends one owner notice as the Webex bot. The server writes the message from its own scan and
- * labels, so the bot only ever tells an owner about their own running Non-essential instances;
- * instances that do not qualify are left out and reported. Sent instances are recorded as notified.
+ * labels, so the bot only ever tells an owner about resources they own: running Non-essential
+ * instances get the shutdown questions (OK to stop / Keep online), and any other resource a request
+ * to review it. Resources the recipient does not own are left out and reported. Instances in the
+ * shutdown plan are recorded as notified.
  */
 async function sendOwnerNotice(input, identity, response) {
   if (!labels || !webexBot) { sendJson(response, 503, { success: false, error: "Owner notices are not configured here." }); return; }
@@ -357,26 +374,31 @@ async function sendOwnerNotice(input, identity, response) {
   catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
   const rows = [];
   const results = [];
+  const TYPE_LABEL = { instance: "EC2 instance", volume: "EBS volume", address: "Elastic IP" };
   for (const target of request.targets) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
-    const row = fleet.findInstance(target);
-    if (!row) { results.push({ ...result, error: "The instance is not in the latest scan of this account and region." }); continue; }
+    const row = fleet.findResource(target);
+    if (!row) { results.push({ ...result, error: "It is not in the latest scan of this account and region." }); continue; }
     try {
-      const [withPriority] = await priorities.list([row]);
+      const kind = resourceKind(target.resourceId);
+      const [withPriority] = kind === "instance" ? await priorities.list([row]) : [row];
       const [withLabels] = await labels.list([{ ...withPriority, resourceId: target.resourceId }]);
       const owner = resourceOwnerEmail(withLabels.workloadLabels, row.tags, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys);
       if (owner !== request.email) { results.push({ ...result, error: owner ? "Its owner is " + owner + "." : "It has no owner email." }); continue; }
-      if (withPriority.workloadPriority?.value !== "non-essential") { results.push({ ...result, error: "It is not in the shutdown plan." }); continue; }
-      if (row.state !== "running") { results.push({ ...result, error: "It is not running." }); continue; }
-      rows.push({ ...withLabels, resourceId: target.resourceId, running: true, ownerEmail: request.email, target, result });
+      const priority = withPriority.workloadPriority?.value || null;
+      const inPlan = kind === "instance" && priority === "non-essential" && row.state === "running";
+      const name = kind === "instance" ? row.name : row.name || row.publicIp || null;
+      const state = kind === "instance" ? row.state : kind === "volume" ? row.state : row.associated ? "associated" : "unassociated";
+      rows.push({ resourceId: target.resourceId, name, profile: row.profile, region: row.region, typeLabel: TYPE_LABEL[kind], instanceType: row.instanceType || null,
+        state, monthly: null, ownerEmail: request.email, inPlan, priority, ownerReply: withLabels.workloadLabels?.ownerReply || null, target, result: { ...result, inPlan } });
     } catch (error) {
       console.warn("[ec2-owner-notice] Label read failed", { error: error?.name || "Error" });
-      results.push({ ...result, error: "Could not check this instance. Try again." });
+      results.push({ ...result, error: "Could not check this resource. Try again." });
     }
   }
-  if (!rows.length) { sendJson(response, 400, { success: false, error: "None of these instances can go in a notice to " + request.email + ".", data: { results } }); return; }
+  if (!rows.length) { sendJson(response, 400, { success: false, error: "None of these resources can go in a notice to " + request.email + ".", data: { results } }); return; }
   const accountLabels = Object.fromEntries(configuration.accounts.map((account) => [account.profile, account.label || account.profile]));
-  const [notice] = shutdownView.lib.ownerNotices(rows, {
+  const [notice] = ownerMessages(rows, {
     title: shutdownSettings.title, stopDate: shutdownSettings.stopDate, resumeDate: shutdownSettings.resumeDate,
     dashboardUrl, accountLabels, sender: normalizeOwnerEmail(identity?.email),
   }).notices;
@@ -388,12 +410,14 @@ async function sendOwnerNotice(input, identity, response) {
     return;
   }
   const by = normalizeOwnerEmail(identity?.email) || identity.subject;
-  for (const { target, result } of rows) {
-    try { result.notice = await labels.recordNotice({ target, by, subject: identity.subject }); }
-    catch (error) { console.warn("[ec2-owner-notice] Record failed", { error: error?.name || "Error" }); result.error = "Sent, but the notice could not be recorded."; }
+  for (const { target, result, inPlan } of rows) {
+    if (inPlan) {
+      try { result.notice = await labels.recordNotice({ target, by, subject: identity.subject }); }
+      catch (error) { console.warn("[ec2-owner-notice] Record failed", { error: error?.name || "Error" }); result.error = "Sent, but the notice could not be recorded."; }
+    }
     results.push(result);
   }
-  console.info("[ec2-owner-notice] Owner notice sent", { subject: identity.subject, decisionId: identity.decisionId, instances: rows.length, skipped: request.targets.length - rows.length });
+  console.info("[ec2-owner-notice] Owner notice sent", { subject: identity.subject, decisionId: identity.decisionId, plan: rows.filter((row) => row.inPlan).length, review: rows.filter((row) => !row.inPlan).length, skipped: request.targets.length - rows.length });
   sendJson(response, 200, { success: true, data: { sent: true, instances: rows.length, results } });
 }
 

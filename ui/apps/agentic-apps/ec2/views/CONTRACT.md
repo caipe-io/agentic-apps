@@ -40,6 +40,9 @@ constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
 | `canEditLabels()` / `canManagePower()` / `canNotifyOwners()` / `canKeepOnline()` | Caller permissions from the latest payload |
 | `link()` / `onLink(fn)` | Deep-link parameters from the URL hash (`URLSearchParams`), read before views start; `fn(params)` on each later hash change |
 | `bindQuery(fields, apply)` | Put this tab's filters in the address bar. `fields` maps a URL key to an element id in this panel (`{ q: "example-filter", idle: "example-idle" }`); keys `view`, `tab`, `instanceId` and `search` are reserved. Text inputs, checkboxes and selects work; values equal to the element's default stay out of the URL, and a select takes only values it offers unless it has `data-url-open`. On a shared link or Back/Forward the page writes the values into the elements, then calls `apply()` to re-render |
+| `notify(keys, { scope })` | Open the page's Webex owner notice dialog for these resource keys (`accountId:region:resourceId`) |
+| `notifyTargets(fn)` | `fn()` returns the resource keys this tab shows right now; the header's **Notify on Webex** uses it while this tab is open |
+| `accountBadge(profile, { region })` / `ownerBadge(email)` | The page's account badge (colored dot and name) and owner email pill; use them wherever a row shows an account or an owner email |
 | `queryChanged()` | Call after your filters take effect (input, change, submit, a button that sets a filter), so the address bar follows. The page debounces it and replaces the current history entry |
 
 Use the page's CSS variables (`--bg`, `--surface`, `--raised`, `--line`, `--line-2`, `--text`,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolveEc2Scope } from "./inventory.mjs";
 import { EC2_PRIORITIES } from "./priority.mjs";
 
-/** Dashboard lifecycle labels. Values are stored as keys; AWS tags are never written. */
+/** Dashboard lifecycle labels. Values are stored as keys (in the label database, or in a Lifecycle tag with EC2_LABEL_STORE=tags). */
 export const EC2_LIFECYCLES = {
   delete: "DELETE",
   "recheck-6m": "Recheck in 6 months",
@@ -79,13 +79,13 @@ function plainReason(value) {
   return reason || null;
 }
 
-function instanceTargets(items, configuration, limit, verb) {
+function instanceTargets(items, configuration, limit, verb, { anyKind = false } = {}) {
   if (!Array.isArray(items) || !items.length || items.length > limit) throw new Error(verb + " between 1 and " + limit + " instances at a time.");
   const seen = new Set();
   return items.map((item) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid instance.");
     const target = resolveEc2LabelTarget(item, configuration);
-    if (resourceKind(target.resourceId) !== "instance") throw new Error("Only EC2 instances are in the shutdown plan.");
+    if (!anyKind && resourceKind(target.resourceId) !== "instance") throw new Error("Only EC2 instances are in the shutdown plan.");
     const key = [target.accountId, target.region, target.resourceId].join(":");
     if (seen.has(key)) throw new Error("Each instance can appear once per request.");
     seen.add(key);
@@ -107,11 +107,11 @@ export function parseOwnerReply(input, configuration) {
   return { replies, reason: plainReason(input.reason) };
 }
 
-/** One owner notice an editor asks the server to send: the owner's email and the instances it covers. */
+/** One owner notice an editor asks the server to send: the owner's email and the resources it covers. */
 export function parseOwnerNotice(input, configuration, domains = []) {
   const email = normalizeOwnerEmail(input.email, domains);
   if (!email) throw new Error(domains.length ? "Send notices to an owner email at " + domains.join(" or ") + "." : "Send notices to a valid owner email.");
-  const targets = instanceTargets(input.items, configuration, EC2_OWNER_REPLY_LIMIT, "Notify about").map(({ target }) => target);
+  const targets = instanceTargets(input.items, configuration, EC2_OWNER_REPLY_LIMIT, "Notify about", { anyKind: true }).map(({ target }) => target);
   return { email, targets };
 }
 
