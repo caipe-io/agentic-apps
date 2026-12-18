@@ -456,9 +456,10 @@ export const shutdownView = {
       renderWhen(); renderTiles(); renderAccess(); renderKept(); renderTable();
     }
 
-    $("shutdown-filter").addEventListener("input", renderTable);
-    $("shutdown-status").addEventListener("change", () => { renderKept(); renderTable(); });
-    $("shutdown-kept-view").addEventListener("click", () => { $("shutdown-status").value = $("shutdown-status").value === "kept" ? "running" : "kept"; renderKept(); renderTable(); });
+    $("shutdown-filter").addEventListener("input", () => { renderTable(); ctx.queryChanged?.(); });
+    $("shutdown-status").addEventListener("change", () => { renderKept(); renderTable(); ctx.queryChanged?.(); });
+    $("shutdown-kept-view").addEventListener("click", () => { $("shutdown-status").value = $("shutdown-status").value === "kept" ? "running" : "kept"; renderKept(); renderTable(); ctx.queryChanged?.(); });
+    ctx.bindQuery?.({ q: "shutdown-filter", show: "shutdown-status" }, () => { renderKept(); renderTable(); });
     $("shutdown-select").addEventListener("click", () => { for (const row of plan.rows) if (row.stoppable) selected.add(row.key); renderTable(); });
     $("shutdown-select-confirmed").addEventListener("click", () => { selected.clear(); for (const row of plan.rows) if (row.stoppable && row.reply === "confirmed") selected.add(row.key); renderTable(); });
     $("shutdown-csv").addEventListener("click", () => {

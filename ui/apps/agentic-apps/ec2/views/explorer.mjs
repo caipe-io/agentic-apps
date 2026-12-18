@@ -197,7 +197,7 @@ const MARKUP = `<div class="card">
     </form>
     <div class="explorer-refine" role="group" aria-labelledby="explorer-refine-label">
       <p id="explorer-refine-label" class="small muted explorer-hint">Narrow the loaded results</p>
-      <label>Resource type<select id="explorer-type"><option value="">All types</option></select></label>
+      <label>Resource type<select id="explorer-type" data-url-open><option value="">All types</option></select></label>
       <label>Account<select id="explorer-account"><option value="">All accounts</option></select></label>
       <label>Tag<input id="explorer-tag" type="search" maxlength="200" placeholder="key or key=value" autocomplete="off" spellcheck="false"></label>
     </div>
@@ -394,6 +394,7 @@ export const explorerView = {
       state.nextToken = null;
       state.loaded = false;
       void load(false);
+      ctx.queryChanged?.();
     }
 
     $("explorer-filters").addEventListener("submit", (event) => { event.preventDefault(); apply(); });
@@ -404,9 +405,11 @@ export const explorerView = {
       $("explorer-tag").value = "";
       apply();
     });
-    $("explorer-type").addEventListener("change", render);
-    $("explorer-account").addEventListener("change", render);
-    $("explorer-tag").addEventListener("input", render);
+    const refine = () => { render(); ctx.queryChanged?.(); };
+    $("explorer-type").addEventListener("change", refine);
+    $("explorer-account").addEventListener("change", refine);
+    $("explorer-tag").addEventListener("input", refine);
+    ctx.bindQuery?.({ q: "explorer-q", service: "explorer-service", region: "explorer-region", priority: "explorer-priority", type: "explorer-type", account: "explorer-account", tag: "explorer-tag" }, apply);
     more.addEventListener("click", () => { if (state.nextToken && !state.loading) void load(true); });
 
     ctx.onShow(() => { if (!state.loaded && !state.loading) void load(false); });

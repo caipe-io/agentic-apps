@@ -26,3 +26,12 @@ test("view helpers reach each other by name once sent to the browser", async () 
   assert.equal(fleet.models[0].model, "NVIDIA A10G");
   for (const view of views) assert.equal(typeof view.init, "function");
 });
+
+test("address-bar helpers work once sent to the browser", async () => {
+  const { serializeUrlState } = await import("./command-center.mjs");
+  const urlState = new Function("return " + serializeUrlState())();
+  assert.equal(typeof urlState.createNavigation, "function");
+  const parsed = urlState.readLocation("?tab=gpu", "#respond=i-1", urlState.legacyTabs);
+  assert.equal(parsed.view, "gpu");
+  assert.equal(urlState.search(parsed.view, [["q", "a100"]]), "view=gpu&q=a100");
+});
