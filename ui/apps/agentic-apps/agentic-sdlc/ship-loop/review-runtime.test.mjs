@@ -1,0 +1,334 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { registerHooks } from "node:module";
+import { setReviewFixture } from "./fixtures/review-tools.mjs";
+import { reviewSubmission, runReview } from "./src/lib/agentic-sdlc/review-runtime.ts";
+import { reviewSkillReport, findingSkillReport } from "./src/lib/agentic-sdlc/review-skills.mjs";
+
+const user = { id: 17 };
+const file = (filename, sha) => ({ filename, sha, status: "modified", patch: "@@ -1 +1 @@\n-old\n+new" });
+const finding = {
+  key: "missing-check", title: "Restore the check", body: "Missing check on a new path.",
+  anchor: { path: "a.ts", line: 1, side: "RIGHT" },
+  found_by: ["sentry-find-bugs"], verified_by: [],
+};
+
+function fixture() {
+  const scope = { repository: "example/repository", task: "example-task", number: 3, head: "a".repeat(40) };
+  const files = [file("a.ts", "1"), file("b.ts", "2")];
+  const reviews = [], comments = [], writes = [];
+  let saved;
+  const states = {
+    findOne: async filter => saved?._id === filter._id ? structuredClone(saved) : null,
+    async insertOne(doc) {
+      if (saved) throw Object.assign(new Error("Duplicate key"), { code: 11000 });
+      saved = structuredClone(doc);
+    },
+    async replaceOne(filter, doc) {
+      if (saved.revision !== filter.revision || saved._id !== filter._id) return { matchedCount: 0 };
+      saved = structuredClone(doc);
+      return { matchedCount: 1 };
+    },
+  };
+  const pr = { state: "open", merged: false, draft: false, head: {}, base: { repo: { id: 10 }, sha: "b".repeat(40) } };
+  const client = {
+    reactions: { createForIssue: async () => {} },
+    paginate: async method => structuredClone(method),
+    pulls: {
+      listReviews: reviews, listFiles: files,
+      get: async () => ({ data: { ...pr, head: { sha: scope.head, ...pr.head }, changed_files: files.length } }),
+      async createReview(input) {
+        assert.equal(input.event, "COMMENT");
+        writes.push("review");
+        const data = { ...input, user, state: "COMMENTED", id: reviews.length + 1, html_url: "https://example.test/review" };
+        reviews.push(data);
+        return { data };
+      },
+    },
+    repos: {
+      compareCommitsWithBasehead: async ({ basehead }) => ({
+        data: { merge_base_commit: { sha: basehead.split("...")[0] }, files },
+      }),
+    },
+    issues: {
+      listComments: comments,
+      async createComment({ body }) {
+        writes.push("create");
+        const data = { id: 14, user, body, html_url: "https://example.test/comment" };
+        comments.push(data);
+        return { data };
+      },
+      async updateComment({ body, comment_id }) {
+        assert.equal(comment_id, 14);
+        writes.push("edit");
+        const data = comments.find(c => c.id === comment_id);
+        data.body = body;
+        return { data };
+      },
+    },
+  };
+  const ctx = { client, scope, states, userId: user.id, repoId: "10", bindingKey: "test", checkBinding: async () => {}, footer: "" };
+  const plan = () => runReview(ctx);
+  async function submit(fields = {}, selected) {
+    const result = selected ?? await plan();
+    const report = {
+      inspected: [...result.paths, ...result.removed], verification: "complete",
+      evidence: "Checks passed.", walkthrough: "The setting now defaults to off.",
+      used: ["sentry-find-bugs"], findings: [], fixed: [], remaining: [], ...fields,
+    };
+    return runReview(ctx, reviewSubmission.parse({ ...scope, plan: result.plan, report }));
+  }
+  return { ctx, plan, submit, reviews, comments, writes, scope, files, pr, client };
+}
+
+test("persists a private baseline across quiet commits and selects only the new delta", async () => {
+  const f = fixture();
+  assert.equal((await f.plan()).mode, "full");
+  await f.submit();
+  f.scope.head = "c".repeat(40);
+  f.files[0].sha = "3";
+  const plan = await f.plan();
+  assert.deepEqual(plan.paths, ["a.ts"]);
+  assert.deepEqual(plan.patches.map(p => p.path), ["a.ts"]);
+  await assert.rejects(f.submit({ inspected: [] }), /Coverage/);
+  assert.equal((await f.submit()).status, "quiet");
+  f.scope.head = "d".repeat(40);
+  f.files.pop();
+  const after = await f.plan();
+  assert.equal(after.last_inspected, "c".repeat(40));
+  assert.equal(after.last_published, "a".repeat(40));
+  assert.deepEqual(after.paths, []);
+  assert.deepEqual(after.removed, ["b.ts"]);
+  await f.submit({ change: "Reverted a dependency.", walkthrough: "The previous dependency is active." });
+  assert.deepEqual(f.writes, ["review", "create", "review", "edit"]);
+  assert.equal(f.comments.length, 1);
+  assert.match(f.comments[0].body, /previous dependency/);
+  f.pr.base.sha = "e".repeat(40);
+  assert.equal((await f.plan()).mode, "full");
+});
+
+test("unchanged heads are quiet and a checked fix retires its stable finding key", async () => {
+  const f = fixture();
+  await f.submit({ findings: [finding] });
+  const first = f.reviews[0];
+  const context = { trusted: true, taskId: f.scope.task, headSha: f.scope.head };
+  const used = reviewSkillReport(first.body, context);
+  assert.equal(used.status, "reported");
+  assert.equal(findingSkillReport(first.comments[0].body, context, used).status, "reported");
+  assert.match(first.body, /1 new finding/);
+  await assert.rejects(f.submit(), /Recheck each/);
+  const repeated = { remaining: [finding.key], findings: [finding], change: "Repeat" };
+  assert.equal((await f.submit(repeated)).status, "quiet");
+  f.scope.head = "c".repeat(40);
+  assert.equal((await f.submit(repeated)).verdict, "findings");
+  assert.deepEqual(f.writes, ["review", "create"]);
+  f.files[0].sha = "4";
+  f.scope.head = "d".repeat(40);
+  await f.submit({ fixed: [{ key: finding.key, evidence: "The guard now checks this path." }] });
+  assert.match(f.reviews[1].body, /✅.*Verified fix.*guard/);
+  assert.deepEqual((await f.plan()).open, []);
+  assert.deepEqual(f.writes, ["review", "create", "review"]);
+});
+
+test("later edits cannot replay the previous public change summary", async () => {
+  const f = fixture();
+  await f.submit();
+  const change = "Enables retries for transient errors.";
+  f.scope.head = "c".repeat(40);
+  f.files[0].sha = "3";
+  await f.submit({ change });
+  f.scope.head = "d".repeat(40);
+  f.files[1].sha = "4";
+  assert.equal((await f.submit({ change })).status, "quiet");
+  assert.equal(f.reviews.length, 2);
+  f.scope.head = "e".repeat(40);
+  f.files[1].sha = "5";
+  await f.submit({ change, findings: [finding] });
+  assert.equal(f.reviews.length, 3);
+  assert.ok(!f.reviews.at(-1).body.includes(change));
+  assert.equal(f.reviews.at(-1).comments.length, 1);
+});
+
+test("competing submissions share one publication fence and reject stale plans", async () => {
+  const f = fixture();
+  const plan = await f.plan();
+  const results = await Promise.allSettled([f.submit({}, plan), f.submit({}, plan)]);
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+  assert.deepEqual(f.writes, ["review", "create"]);
+  await assert.rejects(f.submit({}, plan), /plan changed/);
+});
+
+for (const kind of ["deleted", "replaced", "edited", "wrong author", "duplicate"]) {
+  test("refuses a walkthrough that was " + kind, async () => {
+    const f = fixture();
+    await f.submit();
+    const comment = f.comments[0];
+    if (kind === "deleted") f.comments.pop();
+    if (kind === "replaced") comment.id = 90;
+    if (kind === "edited") comment.body += "Human note";
+    if (kind === "wrong author") comment.user = { id: 90 };
+    if (kind === "duplicate") f.comments.push({ ...comment, id: 80 });
+    f.scope.head = "c".repeat(40);
+    f.files[1].sha = "4";
+    await assert.rejects(f.submit({ change: "Changed behavior." }), /walkthrough/i);
+    assert.deepEqual(f.writes, ["review", "create"]);
+  });
+}
+
+for (const [target, method] of [["pulls", "createReview"], ["issues", "createComment"], ["issues", "updateComment"]]) {
+  test("lost " + method + " response recovers by readback without replay", async () => {
+    const f = fixture();
+    if (method === "updateComment") {
+      await f.submit();
+      f.scope.head = "e".repeat(40);
+      f.files[0].sha = "new";
+    }
+    const original = f.client[target][method];
+    f.client[target][method] = async input => {
+      await original(input);
+      throw new Error("Disconnected");
+    };
+    await assert.rejects(f.submit({ walkthrough: "A different default.", change: "Changed default." }), /Disconnected/);
+    const recovery = await f.plan();
+    assert.equal(recovery.recover, true);
+    await runReview(f.ctx, { ...f.scope, plan: recovery.plan });
+    assert.equal((await f.plan()).recover, false);
+    assert.equal(f.comments.length, 1);
+    assert.equal(f.reviews.length, method === "updateComment" ? 2 : 1);
+    assert.equal(f.writes.filter(w => w === "edit").length, method === "updateComment" ? 1 : 0);
+  });
+}
+
+test("rejects unrelated pending reviews, stale heads and disabled bindings", async () => {
+  const f = fixture();
+  f.reviews.push({ user, state: "PENDING" });
+  await assert.rejects(f.submit(), /pending/);
+  f.pr.head.sha = "b".repeat(40);
+  await assert.rejects(f.plan(), /eligible/);
+  f.ctx.checkBinding = async () => { throw new Error("disabled"); };
+  await assert.rejects(f.plan(), /disabled/);
+  assert.deepEqual(f.writes, []);
+});
+
+test("uncertain review without positive readback stays fenced; a definite rejection allows correction", async () => {
+  const f = fixture();
+  f.client.pulls.createReview = async () => { throw new Error("Timeout"); };
+  await assert.rejects(f.submit(), /Timeout/);
+  await assert.rejects(f.submit(), /uncertain/);
+  assert.equal((await f.plan()).recover, true);
+  const other = fixture();
+  other.client.pulls.createReview = async () => { throw Object.assign(new Error("Rejected"), { status: 422 }); };
+  await assert.rejects(other.submit(), /Rejected/);
+  assert.equal((await other.plan()).recover, false);
+});
+
+test("suggestions must fit one verified right-side hunk and callers cannot supply a comment ID", async () => {
+  const f = fixture();
+  const body = "Restore the guard.\n\n```suggestion\ncheck();\n```";
+  const selected = await f.plan();
+  assert.throws(() => reviewSubmission.parse({ ...f.scope, plan: selected.plan, comment_id: 12 }));
+  for (const anchor of [{ ...finding.anchor, side: "LEFT" }, { ...finding.anchor, line: 2 }]) {
+    await assert.rejects(f.submit({ findings: [{ ...finding, body, anchor }] }), /suggestion/);
+  }
+  await f.submit({ findings: [{ ...finding, body }] });
+  assert.ok(f.reviews[0].comments[0].body.startsWith(body));
+});
+
+test("untrusted comments and same-author marker copies cannot grant edit ownership", async () => {
+  const f = fixture();
+  const body = "<!-- caipe-pr-walkthrough:v1;task=example-task;repo=example/repository;pr=3 -->\n**📝 Walkthrough**";
+  f.comments.push({ id: 8, user, body });
+  await assert.rejects(f.submit(), /ownership/);
+  f.comments[0].user = { id: 99 };
+  await f.submit();
+  assert.equal(f.comments[0].body, body);
+  assert.deepEqual(f.writes, ["review", "create"]);
+});
+
+test("a force push never trusts compare hunks from an unrelated merge base", async () => {
+  const f = fixture();
+  await f.submit();
+  f.files[0].sha = "4";
+  f.scope.head = "c".repeat(40);
+  f.client.repos.compareCommitsWithBasehead = async () => ({
+    data: { merge_base_commit: { sha: "d".repeat(40) }, files: f.files },
+  });
+  const plan = await f.plan();
+  assert.deepEqual(plan.patches, []);
+  assert.deepEqual(plan.paths, ["a.ts"]);
+});
+
+test("non-public verdicts retain missing verification and cannot bury open findings", async () => {
+  const f = fixture();
+  await f.submit({ verification: "incomplete" });
+  assert.match(f.reviews[0].body, /Verification incomplete/);
+  await f.submit({ findings: [finding] });
+  f.files[0].sha = "3";
+  f.scope.head = "d".repeat(40);
+  const result = await f.submit({ change: "The feature is now on.", remaining: [finding.key] });
+  assert.equal(result.verdict, "findings");
+  assert.match(f.reviews.at(-1).body, /1 previously reported finding remains · 0 new/);
+  assert.equal(f.reviews.at(-1).comments.length, 0);
+});
+
+test("MCP uses the caller's enabled task, connected account and canonical repository", async t => {
+  const f = fixture();
+  const entry = new URL("./src/lib/agentic-sdlc/review-tools.ts", import.meta.url);
+  const fixtureUrl = new URL("./fixtures/review-tools.mjs", import.meta.url);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === entry.href) {
+        if (["./review-runtime", "./review-policy"].includes(specifier))
+          return { url: new URL(specifier + ".ts", entry).href, shortCircuit: true };
+        if (["@/lib/mongodb", "./review-bindings", "./mongo-collections", "./review-setup"].includes(specifier))
+          return { url: fixtureUrl.href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  const { registerReviewTools } = await import(entry.href).finally(() => hooks.deregister());
+  const binding = {
+    repo_id: "10", full_name: f.scope.repository, owner_sub: "owner", task_id: f.scope.task,
+    github_user_id: user.id, github_login: "example", state: "enabled", runtime_version: 1,
+    agent_id: "agent", binding_key: "test", enabled_at: new Date(),
+  };
+  const identity = { ...user, login: "example" };
+  f.client.users = { getAuthenticated: async () => ({ data: identity }) };
+  const data = {
+    binding, reader: { user: { id: "owner" } }, client: f.client, states: f.ctx.states,
+    meta: { id: 10, full_name: f.scope.repository }, connected: true,
+  };
+  setReviewFixture(data);
+  const server = new McpServer({ name: "example", version: "1" });
+  const client = new Client({ name: "example", version: "1" });
+  registerReviewTools(server, new Request("https://example.test/mcp"));
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); setReviewFixture(null); });
+  await Promise.all([server.connect(left), client.connect(right)]);
+  const tools = await client.listTools();
+  assert.deepEqual(tools.tools.map(tool => tool.name), ["sdlc_review_plan", "sdlc_submit_review"]);
+  const plan = () => client.callTool({ name: "sdlc_review_plan", arguments: f.scope });
+  for (const [object, field, wrong] of [
+    [identity, "id", 19], [data.reader.user, "id", "other"], [binding, "state", "disabled"],
+    [binding, "task_id", "other"], [binding, "repo_id", "11"], [data, "connected", false],
+  ]) {
+    const original = object[field];
+    object[field] = wrong;
+    assert.equal((await plan()).isError, true);
+    object[field] = original;
+  }
+  const result = JSON.parse((await plan()).content[0].text);
+  const response = await client.callTool({
+    name: "sdlc_submit_review",
+    arguments: {
+      ...f.scope, plan: result.plan,
+      report: { inspected: result.paths, verification: "complete", evidence: "Checked.",
+        walkthrough: "Adds a default.", used: [], findings: [], remaining: [], fixed: [] },
+    },
+  });
+  assert.equal(JSON.parse(response.content[0].text).status, "published");
+  assert.deepEqual(f.writes, ["review", "create"]);
+});

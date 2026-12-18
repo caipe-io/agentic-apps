@@ -53,6 +53,7 @@ existing contract fixtures; the published app image now builds this runtime.
 | `AGENTIC_SDLC_REVIEW_TASK_IDS`      | Comma-separated trusted autonomous review task IDs                                                                           |
 | `AGENTIC_SDLC_AUTONOMOUS_ORIGIN`    | Private native Autonomous service origin for signed task hooks; management uses the caller-authorized BFF instead            |
 | `AGENTIC_SDLC_REVIEW_MODEL_ID`      | Operator-approved Dynamic Agents model ID for opted-in reviewers                                                             |
+| `AGENTIC_SDLC_REVIEW_EXECUTION`     | Set `app` for native autonomous tasks with app-managed review state. Unset requires checkpointed review execution v1. |
 | `AGENTIC_SDLC_GITHUB_MCP_ID`        | GitHub MCP server ID; default `mcp-github`                                                                                   |
 | `AGENTIC_SDLC_MANAGED_REVIEW_TASKS` | JSON object mapping lowercase `owner/repo` to an existing externally managed task ID; blocks duplicate provisioning/dispatch |
 | `SHIP_LOOP_ENABLED`                 | Explicit `false` disables domain routes                                                                                      |
@@ -148,8 +149,9 @@ Complex changes can include a collapsed **📦 Changes** table.
 | Equivalent rebase, formatting, CI alone or unchanged findings | No GitHub writes |
 
 Combine qualifying updates in one review. Edit the walkthrough in place only
-when its content changes. Compare with the last published commit so a quiet
-push cannot erase the baseline. Record every verdict in task history. The
+when its content changes. Select files since the last completed inspection,
+including quiet pushes. Summarize public changes since the last published
+review. Record every verdict in task history. The
 dashboard continues to require a submitted review for the current SHA, so a
 quiet push can leave the prior GitHub verdict marked stale.
 The advisory verdict is separate from non-agent GitHub approval and live CI.
@@ -274,29 +276,48 @@ Existing reviewers retain their saved policy after an app update. Adopting the
 new defaults involves the private skill's `skill_content` and task `llm_prompt`
 (followed by a passing security rescan), the autonomous task's `prompt` and
 `trigger.filter`, and the agent's `system_prompt` and `updated_at` cache version.
-The templates are in `review-policy.ts` and `review-eligibility.ts`; the summary
-uses `caipe-pr-presentation-policy:v7` and `caipe-pr-publication-policy:v10`.
-Apply these through the owner's authorized host APIs/UI, preserving resource
-IDs, ownership, model, enabled state and webhook signing key. Include
-`add_issue_comment` and `update_issue_comment` on the scoped GitHub allowlist.
-Updating the image or re-enabling reviews alone does not migrate saved prompts.
+Use the templates in `review-policy.ts` and `review-eligibility.ts`. The
+reviewer needs the exact GitHub read allowlist in `REVIEW_TOOLS` and only
+`sdlc_review_plan` and `sdlc_submit_review` from `agentic_sdlc`. Remove direct
+GitHub comment, reaction and review writes. Keep the general app assistant
+on its two read tools. Update and rescan the private skill, update the agent
+prompt and tools, then have the owner re-enable the binding through setup
+to pin the numeric GitHub account and runtime version. An image update alone
+does not migrate saved reviewers. Resolve any existing walkthrough manually
+before adopting this runtime. It never claims a comment by marker alone.
 
-The walkthrough starts with a stable marker followed by its heading:
+### Persistent review state
 
-```text
-<!-- caipe-pr-walkthrough:v1;task=TASK_ID;repo=OWNER/REPO;pr=PR_NUMBER -->
-```
+The app MCP endpoint uses the verified caller and connected GitHub account.
+Both must match the enabled owner binding, task and registered repository.
+The runtime checks PR eligibility and the requested commit before writing.
 
-The reviewer checks all conversation pages, its connected GitHub identity and
-the exact task, repository and PR before editing. An ambiguous match or failed
-edit is recorded privately. Never use the walkthrough as a verdict or create a
-second comment to work around a failed update.
-
-Only for the first eligible review, reviewers add a 👀 PR-body reaction
-through `add_issue_comment` with `reaction: "eyes"` (no comment body). This marks
-that review has started at least once; it remains after completion and is not a
-live running indicator. GitHub deduplicates that account/reaction across retries
-and heads. Reaction failure is recorded privately and does not block inspection.
+- `sdlc_review_plan` accepts repository, task, PR number and head SHA. It
+  adds a best-effort 👀 reaction on the first review. It fingerprints each PR
+  file's blob, status, previous path and patch. A new base requires full
+  inspection. Otherwise it returns changed paths, paths dropped from the PR,
+  open finding keys and up to 24 KB of comparison hunks. Read omitted patches
+  at the pinned commits. Truncated inventories or more than 200 files stop
+  the review.
+- `sdlc_submit_review` checks the plan revision, exact file coverage and a
+  disposition for every tracked finding. The agent supplies evidence and
+  stable root-cause keys. The runtime suppresses repeated keys, exact
+  repeats of the last published change summary and quiet
+  updates, renders the verdict and attribution, and sends a single COMMENT
+  review with inline findings. It accepts no GitHub comment ID from the model.
+- `sdlc_pr_review_state` stores the latest completed file fingerprints,
+  published review reference and change digest, open finding keys and titles, and walkthrough
+  ID and body digest per repository, binding, task, GitHub account and PR.
+  It stores the intended walkthrough temporarily while a write is pending.
+  MongoDB revision checks serialize competing submissions.
+- A walkthrough edit requires the saved ID, numeric author, unchanged body
+  digest and one matching task/repository/PR marker in that PR's comments.
+  Deleted, replaced, ambiguous or manually edited comments block the edit.
+- After an interrupted write, request a new plan. If `recover` is true, submit
+  that plan without a report. The runtime checks GitHub for the exact prior
+  write before continuing. If the outcome remains unknown, inspect the
+  review and comment history before reconciling the pending record. Never
+  blindly retry a create or clear the record while a write may be in flight.
 
 Published reviews include the reviewed SHA, outcome marker, coverage and actual
 CI/inspection limits. Retries must not duplicate task/head markers.
@@ -427,8 +448,16 @@ saved reviewer attachments or policies.
 
 ### Bounded execution and review presentation
 
-The review service must advertise `review_execution_version=1` before new
-connections activate. They opt into inventory, token-sized related-file groups,
+Set `AGENTIC_SDLC_REVIEW_EXECUTION=app` to run review planning before
+inspection on a host with standard autonomous webhook and manual context v1
+support. The app MCP server needs forwarded caller identity, credential exchange
+and an app database. This mode has no host phase checkpoints or resume action.
+
+By default the review service must advertise `review_execution_version=1`
+before new connections activate. The host performs full read-only inspection
+before the publication coordinator calls the runtime tools. The incremental
+plan narrows publication work in this mode. The host retains its full inventory,
+token-sized related-file groups,
 cross-group verification and a single publication phase. Inspection phases have
 narrowed read-only tools and fresh contexts. Failed multi-file groups split;
 completed groups are persisted and can resume without repeating them. Every

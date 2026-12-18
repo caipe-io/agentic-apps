@@ -20,11 +20,21 @@ import {
 import {
   CONFORMANCE_SKILL,
   REVIEW_TOOLS,
+  REVIEW_APP_TOOLS,
   reviewPrompt,
   reviewSystem,
 } from "./review-policy";
 import { reviewTriggerFilter } from "./review-eligibility";
 import { resolveReviewHubSkills } from "./review-gateway-skills.mjs";
+
+function sameReviewTools(actual: Record<string, unknown> | undefined, expected: Record<string, string[]>) {
+  return actual && Object.keys(actual).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([server, tools]) => {
+      const current = actual[server];
+      return Array.isArray(current) && current.length === tools.length &&
+        tools.every(tool => current.includes(tool));
+    });
+}
 
 export async function repositoryContext(
   req: Request,
@@ -146,8 +156,14 @@ export async function configureRepositoryReviews(
       409,
     );
   const capabilities = await platformRequest(req, "/api/autonomous/settings");
-  if (capabilities.review_execution_version !== 1)
+  const appExecution = process.env.AGENTIC_SDLC_REVIEW_EXECUTION === "app";
+  if (!appExecution && capabilities.review_execution_version !== 1)
     throw new SetupError("Update the review service before enabling checkpointed repository reviews.", 409);
+  const execution = appExecution ? {} : { review_execution_version: 1 };
+  const allowedTools = {
+    [process.env.AGENTIC_SDLC_GITHUB_MCP_ID || "mcp-github"]: REVIEW_TOOLS,
+    agentic_sdlc: REVIEW_APP_TOOLS,
+  };
   const { data: githubUser } = await client.users.getAuthenticated();
   if (!binding) {
     const row: ReviewBinding = {
@@ -190,6 +206,7 @@ export async function configureRepositoryReviews(
         team_slug: teamSlug,
         full_name: meta.full_name,
         github_login: githubUser.login,
+        github_user_id: githubUser.id,
         updated_at: new Date(),
       },
       $unset: { last_error: "" },
@@ -301,7 +318,9 @@ export async function configureRepositoryReviews(
         existing &&
         (existing._id !== expectedId ||
           existing.owner_team_slug !== teamSlug ||
-          !existing.description?.includes(binding.binding_key))
+          !existing.description?.includes(binding.binding_key) ||
+          existing.system_prompt !== reviewSystem(meta.full_name, undefined, methodSkills.ids) ||
+          !sameReviewTools(existing.allowed_tools, allowedTools))
       )
         throw new SetupError("Agent scope could not be verified.", 409);
       const created = existing
@@ -315,10 +334,7 @@ export async function configureRepositoryReviews(
               provider: model.provider || "openai",
               reasoning_effort: "medium",
             },
-            allowed_tools: {
-              [process.env.AGENTIC_SDLC_GITHUB_MCP_ID || "mcp-github"]:
-                REVIEW_TOOLS,
-            },
+            allowed_tools: allowedTools,
             visibility: "team",
             owner_team_slug: teamSlug,
             shared_with_teams: [],
@@ -338,7 +354,8 @@ export async function configureRepositoryReviews(
         req,
         `/api/dynamic-agents/agents/${encodeURIComponent(binding.agent_id)}`,
       )).data;
-      if (current?.system_prompt !== reviewSystem(meta.full_name, undefined, methodSkills.ids))
+      if (current?.system_prompt !== reviewSystem(meta.full_name, undefined, methodSkills.ids) ||
+          !sameReviewTools(current.allowed_tools, allowedTools))
         throw new SetupError("This customized reviewer needs a scoped migration before re-enabling.", 409);
       await platformRequest(
         req,
@@ -380,7 +397,8 @@ export async function configureRepositoryReviews(
           },
           metadata: {
             source: "agentic-sdlc",
-            review_execution_version: 1,
+            ...execution,
+            review_runtime_version: 1,
             review_method_bindings: methodSkills.ids,
             review_skill_sources: methodSkills.sourceRevisions,
             sdlc_binding_key: binding.binding_key,
@@ -421,9 +439,10 @@ export async function configureRepositoryReviews(
         ...task,
         metadata: {
           source: "agentic-sdlc",
-          review_execution_version: 1,
-            review_method_bindings: methodSkills.ids,
-            review_skill_sources: methodSkills.sourceRevisions,
+          ...execution,
+          review_runtime_version: 1,
+          review_method_bindings: methodSkills.ids,
+          review_skill_sources: methodSkills.sourceRevisions,
           sdlc_binding_key: binding.binding_key,
           repo_id: repoId,
           repository: meta.full_name,
@@ -440,6 +459,8 @@ export async function configureRepositoryReviews(
     );
     if (
       !saved.enabled ||
+      saved.metadata?.review_runtime_version !== 1 ||
+      (appExecution && saved.manual_run_context_version !== 1) ||
       !saved.description?.includes(bindingMarker) ||
       saved.owner_sub !== reader.user.id ||
       saved.dynamic_agent_id !== binding.agent_id ||
@@ -463,7 +484,7 @@ export async function configureRepositoryReviews(
         "Review task activation could not be verified.",
         502,
       );
-    await save({ state: "enabled", enabled_at: new Date() });
+    await save({ state: "enabled", enabled_at: new Date(), runtime_version: 1 });
     await bindings.updateOne(
       { repo_id: repoId, lease_token: lease },
       { $unset: { lease_token: "", lease_until: "" } },
