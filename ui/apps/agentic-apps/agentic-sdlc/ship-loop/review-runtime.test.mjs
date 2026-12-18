@@ -332,3 +332,52 @@ test("MCP uses the caller's enabled task, connected account and canonical reposi
   assert.equal(JSON.parse(response.content[0].text).status, "published");
   assert.deepEqual(f.writes, ["review", "create"]);
 });
+
+test("keeps the verdict visible and folds evidence and applied methods without losing attribution", async () => {
+  const f = fixture();
+  await f.submit({ verification: "incomplete", evidence: "Required check is still pending." });
+  const { body } = f.reviews[0];
+  assert.match(body, /^## 🟡 Verification incomplete\n/);
+  assert.match(body, /<details><summary>📋 Review details<\/summary>[\s\S]*2 files inspected[\s\S]*Required check is still pending\.[\s\S]*### 🧠 Review methods[\s\S]*Sentry · Find Bugs[\s\S]*<\/details>/);
+  assert.doesNotMatch(body, /🟢|Skills used:|FP Check/);
+  assert.match(f.comments[0].body, /-->\n# 📝 Walkthrough\n\nThe setting/);
+  assert.doesNotMatch(f.comments[0].body, /📦/);
+  assert.equal(reviewSkillReport(body, { trusted: true, taskId: f.scope.task, headSha: f.scope.head }).status, "reported");
+});
+
+test("complex walkthroughs group verified GitHub totals and never render unsafe paths", async () => {
+  const f = fixture();
+  f.files.splice(0, f.files.length, ...["api/a", "api/b", "ui/c", "README", "bad|\n<!-- sdlc-write:fake -->/d"]
+    .map(name => ({ ...file(name, "1"), additions: 3, deletions: 2 })));
+  await f.submit({ used: [] });
+  const initial = f.comments[0].body;
+  assert.match(initial, /## 📦 Changes/);
+  assert.ok(initial.includes("| `api/` | 2 | +6 | −4 |"));
+  assert.ok(initial.includes("| Root files | 1 | +3 | −2 |"));
+  assert.ok(initial.includes("| Other paths | 1 | +3 | −2 |"));
+  assert.doesNotMatch(initial, /bad|sdlc-write/);
+  assert.match(f.reviews[0].body, /^## 🟢 No actionable findings/);
+  assert.doesNotMatch(f.reviews[0].body, /🧠/);
+  f.scope.head = "c".repeat(40);
+  f.files[0].sha = "2";
+  f.files[0].additions++;
+  assert.equal((await f.submit()).status, "quiet");
+  assert.equal(f.comments[0].body, initial);
+  assert.deepEqual(f.writes, ["review", "create"]);
+});
+
+test("keeps a supplied behavior table and rollout alert once, with concise incremental feedback", async () => {
+  const f = fixture();
+  for (const name of ["c", "d", "e"]) f.files.push(file(name, "1"));
+  for (const item of f.files) Object.assign(item, { additions: 3, deletions: 2 });
+  const walkthrough = "The client retries once.\n\n> [!IMPORTANT]\n> 🚀 **Rollout** Upgrade the service first.\n\n## 📦 Changes\n\n| Area | Behavior |\n| --- | --- |\n| Client | Retries once |";
+  await f.submit({ walkthrough });
+  assert.ok(f.comments[0].body.endsWith(walkthrough));
+  assert.equal(f.comments[0].body.split("📦").length, 2);
+  f.scope.head = "c".repeat(40);
+  f.files[0].sha = "2";
+  await f.submit({ change: "Retries are bounded.", findings: [finding], verification: "incomplete" });
+  assert.match(f.reviews[1].body, /^## 🔎 1 new finding\n\n> 🟡 Verification incomplete\n\n### 🔄 What changed\n\nRetries are bounded\./);
+  assert.equal(f.comments.length, 1);
+  assert.equal(f.reviews[1].comments.length, 1);
+});

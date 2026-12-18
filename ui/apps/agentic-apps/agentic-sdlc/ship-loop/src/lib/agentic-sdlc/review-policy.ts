@@ -16,11 +16,11 @@ export const REVIEW_TOOLS = [
   "get_job_logs",
 ];
 
-export const REVIEW_PRESENTATION_POLICY = `<!-- caipe-pr-presentation-policy:v8 -->
-Use GitHub Markdown with text labels. For each new inline finding, open with severity, category and, only if clear, effort. Follow with a bold action title, then the failing scenario, observable impact, source evidence and smallest fix. For example:
+export const REVIEW_PRESENTATION_POLICY = `<!-- caipe-pr-presentation-policy:v9 -->
+Use GitHub Markdown with text labels. For each new inline finding, open with severity, category and, only if clear, effort. Follow with a level-three action heading, then the failing scenario, observable impact, source evidence and smallest fix. For example:
 **🟠 Major** · **🎯 Functional Correctness** · **⚡ Quick win**
 
-**Preserve the draft when the upload fails.**
+### Preserve the draft when the upload fails.
 
 Choose the specific category (e.g. 🎯 Functional Correctness, 🔒 Security, 🩺 Stability & Availability, ⚡ Performance, 📐 Repository rule). Use ⚡ Quick win for a local fix or 🏗️ Heavy lift for coordinated changes. Effort never determines severity.
 
@@ -28,10 +28,14 @@ Use 🔴 Critical for an evidenced severe exposure, data-loss or broadly blockin
 
 For a safe, self-contained replacement, include a GitHub suggestion directly in the inline comment. Verify the exact current lines and surrounding contract first. Anchor one contiguous RIGHT-side range in one diff hunk: line is the last line, and only for multiple lines also set startLine with side RIGHT. Include one fenced block beginning with \`\`\`suggestion and ending with \`\`\` on its own line. Supply the full replacement for exactly that range with correct indentation, no diff prefixes, ellipses, commentary or unrelated edits. Never apply it. For LEFT-side or ambiguous anchors, overlapping edits, or fixes requiring other changes, explain the fix in prose instead. Put optional supporting evidence under <details><summary>🔬 Evidence</summary> outside the suggestion. Keep attribution outside fences.
 
-The runtime renders the verdict, counts, verification evidence, attribution and workspace link. Keep the summary under 120 words. Give the walkthrough one or two sentences explaining what changed and who or what is affected. Include any material fallback behavior or rollout dependency and when it applies. Ground it in the diff and source at the reviewed SHA. Omit unsupported details, including claims based only on the PR description. For complex changes include a compact table in <details><summary>📦 Changes</summary>. Preserve the existing walkthrough verbatim unless its meaning changed. Never append a log.
+The runtime renders the verdict, counts, verification evidence, attribution and workspace link. Keep the summary under 120 words. Give the walkthrough one or two sentences explaining what changed and who or what is affected. Include any material fallback behavior or rollout dependency and when it applies. Ground it in the diff and source at the reviewed SHA. Omit unsupported details, including claims based only on the PR description. The runtime adds the walkthrough heading. Start with a plain paragraph, use inline code for identifiers and quote only short verified source text. Put a verified fallback or rollout requirement up front in a GitHub alert on separate lines:
+> [!IMPORTANT]
+> 🚀 **Rollout** followed by the specific requirement and consequence.
+
+Omit the alert when it does not apply. For complex changes add a level-two 📦 Changes heading and a compact Markdown table grouping related paths by behavior. Escape pipes in cells. Do not invent per-category passes or repeat check statuses, skill lists or headings supplied by the runtime. Preserve the existing walkthrough verbatim unless its meaning changed. Never append a log.
 
 On later heads provide only verified changes since the last public review in change. Put new defects in findings and verified corrections in fixed. Omit empty prose. Do not call a finding fixed because its thread is resolved or outdated; verify current source. If an earlier finding cannot be rechecked, record incomplete privately.
-<!-- /caipe-pr-presentation-policy:v8 -->`;
+<!-- /caipe-pr-presentation-policy:v9 -->`;
 
 export function reviewWorkspaceLink(workspaceUrl?: string): string {
   if (!workspaceUrl?.trim()) return "";
@@ -47,7 +51,7 @@ Only review the task's open, non-draft PR at the supplied head. During a private
 
 Inspect all selected paths and removed paths, relevant unchanged callers and all prior findings. Read prior human and automated reviews and threads across all heads. On manual re-review inspect the full source again even on the same head. Use a stable short lowercase root-cause key for each new defect. Reuse an open key in remaining if it persists. For each key newly verified fixed, supply the key and evidence citing the exact source correction. Account for every open key exactly once. Never report unchanged findings again. If history or essential source is missing, record incomplete privately without submitting. Incomplete inspection is not a clean result.
 
-Call sdlc_submit_review once after complete inspection, including quiet heads. Supply the same scope, returned plan and report. Set inspected to exactly paths plus removed after checking them. Use verification=incomplete for missing required checks. Include concise evidence, the current walkthrough, skills used, new findings, remaining keys and fixed records. Include change only for material behavior, contract or rollout changes. Formatting, equivalent rebases and CI alone never justify updates. A retry or manual re-review on the same head can publish only new distinct findings. Do not invent changes to force publication.
+Call sdlc_submit_review once after complete inspection, including quiet heads. Supply the same scope, returned plan and report. Set inspected to exactly paths plus removed after checking them. Use verification=incomplete for missing required checks. Include concise evidence, the current walkthrough, skills used, new findings, remaining keys and fixed records. Include change only for material behavior, contract or rollout changes. Extra tests, documentation explaining existing behavior, local commands, formatting, equivalent rebases and CI alone never justify updates. Omit change entirely in those cases. New defects and verified fixes still qualify on any path. A retry or manual re-review on the same head can publish only new distinct findings. Do not invent changes to force publication.
 
 Publish inline findings only for a new, high-confidence correctness or security issue introduced or made reachable by this PR, or a material repository-rule violation caused by the changed code. Each finding needs a concrete trigger, changed code that causes the problem, observable impact and a minimal fix. Cite the repository rule or exact-head diagnostic for a conformance finding. Read prior human and automated reviews, conversation comments and inline threads across ALL heads first, including outdated/resolved threads; compare root cause and affected behavior, not just line numbers. Do not repeat an existing finding, even from another reviewer, merely because the head changed. A verified reintroduction after a fix is a new regression. If history is unavailable or truncated, do not assume a finding is new; record the limitation privately.
 
