@@ -28,7 +28,7 @@ export function docsApprovalPilot(repository, login, setting) {
 
 /**
  * Limit the pilot to Markdown content. Instructions for automated tooling,
- * generated paths, deletions, renames and mixed diffs stay comment-only.
+ * deletions, renames and mixed diffs stay comment-only.
  * @param {Array<{filename: string, status: string, previous_filename?: string, patch?: string, additions: number, deletions: number}>} files
  */
 export function docsOnly(files) {
@@ -43,6 +43,41 @@ export function docsOnly(files) {
     return lines.filter(line => line.startsWith("+")).length === file.additions &&
       lines.filter(line => line.startsWith("-")).length === file.deletions;
   });
+}
+
+/**
+ * Bind the reviewed file list to the immutable Git comparison and verify
+ * file modes. A Markdown path alone cannot distinguish a file from a symlink.
+ * @param {import("@octokit/rest").Octokit} client
+ * @param {{owner: string, repo: string, base: string, head: string, files: Array<{filename: string, sha: string | null, status: string, patch?: string}>}} scope
+ */
+export async function docsApprovalFiles(client, { owner, repo, base, head, files }) {
+  try {
+    const repoRef = { owner, repo };
+    const [{ data: comparison }, { data: commit }] = await Promise.all([
+      client.repos.compareCommitsWithBasehead({ ...repoRef, basehead: base + "..." + head, per_page: 1 }),
+      client.git.getCommit({ ...repoRef, commit_sha: head }),
+    ]);
+    if (commit.sha !== head || comparison.files?.length !== files.length) return false;
+    const compared = new Map(comparison.files.map(file => [file.filename, file]));
+    const [{ data: before }, { data: after }] = await Promise.all([
+      client.git.getTree({ ...repoRef, tree_sha: comparison.merge_base_commit.commit.tree.sha, recursive: "1" }),
+      client.git.getTree({ ...repoRef, tree_sha: commit.tree.sha, recursive: "1" }),
+    ]);
+    if (before.truncated || after.truncated) return false;
+    const oldEntries = new Map(before.tree.map(entry => [entry.path, entry]));
+    const newEntries = new Map(after.tree.map(entry => [entry.path, entry]));
+    return files.every(file => {
+      const exact = compared.get(file.filename);
+      const old = oldEntries.get(file.filename);
+      const current = newEntries.get(file.filename);
+      return Boolean(file.sha) && exact?.sha === file.sha && exact.status === file.status && exact.patch === file.patch &&
+        current?.sha === file.sha && current.type === "blob" && current.mode === "100644" &&
+        (file.status === "added" ? !old : old?.type === "blob" && old.mode === "100644");
+    });
+  } catch {
+    return false;
+  }
 }
 
 /** @param {string} task @param {string} head */

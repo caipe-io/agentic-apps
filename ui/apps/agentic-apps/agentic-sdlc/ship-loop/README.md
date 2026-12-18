@@ -151,8 +151,8 @@ that publishes it. Use environment-owned deployment configuration to opt in.
 ```
 
 - The pilot covers same-repository PRs to the default branch with only added or
-  modified Markdown pages under `docs/` or the root README. Tool instruction
-  files and partial diff evidence are excluded.
+  modified regular Markdown files under `docs/` or the root README. Tool
+  instruction files, symlinks, executable files and partial diffs are excluded.
 - A fresh review must inspect every changed document and finish without findings.
   An outstanding request for changes keeps the review comment-only.
 - GitHub must dismiss stale approvals on new pushes. The runtime reads classic

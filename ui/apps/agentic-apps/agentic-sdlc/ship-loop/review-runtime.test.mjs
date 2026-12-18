@@ -426,6 +426,21 @@ function docsFixture() {
     assert.equal(ref, f.scope.head);
     return { data: { total_count: checks.length, check_runs: checks } };
   } };
+  const entry = { path: "docs/example.md", mode: "100644", type: "blob", sha: "1" };
+  const before = { truncated: false, tree: [{ ...entry, sha: "previous" }] };
+  const after = { truncated: false, tree: [{ ...entry }] };
+  const comparison = {
+    merge_base_commit: { commit: { tree: { sha: "before" } } },
+    files: structuredClone(f.files),
+  };
+  f.client.repos.compareCommitsWithBasehead = async ({ basehead }) => {
+    assert.equal(basehead, f.pr.base.sha + "..." + f.scope.head);
+    return { data: comparison };
+  };
+  f.client.git = {
+    getCommit: async ({ commit_sha }) => ({ data: { sha: commit_sha, tree: { sha: "after" } } }),
+    getTree: async ({ tree_sha }) => ({ data: tree_sha === "before" ? before : after }),
+  };
   const create = f.client.pulls.createReview;
   const events = [];
   f.client.pulls.createReview = async input => {
@@ -434,7 +449,7 @@ function docsFixture() {
     if (input.event === "APPROVE") result.data.state = "APPROVED";
     return result;
   };
-  return { ...f, protection, rules, checks, statuses, events };
+  return { ...f, protection, rules, checks, statuses, events, before, after, comparison };
 }
 
 test("an opted-in docs review approves only after GitHub confirms the checks on the reviewed commit", async () => {
@@ -480,6 +495,11 @@ test("approval remains off without complete evidence or when any boundary fails"
     ["renamed docs", f => { f.files[0].previous_filename = "src/example.ts"; }],
     ["tool instructions", f => { f.files[0].filename = "docs/AGENTS.md"; }],
     ["truncated patch", f => { f.files[0].additions = 2; }],
+    ["Markdown symlink at the head", f => { f.after.tree[0].mode = "120000"; }],
+    ["Markdown symlink at the merge base", f => { f.before.tree[0].mode = "120000"; }],
+    ["executable Markdown", f => { f.after.tree[0].mode = "100755"; }],
+    ["truncated Git tree", f => { f.after.truncated = true; }],
+    ["file comparison differs from the reviewed patch", f => { f.comparison.files[0].patch += "\n+unexpected"; }],
     ["rules lookup fails", f => { f.client.paginate = async method => {
       if (method === f.rules) throw new Error("Permission denied");
       return structuredClone(method);

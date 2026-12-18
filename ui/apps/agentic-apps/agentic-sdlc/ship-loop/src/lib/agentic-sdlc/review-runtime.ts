@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Octokit } from "@octokit/rest";
 import type { Collection } from "mongodb";
 import { z } from "zod";
-import { docsApprovalChecks, docsApprovalMarker, docsOnly, type ApprovalPilot } from "./review-approval.mjs";
+import { docsApprovalChecks, docsApprovalFiles, docsApprovalMarker, docsOnly, type ApprovalPilot } from "./review-approval.mjs";
 import { REVIEW_SKILL_CATALOG } from "./review-skills.mjs";
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -440,7 +440,8 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
   }
   const approval = Boolean(pilot && eligibleDocs && next.verdict === "no_findings" &&
     !report.findings.length && !approvalWasPosted && ![...decisions.values()].includes("CHANGES_REQUESTED") &&
-    await docsApprovalChecks(client, { owner, repo, branch: pr.base.ref, head, pilot }));
+    await docsApprovalChecks(client, { owner, repo, branch: pr.base.ref, head, pilot }) &&
+    await docsApprovalFiles(client, { owner, repo, base: snapshot.base, head, files }));
   if (!first && !fresh.length && !change && !fixed.size && !approval) {
     await save({ completed: next });
     return { status: "quiet", verdict: next.verdict };
