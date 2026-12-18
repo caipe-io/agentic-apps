@@ -194,3 +194,12 @@ test("undo restores only confirmed priorities with the exact post-save revision"
   ]);
   assert.equal(changes[0].row.priorityRevision, "newer-scan");
 });
+
+test("read-only search shows the owner’s protected instances without offering a tag action", () => {
+  const { shutdownCandidates, shutdownEligibility } = shutdownView.lib;
+  const row = instance("i-0000000a", {
+    name: "example-testing", priority: "essential", ownerEmail: "owner@example.org", ownerReply: { decision: "keep" },
+  });
+  assert.deepEqual(shutdownCandidates([row], "testing", "mine", "owner@example.org", {}), [row]);
+  assert.equal(shutdownEligibility(row, false), "Keep online requested");
+});

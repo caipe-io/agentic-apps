@@ -283,10 +283,10 @@ export const shutdownView = {
 </div>
 <section class="sd-finder card" id="shutdown-finder" aria-labelledby="shutdown-add-title" hidden>
   <div class="sd-intro"><h3 id="shutdown-add-title">Add instances to the plan</h3>
-    <p class="small muted">Marking Non-essential only changes priority. It won’t stop an instance or send a message.</p></div>
+    <p id="shutdown-find-hint" class="small muted"></p></div>
   <div class="sd-search">
     <label for="shutdown-find" class="sr-only">Search all EC2 instances</label>
-    <input type="search" id="shutdown-find" placeholder="Name, instance ID, owner or account" maxlength="200" autocomplete="off" spellcheck="false">
+    <input type="search" id="shutdown-find" autocapitalize="none" autocorrect="off" placeholder="Name, instance ID, owner or account" maxlength="200" autocomplete="off" spellcheck="false">
     <div class="filters" role="group" aria-label="Find instances">
       <button type="button" id="shutdown-mine" aria-pressed="false">My instances</button>
       <button type="button" id="shutdown-unclassified" aria-pressed="false">Unclassified</button>
@@ -401,8 +401,11 @@ export const shutdownView = {
     }
     function renderFinder() {
       const editor = ctx.canEditLabels();
-      $("shutdown-finder").hidden = !editor;
-      if (!editor) { picked.clear(); $("shutdown-matches").replaceChildren(); return; }
+      $("shutdown-finder").hidden = false;
+      $("shutdown-add-title").textContent = editor ? "Add instances to the plan" : "Find instances";
+      $("shutdown-find-hint").textContent = editor
+        ? "Marking Non-essential only changes priority. It won’t stop an instance or send a message."
+        : ctx.labelReadOnlyReason();
       const query = $("shutdown-find").value;
       const email = ctx.data()?.viewer?.email;
       $("shutdown-mine").hidden = !email;
@@ -416,7 +419,8 @@ export const shutdownView = {
         if (!row || eligibility(row) || row.priorityRevision !== revision) picked.delete(key);
       }
       renderPicked();
-      $("shutdown-found").textContent = matches.length ? "Showing " + shown.length + " of " + matches.length + " · Select multiple instances to tag together" : "No matching instances.";
+      const selectionHint = shown.some((row) => !eligibility(row)) ? " · Select multiple instances to tag together" : "";
+      $("shutdown-found").textContent = matches.length ? "Showing " + shown.length + " of " + matches.length + selectionHint : "No matching instances.";
       $("shutdown-more").hidden = shown.length >= matches.length;
       $("shutdown-matches").replaceChildren(...shown.map((row) => {
         const reason = eligibility(row);
@@ -436,7 +440,7 @@ export const shutdownView = {
           h("div", {}, h("span", { class: "small muted", text: row.owner || "Owner email" }), ctx.ownerEmailEditor(row)),
           h("div", {}, h("span", { class: "small muted", text: "Lifecycle" }), ctx.lifecycleBadge(row)),
           h("div", {}, h("span", { class: "small muted", text: row.state + " · " + ctx.priorityName(row.priority) }),
-            action, reason === "Read-only" ? h("span", { class: "small muted", text: ctx.labelReadOnlyReason(row) }) : null));
+            action, editor && reason === "Read-only" ? h("span", { class: "small muted", text: ctx.labelReadOnlyReason(row) }) : null));
       }));
     }
     async function changePriorities(changes, undo = false) {

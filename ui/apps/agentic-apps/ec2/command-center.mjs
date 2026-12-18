@@ -1311,7 +1311,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   $("q").addEventListener("input", () => { clearTimeout(inputTimer); inputTimer = setTimeout(() => setQuery($("q").value), 250); });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "/" || event.metaKey || event.ctrlKey || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) || document.querySelector("dialog[open]")) return;
-    const search = activeView === "overview" ? $("q") : activeView === "shutdown" ? $(state.data?.canEditLabels ? "shutdown-find" : "shutdown-filter") : null;
+    const search = activeView === "overview" ? $("q") : activeView === "shutdown" ? $("shutdown-find") : null;
     if (search) { event.preventDefault(); search.focus(); }
   });
   $("suggestions").append(...SUGGESTIONS.map((text) => h("button", { type: "button", onclick: () => setQuery(text), text })));
