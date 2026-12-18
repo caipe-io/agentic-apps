@@ -1,0 +1,102 @@
+/** @typedef {{name: string, appId: number}} PilotCheck */
+/** @typedef {{checks: PilotCheck[]}} ApprovalPilot */
+
+/**
+ * Deployment-owned opt-in. Each configured check is bound to the GitHub App
+ * expected to produce it. Model output and PR content cannot select a pilot.
+ * @param {string} repository
+ * @param {string} login
+ * @param {string | undefined} setting
+ * @returns {ApprovalPilot | undefined}
+ */
+export function docsApprovalPilot(repository, login, setting) {
+  if (!setting) return;
+  try {
+    const entries = JSON.parse(setting);
+    if (!entries || typeof entries !== "object" || !Object.hasOwn(entries, repository)) return;
+    const entry = entries[repository];
+    if (!entry || typeof entry.reviewer !== "string" || login !== entry.reviewer) return;
+    if (!Array.isArray(entry.checks) || entry.checks.length === 0 || entry.checks.length > 20) return;
+    if (!entry.checks.every(check => check && typeof check.name === "string" &&
+      check.name.trim() === check.name && check.name.length > 0 && check.name.length <= 255 &&
+      Number.isSafeInteger(check.appId) && check.appId > 0)) return;
+    return { checks: entry.checks };
+  } catch {
+    return;
+  }
+}
+
+/**
+ * Limit the pilot to Markdown content. Instructions for automated tooling,
+ * generated paths, deletions, renames and mixed diffs stay comment-only.
+ * @param {Array<{filename: string, status: string, previous_filename?: string, patch?: string, additions: number, deletions: number}>} files
+ */
+export function docsOnly(files) {
+  return files.length > 0 && files.every(file => {
+    const { filename, status, previous_filename, patch } = file;
+    const markdown = filename === "README.md" ||
+      /^docs\/(?:[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.md$/.test(filename);
+    if (!markdown || /(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$/i.test(filename) ||
+      (status !== "added" && status !== "modified") || previous_filename ||
+      !patch?.startsWith("@@ ")) return false;
+    const lines = patch.split("\n");
+    return lines.filter(line => line.startsWith("+")).length === file.additions &&
+      lines.filter(line => line.startsWith("-")).length === file.deletions;
+  });
+}
+
+/** @param {string} task @param {string} head */
+export function docsApprovalMarker(task, head) {
+  return `<!-- caipe-pr-approval:v1;task=${task};head=${head} -->`;
+}
+
+/**
+ * Check GitHub's classic protection and effective rulesets independently.
+ * When either source is unavailable, the approval must fail closed. Requiring
+ * stale dismissal prevents a successful review from carrying over to new code.
+ * @param {import("@octokit/rest").Octokit} client
+ * @param {{owner: string, repo: string, branch: string, head: string, pilot: ApprovalPilot}} scope
+ */
+export async function docsApprovalChecks(client, { owner, repo, branch, head, pilot }) {
+  try {
+    const repoRef = { owner, repo };
+    const [classic, rules, checks, statuses] = await Promise.all([
+      client.repos.getBranchProtection({ ...repoRef, branch }),
+      client.paginate(client.repos.getBranchRules, { ...repoRef, branch, per_page: 100 }),
+      client.checks.listForRef({ ...repoRef, ref: head, per_page: 100, filter: "latest" }),
+      client.repos.getCombinedStatusForRef({ ...repoRef, ref: head, per_page: 100 }),
+    ]);
+    const protection = classic.data;
+    const stale = protection.required_pull_request_reviews?.dismiss_stale_reviews === true ||
+      rules.some(rule => rule.type === "pull_request" && rule.parameters?.dismiss_stale_reviews_on_push === true);
+    if (!stale || rules.some(rule =>
+      rule.type === "required_status_checks" && !rule.parameters?.required_status_checks.length,
+    )) return false;
+    // Required workflows and deployments have different readback semantics.
+    if (rules.some(rule => rule.type === "workflows" || rule.type === "required_deployments"))
+      return false;
+    const configured = protection.required_status_checks;
+    const required = [
+      ...pilot.checks,
+      ...(configured?.checks?.map(check => ({ name: check.context, appId: check.app_id })) ?? []),
+      ...(configured?.contexts?.map(name => ({ name, appId: null })) ?? []),
+      ...rules.flatMap(rule => rule.type === "required_status_checks"
+        ? rule.parameters?.required_status_checks.map(check => ({ name: check.context, appId: check.integration_id })) ?? []
+        : []),
+    ];
+    if (checks.data.total_count !== checks.data.check_runs.length ||
+      statuses.data.total_count !== statuses.data.statuses.length || statuses.data.sha !== head) return false;
+    return required.every(({ name, appId }) => {
+      const runs = checks.data.check_runs.filter(run => run.name === name &&
+        (!(appId && appId > 0) || run.app?.id === appId));
+      const legacy = statuses.data.statuses.filter(status => status.context === name);
+      // GitHub requires both when a commit status and a check have the same name.
+      // An App-pinned requirement must be verified by a check from that App.
+      return (runs.length > 0 || (!(appId && appId > 0) && legacy.length > 0)) &&
+        runs.every(run => run.head_sha === head && run.status === "completed" && run.conclusion === "success") &&
+        legacy.every(status => status.state === "success");
+    });
+  } catch {
+    return false;
+  }
+}

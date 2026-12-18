@@ -134,9 +134,42 @@ CI, review and inline-comment counts share one disclosure line per PR. Selecting
 a count expands its existing evidence in place. History stays available without
 an always-visible extra row. The original header animation remains compact.
 
+### Docs approval pilot
+
+The server-side `AGENTIC_SDLC_DOCS_APPROVAL_PILOT` setting defaults to empty.
+Each entry names an exact repository and the reviewer login bound to its
+existing Agentic SDLC task. Pin at least one current CI check to the GitHub App
+that publishes it. Use environment-owned deployment configuration to opt in.
+
+```json
+{
+  "example/docs": {
+    "reviewer": "example-bot",
+    "checks": [{ "name": "Docs build", "appId": 12345 }]
+  }
+}
+```
+
+- The pilot covers same-repository PRs to the default branch with only added or
+  modified Markdown pages under `docs/` or the root README. Tool instruction
+  files and partial diff evidence are excluded.
+- A fresh review must inspect every changed document and finish without findings.
+  An outstanding request for changes keeps the review comment-only.
+- GitHub must dismiss stale approvals on new pushes. The runtime reads classic
+  protection and active rulesets, checks the configured CI checks and every
+  named required check on the reviewed SHA, and rechecks the PR before writing.
+  Missing, pending, skipped, failed or unsupported evidence keeps the review
+  comment-only. GitHub still applies its own merge rules.
+- The normal PR event starts inspection. Use **Re-review** after CI finishes if
+  the first review ran while checks were pending. Re-review can publish the
+  first approval of that SHA. Repeat reviews of an already approved SHA stay
+  quiet, including after a human dismisses the approval.
+- To stop the pilot, remove its entry from the deployment configuration.
+  Existing GitHub reviews remain in the PR history.
+
 ### Agent outcome protocol
 
-The first completed inspection publishes a concise GitHub **COMMENT** review
+The first completed inspection normally publishes a concise GitHub **COMMENT** review
 and one **📝 Walkthrough** conversation comment. The walkthrough explains the
 current behavior, affected users and any verified fallback or rollout dependency.
 The runtime adds the walkthrough heading and a text-labeled verdict. Open

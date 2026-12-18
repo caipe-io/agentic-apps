@@ -174,3 +174,20 @@ test("direct lookup opens a closed PR outside the list and matches only its trus
   assert.equal(row.reviews[1].review_key, null);
   await assert.rejects(getPrDashboard(req, "example", "repo", "open", 2), /missing pull/);
 });
+
+test("approved and later dismissed pilot reviews keep their exact deep link", async () => {
+  const f = fixture();
+  const review = f.reviews[0];
+  const key = "4a639d9f-cb52-48d8-b623-2721424b2654";
+  review.state = "APPROVED";
+  review.body += `\n<!-- caipe-pr-approval:v1;task=task;head=${head} -->\n<!-- sdlc-write:${key} -->`;
+  const approved = await project(f);
+  assert.equal(approved.reviews[0].review_key, key);
+  assert.doesNotMatch(approved.reviews[0].body, /caipe-pr-approval/);
+  review.state = "DISMISSED";
+  f.pr.head.sha = old;
+  const historical = await project(f);
+  assert.equal(historical.reviews[0].current_head, false);
+  assert.equal(historical.reviews[0].review_key, key);
+  assert.equal(historical.agent_review.status, "not_reviewed");
+});
