@@ -451,6 +451,11 @@ async function saveLabelBatch(input, identity, response) {
       if (!(error instanceof StaleLabelError || error instanceof StalePriorityError)) console.warn("[ec2-labels] Label save failed", { error: error?.name || "Error" });
       result.error = error instanceof StaleLabelError || error instanceof StalePriorityError ? "Someone else changed these labels. Reload and try again." : labelWriteError(error);
     }
+    // Return only dashboard-managed keys from the verified write, including partial saves.
+    if (labelTags.enabled && (result.labels || Object.hasOwn(result, "priority"))) {
+      const keys = labelTagKeys(labelTags);
+      result.labelTags = fleet.findResource(target)?.tags.filter((tag) => keys.includes(tag.key));
+    }
     results.push(result);
   }
   console.info("[ec2-labels] Bulk labels saved", { subject: identity.subject, decisionId: identity.decisionId, saved: results.filter((item) => !item.error).length, failed: results.filter((item) => item.error).length });
@@ -485,7 +490,7 @@ async function handleOverview(request, response, url) {
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
     labelsWritable: Boolean(labels && labelWritesEnabled),
-    labelAccounts,
+    labelAccounts, labelTagKeys: labelTags.enabled ? labelTagKeys(labelTags) : null,
     // Label editors (admins, listed editors, editor teams), where the bot is set up and notices can be recorded.
     canNotifyOwners: Boolean(webexBot && labels && priorities && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canKeepOnline: Boolean(labels && priorities && labelWritesEnabled),

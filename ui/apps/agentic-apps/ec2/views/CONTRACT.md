@@ -32,6 +32,10 @@ constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
 | `data()` | Latest raw `/api/overview` payload or null |
 | `resources()` | Normalized resources (EC2 instances, EBS volumes, unassociated Elastic IPs): key, type, resourceId, name, accountId, profile, region, tags, owner, lifecycle, priority, state, instanceType, gpu, usage, monthly, findings, savings |
 | `onData(fn)` | `fn(raw, resources)` after every load or refresh |
+| `onLabels(fn)` | Refresh the view from normalized resources after an edit without refetching inventory |
+| `canEditResource(row)` / `labelReadOnlyReason(row)` | Check editor and account permissions or explain a read-only row |
+| `ownerEmailEditor(row)` / `lifecycleBadge(row)` / `priorityName(value)` | Shared owner email and lifecycle controls with read-only fallbacks, and the priority display name |
+| `savePriorities(changes)` | Save a list of `{ row, priority }` edits with optimistic revisions. Returns one result per input in order and refreshes label subscribers |
 | `onShow(fn)` | `fn()` each time this tab becomes visible; load lazily here |
 | `openResource(key)` | Open the shared detail sheet for `accountId:region:resourceId` |
 | `search(query)` | Switch to Overview and run a search |

@@ -60,7 +60,8 @@ export function labelAccountWritable(settings, target) {
 
 /** A user-facing reason for a failed label write, without AWS detail. */
 export function labelWriteError(error) {
-  return ["AccessDenied", "UnauthorizedOperation", "AccessDeniedException"].includes(error?.name)
+  if (error?.name === "UnauthorizedOperation") return "AWS denied a tag operation. Refresh to check which labels were saved, then ask an admin to check tag permissions.";
+  return ["AccessDenied", "AccessDeniedException"].includes(error?.name)
     ? "AWS did not allow a label write in this account. Ask an admin to add the account's label role."
     : "Could not save these labels. Try again.";
 }
@@ -154,6 +155,10 @@ export function createEc2TagLabelStores({ keys, ownerKey, writer, fleet, now = D
     const live = await writer.readTags(resource);
     check?.(live);
     const changes = labelTagChanges(fields, keys, ownerKey);
+    // A lifecycle edit may clear an optional review date. Avoid a second AWS operation
+    // for absent keys, which can fail authorization even after CreateTags succeeds.
+    const existing = tagMap(live);
+    changes.remove = changes.remove.filter((key) => existing.has(key));
     if (changes.set.length || changes.remove.length) await writer.write(resource, changes);
     const tags = applyChanges(live, changes);
     fleet?.applyTags?.(resource, tags);

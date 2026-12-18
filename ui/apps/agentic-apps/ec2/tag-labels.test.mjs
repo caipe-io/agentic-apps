@@ -126,3 +126,20 @@ test("label write errors name AWS refusals without AWS detail", () => {
   assert.match(labelWriteError(Object.assign(new Error("not authorized on arn:aws:iam::1:role/x"), { name: "AccessDenied" })), /AWS did not allow a label write in this account/);
   assert.equal(labelWriteError(new Error("boom")), "Could not save these labels. Try again.");
 });
+
+test("setting a lifecycle only deletes a review date when the tag exists", async () => {
+  const aws = fakeAws([{ key: "Name", value: "example" }]);
+  const { labels } = createEc2TagLabelStores({ keys, ownerKey: "ResourceOwner", writer: aws.writer, fleet: aws.fleet });
+  const first = await labels.save({ target, lifecycle: "check-owner", revision: null });
+  assert.deepEqual(aws.calls[0], { resource: target.resourceId, set: [{ Key: "Lifecycle", Value: "check-owner" }], remove: [] });
+  const reviewed = await labels.save({ target, lifecycle: "recheck-6m", revision: first.revision });
+  await labels.save({ target, lifecycle: "check-owner", revision: reviewed.revision });
+  assert.deepEqual(aws.calls.at(-1).remove, ["ReviewAt"]);
+  assert.equal(aws.tags().some((tag) => tag.key === "ReviewAt"), false);
+});
+
+test("an EC2 authorization failure warns about partial saves without exposing AWS details", () => {
+  const error = Object.assign(new Error("sensitive diagnostic"), { name: "UnauthorizedOperation" });
+  assert.match(labelWriteError(error), /check which labels were saved/);
+  assert.doesNotMatch(labelWriteError(error), /sensitive diagnostic|add the account/);
+});

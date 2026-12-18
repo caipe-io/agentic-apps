@@ -35,3 +35,14 @@ test("address-bar helpers work once sent to the browser", async () => {
   assert.equal(parsed.view, "gpu");
   assert.equal(urlState.search(parsed.view, [["q", "a100"]]), "view=gpu&q=a100");
 });
+
+test("the host owns the assistant launcher and notifications use a separate live region", () => {
+  const html = renderCommandCenter({ basePath: "/apps/ec2", appPath: "/apps/ec2", compact: true, configuration: {
+    accounts: [], regions: [], agentId: "agent", powerProfiles: [],
+  } });
+  assert.match(html, /caipe\.agenticApp\.context\.v1/);
+  assert.doesNotMatch(html, /id="ask-aws"/);
+  assert.match(html, /id="toasts" popover="manual" aria-live="polite"/);
+  assert.ok(html.indexOf('id="label-form"') < html.indexOf('id="detail-body"'));
+  assert.match(html, /id="shutdown-find"/);
+});
