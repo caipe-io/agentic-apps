@@ -4,6 +4,7 @@ import {
   stripSkillMetadata,
 } from "./review-skills.mjs";
 import { docsApprovalMarker } from "./review-approval.mjs";
+import { githubCheckFailed } from "./review-ci.mjs";
 import { reviewWriteKey } from "./review-target.mjs";
 import { reviewBindings } from "./review-bindings";
 import { Octokit } from "@octokit/rest";
@@ -275,16 +276,7 @@ export async function getPrDashboard(
               ? "unknown"
               : checks.length === 0
                 ? "no checks"
-                : checks.some((c) =>
-                      [
-                        "failure",
-                        "cancelled",
-                        "timed_out",
-                        "action_required",
-                        "startup_failure",
-                        "stale",
-                      ].includes(c.conclusion || ""),
-                    )
+                : checks.some((c) => githubCheckFailed(c.conclusion))
                   ? "failing"
                   : checks.some((c) => c.status !== "completed")
                     ? "pending"

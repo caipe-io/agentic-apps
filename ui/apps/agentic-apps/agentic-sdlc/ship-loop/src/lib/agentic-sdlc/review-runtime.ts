@@ -3,6 +3,8 @@ import type { Octokit } from "@octokit/rest";
 import type { Collection } from "mongodb";
 import { z } from "zod";
 import { docsApprovalChecks, docsApprovalFiles, docsApprovalMarker, docsOnly, type ApprovalPilot } from "./review-approval.mjs";
+import { readReviewCi } from "./review-ci.mjs";
+import { mergeRiskSummary } from "./review-risk.mjs";
 import { REVIEW_SKILL_CATALOG } from "./review-skills.mjs";
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -158,7 +160,7 @@ function walkthroughBody(marker: string, summary: string, files: File[]) {
 
 function reviewBody(
   scope: Scope, report: Report, next: Completed,
-  fresh: Report["findings"], footer: string, approved: boolean,
+  fresh: Report["findings"], footer: string, approved: boolean, risk: string,
 ) {
   const { head, task } = scope;
   const open = next.open.length - fresh.length;
@@ -182,6 +184,7 @@ function reviewBody(
     approved && "The required checks passed on the reviewed commit.",
     next.verdict === "findings" && report.verification === "incomplete" && "> 🟡 Verification incomplete",
     report.change && "### 🔄 What changed\n\n" + report.change,
+    risk,
     ...fresh.filter(f => !f.anchor).map(f => "### 🆕 " + f.title + "\n\n" + f.body),
     ...report.fixed.map(f => "✅ " + f.evidence),
     disclosure("📋 Review details", details),
@@ -460,7 +463,10 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
       return { key: f.key, evidence: "[Verified fix](" + prior.url + ") " + f.evidence };
     }),
   };
-  const body = reviewBody(scope, publicReport, next, fresh, ctx.footer(nonce), approval) + "\n<!-- sdlc-write:" + nonce + " -->";
+  const ci = approval ? "required-passing" : await readReviewCi(client, { owner, repo, head });
+  const risk = mergeRiskSummary(files, report.verification, next.open.length, ci);
+  const body = reviewBody(scope, publicReport, next, fresh, ctx.footer(nonce), approval, risk) +
+    "\n<!-- sdlc-write:" + nonce + " -->";
   const comments = inlineComments(scope, report, fresh, files);
   requireReview(Buffer.byteLength(body) < 65000, "Review summary is too large.");
   const pending: Pending = {
