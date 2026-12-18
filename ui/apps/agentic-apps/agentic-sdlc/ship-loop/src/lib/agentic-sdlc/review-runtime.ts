@@ -109,6 +109,50 @@ function sameKeys(expected: string[], actual: string[]) {
     expected.every(item => keys.has(item));
 }
 
+function disclosure(label: string, content: string) {
+  return `<details><summary>${label}</summary>\n\n${content}\n\n</details>`;
+}
+
+// Older saved reviewers can send just a paragraph. Derive a compact inventory
+// from GitHub when the reviewer hasn't supplied a more useful behavior table.
+function changeInventory(files: File[]) {
+  const groups = new Map<string, { count: number; added: number; deleted: number }>();
+  for (const file of files) {
+    if (!Number.isSafeInteger(file.additions) || !Number.isSafeInteger(file.deletions)) return "";
+    const folder = file.filename.includes("/") ? file.filename.split("/")[0] : "";
+    // Never interpolate an arbitrary repository path into Markdown or a marker.
+    const label = !folder ? "Root files" : /^[a-zA-Z0-9_.-]{1,64}$/.test(folder) ? `\`${folder}/\`` : "Other paths";
+    const group = groups.get(label) ?? { count: 0, added: 0, deleted: 0 };
+    group.count++;
+    group.added += file.additions;
+    group.deleted += file.deletions;
+    groups.set(label, group);
+  }
+  const rows = [...groups].sort(([, a], [, b]) => b.count - a.count);
+  if (rows.length > 6) {
+    const rest = rows.splice(5);
+    rows.push(["Remaining areas", rest.reduce((sum, [, group]) => ({
+      count: sum.count + group.count, added: sum.added + group.added, deleted: sum.deleted + group.deleted,
+    }), { count: 0, added: 0, deleted: 0 })]);
+  }
+  return [
+    "## 📦 Changes",
+    "",
+    "| Area | Files | Added | Deleted |",
+    "| --- | ---: | ---: | ---: |",
+    ...rows.map(([label, group]) => `| ${label} | ${group.count} | +${group.added} | −${group.deleted} |`),
+  ].join("\n");
+}
+
+function walkthroughBody(marker: string, summary: string, files: File[]) {
+  const hasTable = /^\s*\|?\s*:?-{3,}:?\s*\|\s*:?-{3,}/m.test(summary);
+  return [
+    marker + "\n# 📝 Walkthrough",
+    summary,
+    files.length >= 5 && !hasTable && changeInventory(files),
+  ].filter(Boolean).join("\n\n");
+}
+
 function reviewBody(scope: Scope, report: Report, next: Completed, fresh: Report["findings"], footer: string) {
   const { head, task } = scope;
   const open = next.open.length - fresh.length;
@@ -119,19 +163,28 @@ function reviewBody(scope: Scope, report: Report, next: Completed, fresh: Report
     next.verdict === "incomplete" && "Verification incomplete",
     next.verdict === "no_findings" && "No actionable findings in the reviewed scope",
   ].filter(Boolean).join(" · ");
+  const status = { findings: "🔎", incomplete: "🟡", no_findings: "🟢" }[next.verdict];
+  const methods = REVIEW_SKILL_CATALOG.filter(skill => report.used.includes(skill.id))
+    .map(skill => `- **${skill.role}** · ${skill.name}`);
+  const details = [
+    `Reviewed \`${head.slice(0, 12)}\` · ${report.inspected.length} file${report.inspected.length === 1 ? "" : "s"} inspected`,
+    report.evidence,
+    methods.length && "### 🧠 Review methods\n\n" + methods.join("\n"),
+  ].filter(Boolean).join("\n\n");
   return [
-    "**🔎 Agentic SDLC review · " + headline + "**",
-    report.change && "🔄 " + report.change,
-    ...fresh.filter(f => !f.anchor).map(f => "🆕 **" + f.title + "**\n\n" + f.body),
+    `## ${status} ${headline}`,
+    next.verdict === "findings" && report.verification === "incomplete" && "> 🟡 Verification incomplete",
+    report.change && "### 🔄 What changed\n\n" + report.change,
+    ...fresh.filter(f => !f.anchor).map(f => "### 🆕 " + f.title + "\n\n" + f.body),
     ...report.fixed.map(f => "✅ " + f.evidence),
-    "<details><summary>📋 Review details</summary>\n\nReviewed " + head + "\n\n" + report.evidence + "\n\n</details>",
-    "Skills used: " + (report.used.join(", ") || "Not recorded"),
+    disclosure("📋 Review details", details),
     `<!-- caipe-pr-review:task=${task};head=${head} -->`,
     `<!-- caipe-pr-verdict:v1;task=${task};head=${head};result=${next.verdict} -->`,
     `<!-- caipe-pr-skills:v1 ${JSON.stringify({ task, head, used: report.used })} -->`,
     footer,
   ].filter(Boolean).join("\n\n");
 }
+
 
 function inlineComments(scope: Scope, report: Report, fresh: Report["findings"], files: File[]) {
   return fresh.flatMap(f => {
@@ -379,7 +432,7 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
   requireReview(Buffer.byteLength(body) < 65000, "Review summary is too large.");
   const pending: Pending = {
     stage: "review", next, reviewDigest: digest(body),
-    walkthrough: existing?.body && !publicReport.change && !fixed.size ? existing.body : marker + "\n**📝 Walkthrough**\n\n" + report.walkthrough,
+    walkthrough: existing?.body && !publicReport.change && !fixed.size ? existing.body : walkthroughBody(marker, report.walkthrough, files),
   };
   await currentPull(snapshot.base);
   await save({ pending });

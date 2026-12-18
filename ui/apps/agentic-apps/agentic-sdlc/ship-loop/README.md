@@ -139,7 +139,15 @@ an always-visible extra row. The original header animation remains compact.
 The first completed inspection publishes a concise GitHub **COMMENT** review
 and one **📝 Walkthrough** conversation comment. The walkthrough explains the
 current behavior, affected users and any verified fallback or rollout dependency.
-Complex changes can include a collapsed **📦 Changes** table.
+The runtime adds the walkthrough heading and a text-labeled verdict. Open
+**📋 Review details** for verification evidence and the methods applied.
+A green verdict requires completed verification. Yellow indicates a gap.
+
+Complex walkthroughs can group paths by behavior in a **📦 Changes** table.
+For five or more files without a supplied table, the runtime groups GitHub
+line counts into at most six rows. A verified rollout or fallback can appear
+in an **Important** alert. Existing tasks receive the renderer on deployment.
+Saved prompt and skill changes require a separate owner update and scan.
 
 | Subsequent commit | Public feedback |
 | --- | --- |

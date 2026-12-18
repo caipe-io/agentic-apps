@@ -139,3 +139,13 @@ test("prior findings and attribution survive the handoff to the runtime", () => 
     assert.match(prompt, /Do not supply hidden markers or backfill old reports/);
   }
 });
+
+test("review layouts reserve alerts for real dependencies and keep routine updates private", () => {
+  for (const policy of reviewerPolicies) {
+    assert.match(policy, /level-three action heading/);
+    assert.match(policy, /> \[!IMPORTANT\]\n> 🚀/);
+    assert.match(policy, /Omit the alert when it does not apply/);
+    assert.match(policy, /compact Markdown table grouping related paths by behavior/);
+    assert.match(policy, /documentation explaining existing behavior.*Omit change entirely/);
+  }
+});
