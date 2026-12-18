@@ -45,7 +45,24 @@ export function ec2LabelTagConfiguration(env, configuration) {
   if (baseRoleArn && !/^arn:aws[\w-]*:iam::\d{12}:role\/[\w+=,.@/-]{1,128}$/.test(baseRoleArn)) throw new Error("EC2_LABEL_TAG_BASE_ROLE_ARN must be an IAM role ARN.");
   const refreshSeconds = Number(env.EC2_LABEL_TAG_REFRESH_SECONDS || 300);
   if (!Number.isFinite(refreshSeconds) || refreshSeconds < 60 || refreshSeconds > 86_400) throw new Error("EC2_LABEL_TAG_REFRESH_SECONDS must be between 60 and 86400.");
-  return { enabled, keys, ownerKey, roleName, baseRoleArn, refreshMs: refreshSeconds * 1000 };
+  // Accounts (profiles or 12-digit IDs) where the tag-only role exists; empty means every account.
+  const accountEntries = String(env.EC2_LABEL_TAG_ACCOUNTS || "").split(",").map((value) => value.trim()).filter(Boolean);
+  const known = new Set((configuration.accounts || []).flatMap((account) => [account.profile, account.accountId].filter(Boolean)));
+  for (const entry of accountEntries) if (!known.has(entry)) throw new Error("EC2_LABEL_TAG_ACCOUNTS names an unknown account: " + entry);
+  const accounts = accountEntries.length ? new Set(accountEntries) : null;
+  return { enabled, keys, ownerKey, roleName, baseRoleArn, accounts, refreshMs: refreshSeconds * 1000 };
+}
+
+/** Whether labels can be written in the target's account (always true without EC2_LABEL_TAG_ACCOUNTS). */
+export function labelAccountWritable(settings, target) {
+  return !settings?.accounts || settings.accounts.has(target.profile) || settings.accounts.has(target.accountId);
+}
+
+/** A user-facing reason for a failed label write, without AWS detail. */
+export function labelWriteError(error) {
+  return ["AccessDenied", "UnauthorizedOperation", "AccessDeniedException"].includes(error?.name)
+    ? "AWS did not allow a label write in this account. Ask an admin to add the account's label role."
+    : "Could not save these labels. Try again.";
 }
 
 /** Every tag key the store reads or writes, owner included. */

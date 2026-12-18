@@ -562,11 +562,47 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       svg("polyline", { points: points.map((point) => point.join(",")).join(" "), fill: "none", stroke: "var(--c1)", "stroke-width": "2", "stroke-linejoin": "round", "stroke-linecap": "round" }));
     return h("span", { class: "usage" }, line, h("span", { text: "avg " + usage.avgCpu + "%" + (usage.peakCpu !== null ? " · peak " + Math.round(usage.peakCpu) + "%" : "") }));
   }
+  // Editors change priority and lifecycle right in the row: picking a value saves it.
+  function inlineLabel(resource, field) {
+    const isPriority = field === "priority";
+    const names = isPriority ? PRIORITIES : LIFECYCLES;
+    const current = resource[field] || "";
+    const label = resource.name || resource.resourceId;
+    const select = h("select", { class: "badge badge-select" + (current ? "" : " empty"), "data-priority": isPriority ? current || null : null,
+      "aria-label": (isPriority ? "Priority" : "Lifecycle") + " for " + label + ". Choosing a value saves it.", title: "Choose to save",
+      onchange: async () => {
+        const next = select.value || null;
+        const item = itemFor(resource);
+        if (isPriority) {
+          if (next === null && !resource.priorityRevision) { render(); return; }
+          Object.assign(item, { priority: next, priorityRevision: resource.priorityRevision });
+        } else item.lifecycle = next;
+        select.disabled = true;
+        const [result] = await saveLabels([item]);
+        if (result?.error) toast(label + ": " + result.error);
+        else {
+          toast((isPriority ? "Priority " : "Lifecycle ") + (next ? names[next] : "cleared") + " saved for " + label +
+            (isPriority && next === "non-essential" && resource.state === "running" ? ". It is now in the shutdown plan." : "."));
+          activity("You", "set " + field + " " + (next ? names[next] : "none") + " on " + label + ".");
+        }
+        render();
+      } },
+      h("option", { value: "", text: isPriority ? "No priority" : "No lifecycle" }), ...Object.entries(names).map(([value, text]) => h("option", { value, text })));
+    select.value = current;
+    if (isPriority) return select;
+    return h("span", { class: "life" }, current ? h("i", { style: "background:" + LIFE_COLORS[current], "aria-hidden": "true" }) : null, select,
+      resource.reviewAt ? h("span", { class: "meta", text: resource.reviewAt }) : null);
+  }
+  function canEditResource(resource) {
+    return Boolean(state.data.canEditLabels && (!state.data.labelAccounts || state.data.labelAccounts.includes(resource.profile)));
+  }
   function priorityBadge(resource) {
     if (resource.type !== "ec2-instance") return null;
+    if (canEditResource(resource)) return inlineLabel(resource, "priority");
     return resource.priority ? h("span", { class: "badge", "data-priority": resource.priority, text: PRIORITIES[resource.priority] }) : h("span", { class: "badge empty", text: "No priority" });
   }
   function lifecycleBadge(resource) {
+    if (canEditResource(resource)) return inlineLabel(resource, "lifecycle");
     if (!resource.lifecycle) return h("span", { class: "badge empty", text: "No lifecycle" });
     return h("span", { class: "life" }, h("i", { style: "background:" + LIFE_COLORS[resource.lifecycle] }), LIFECYCLES[resource.lifecycle] + (resource.reviewAt ? " · " + resource.reviewAt : ""));
   }
@@ -578,8 +614,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const join = teams.length ? " Ask to join the " + teams.join(" or ") + " Grid team, or ask" : " Ask";
     return state.data.viewer?.subject ? join + " an administrator to allow your user ID " + state.data.viewer.subject + "." : "";
   }
-  function labelReadOnlyReason() {
+  function labelReadOnlyReason(resource) {
     if (state.data.labelStatus === "disabled") return "Shared labels are not configured.";
+    if (resource && state.data.canEditLabels && !canEditResource(resource)) return "Labels can't be saved in " + accountLabel.get(resource.profile) + " yet: the account has no label role.";
     if (state.data.labelsWritable === false) return "Labels are read-only in this environment.";
     return "Your access does not include label editing." + accessHint();
   }
@@ -735,10 +772,10 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("label-priority-field").hidden = resource.type !== "ec2-instance";
     $("label-priority").value = resource.priority || "";
     $("label-life").value = resource.lifecycle || "";
-    const editable = state.data.canEditLabels;
+    const editable = canEditResource(resource);
     for (const id of ["label-owner", "label-owner-email", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
     $("label-status").classList.toggle("notice", !editable);
-    $("label-status").textContent = editable ? "" : labelReadOnlyReason();
+    $("label-status").textContent = editable ? "" : labelReadOnlyReason(resource);
     if (!$("detail").open) $("detail").showModal();
     publishContext();
   }
@@ -802,26 +839,29 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   $("bulk-priority").addEventListener("change", async () => {
     const value = $("bulk-priority").value; if (!value) return;
     const selected = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean);
-    const items = selected.filter((resource) => resource.type === "ec2-instance" && resource.priority !== value)
+    const items = selected.filter((resource) => resource.type === "ec2-instance" && resource.priority !== value && canEditResource(resource))
       .map((resource) => ({ ...itemFor(resource), priority: value, priorityRevision: resource.priorityRevision }));
     const skipped = selected.filter((resource) => resource.type !== "ec2-instance").length;
+    const blocked = selected.filter((resource) => resource.type === "ec2-instance" && !canEditResource(resource)).length;
     $("bulk-priority").disabled = true;
     const results = items.length ? await saveLabels(items) : [];
     $("bulk-priority").value = "";
     const failed = results.filter((result) => result.error);
     const done = results.length - failed.length;
-    toast("Set priority " + PRIORITIES[value] + " on " + done + " instance" + (done === 1 ? "" : "s") + (skipped ? "; " + skipped + " non-instance resource" + (skipped === 1 ? "" : "s") + " skipped" : "") + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
+    toast("Set priority " + PRIORITIES[value] + " on " + done + " instance" + (done === 1 ? "" : "s") + (skipped ? "; " + skipped + " non-instance resource" + (skipped === 1 ? "" : "s") + " skipped" : "") + (blocked ? "; " + blocked + " in accounts without a label role skipped" : "") + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
     if (done) activity("You", "set priority " + PRIORITIES[value] + " on " + done + " instances.");
     render();
   });
   $("bulk-life").addEventListener("change", async () => {
     const value = $("bulk-life").value; if (!value) return;
-    const items = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean).map((resource) => ({ ...itemFor(resource), lifecycle: value }));
+    const selected = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean);
+    const items = selected.filter(canEditResource).map((resource) => ({ ...itemFor(resource), lifecycle: value }));
+    const blocked = selected.length - items.length;
     $("bulk-life").disabled = true;
-    const results = await saveLabels(items);
+    const results = items.length ? await saveLabels(items) : [];
     $("bulk-life").value = "";
     const failed = results.filter((result) => result.error);
-    toast("Set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources" + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
+    toast("Set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources" + (blocked ? "; " + blocked + " in accounts without a label role skipped" : "") + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
     activity("Labeling agent", "set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources.");
     render();
   });
@@ -829,9 +869,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     event.preventDefault();
     const email = ownerEmailOf($("bulk-email").value);
     if (!email || !emailAllowed(email)) { toast(emailError()); $("bulk-email").focus(); return; }
-    const items = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean).map((resource) => ({ ...itemFor(resource), ownerEmail: email }));
+    const selected = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean);
+    const items = selected.filter(canEditResource).map((resource) => ({ ...itemFor(resource), ownerEmail: email }));
+    if (items.length < selected.length) toast((selected.length - items.length) + " selected resources are in accounts without a label role; their owner email is unchanged.");
     $("bulk-email-save").disabled = true;
-    const results = await saveLabels(items);
+    const results = items.length ? await saveLabels(items) : [];
     $("bulk-email-save").disabled = false;
     const failed = results.filter((result) => result.error);
     if (!failed.length) $("bulk-email").value = "";
@@ -1437,7 +1479,7 @@ tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody
 .notify-progress{list-style:none;padding:0;margin:8px 0;display:grid;gap:6px}.notify-progress li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .notify-progress [data-status]{margin-inline-start:auto;font-size:12px}.notify-progress [data-status=done]{color:var(--good)}.notify-progress [data-status=failed]{color:var(--crit)}.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;color:var(--muted);background:var(--track)}
 .badge[data-priority=non-essential]{color:var(--accent-ink);background:var(--accent-wash)}.badge[data-priority=essential]{color:light-dark(#7a5200,#ffe3a1);background:color-mix(in oklab,var(--warn) 18%,var(--surface))}.badge[data-priority=critical]{color:light-dark(#9b1c1c,#ffc1ce);background:color-mix(in oklab,var(--crit) 16%,var(--surface))}
-.badge.empty{color:var(--faint);background:transparent;border:1px dashed var(--line-2)}.life{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}.life i{width:9px;height:9px;border-radius:3px}
+.badge.empty{color:var(--faint);background:transparent;border:1px dashed var(--line-2)}select.badge.badge-select{appearance:none;font:inherit;font-size:12px;cursor:pointer;border:1px solid transparent;padding-inline-end:22px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 12px) 55%,calc(100% - 8px) 55%;background-size:4px 4px;background-repeat:no-repeat}select.badge.badge-select.empty{border:1px dashed var(--line-2)}select.badge.badge-select:hover{border-color:var(--accent)}select.badge.badge-select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}select.badge.badge-select:disabled{opacity:.6;cursor:progress}.life select.badge-select{background-color:transparent;color:inherit;padding-inline-start:4px}.life{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}.life i{width:9px;height:9px;border-radius:3px}
 .state{display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:3px}.state i{width:8px;height:8px;border-radius:50%;background:var(--c0)}.state[data-state=running] i{background:var(--good)}.state[data-state=stopping] i,.state[data-state=pending] i{background:var(--warn);animation:pulse 1s infinite}
 .owner-cell{display:grid;gap:1px;min-width:120px;overflow-wrap:anywhere}.flag{color:light-dark(#8a5a00,#ffd98a);font-size:12px}.usage{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:12px;color:var(--muted)}
 .save{color:var(--accent-ink);font-weight:650;font-size:12px}.tags-cell,.cost-cell{display:grid;gap:5px;justify-items:start}.row-actions{display:flex;gap:6px;justify-content:flex-end}.row-actions button{font-size:12px;padding:5px 9px}
