@@ -109,6 +109,23 @@ ${REVIEW_PUBLICATION_POLICY}
 ${REVIEW_PRESENTATION_POLICY}
 `;
 
+// Only the persisted SKILL.md needs frontmatter. Keep it out of model prompts.
+export const CONFORMANCE_SKILL_FILE = `---
+name: sdlc-pr-conformance
+description: Review a pull request for verified defects and report only actionable findings, material changes and verified fixes.
+license: Apache-2.0
+---
+
+${CONFORMANCE_SKILL}`;
+
+export function canRepairReviewSkill(
+  binding: { agent_id?: string; task_id?: string },
+  skill: { scan_status?: string; skill_content?: string },
+) {
+  return !binding.agent_id && !binding.task_id &&
+    skill.scan_status === "unscanned" && skill.skill_content === CONFORMANCE_SKILL;
+}
+
 export function reviewSystem(
   fullName: string,
   workspaceUrl = process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL,

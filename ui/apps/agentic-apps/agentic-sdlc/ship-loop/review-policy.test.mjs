@@ -1,12 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CONFORMANCE_SKILL, reviewWorkspaceLink, reviewPrompt, reviewSystem, REVIEW_TOOLS, REVIEW_APP_TOOLS } from "./src/lib/agentic-sdlc/review-policy.ts";
+import { CONFORMANCE_SKILL, CONFORMANCE_SKILL_FILE, canRepairReviewSkill, reviewWorkspaceLink, reviewPrompt, reviewSystem, REVIEW_TOOLS, REVIEW_APP_TOOLS } from "./src/lib/agentic-sdlc/review-policy.ts";
 
 const reviewerPolicies = [
   CONFORMANCE_SKILL,
   reviewSystem("example/repository"),
   reviewPrompt("example/repository", "review-task"),
 ];
+
+test("the scanned file has a manifest while model prompts contain only the review instructions", () => {
+  const [manifest, body] = CONFORMANCE_SKILL_FILE.split("\n---\n\n");
+  assert.match(manifest, /^---\nname: sdlc-pr-conformance\ndescription: [^\n]+\nlicense: Apache-2\.0$/);
+  assert.equal(body, CONFORMANCE_SKILL);
+  for (const prompt of reviewerPolicies) assert.ok(!prompt.includes(manifest));
+});
+
+test("only an unscanned, unchanged template without an agent or task can be repaired", () => {
+  const legacy = { skill_content: CONFORMANCE_SKILL, scan_status: "unscanned" };
+  assert.equal(canRepairReviewSkill({}, legacy), true);
+  for (const binding of [{ agent_id: "agent" }, { task_id: "task" }])
+    assert.equal(canRepairReviewSkill(binding, legacy), false);
+  for (const scan_status of ["passed", "failed", "blocked", undefined])
+    assert.equal(canRepairReviewSkill({}, { ...legacy, scan_status }), false);
+  for (const skill_content of [CONFORMANCE_SKILL_FILE, CONFORMANCE_SKILL + "custom", undefined])
+    assert.equal(canRepairReviewSkill({}, { ...legacy, skill_content }), false);
+});
 
 test("an unconfigured workspace adds no link", () => {
   assert.equal(reviewWorkspaceLink(), "");
