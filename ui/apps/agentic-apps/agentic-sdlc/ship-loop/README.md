@@ -299,6 +299,9 @@ review is unavailable, the workspace links to GitHub for the full history.
 The identifier grants no access. Repository-only links still open the list.
 Dashboard status badges use the same semantic color families with text labels
 and readable light/dark variants; a generic findings status does not infer severity.
+When the bound reviewer completes a quiet follow-up, the dashboard shows its
+saved verdict for that head and base. Earlier published feedback remains in the
+review history.
 
 The public receiver must verify the original GitHub HMAC and preserve event,
 delivery ID and signed payload when forwarding to the app. Configure preexisting

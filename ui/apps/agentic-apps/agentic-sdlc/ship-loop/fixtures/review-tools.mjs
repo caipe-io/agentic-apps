@@ -9,3 +9,5 @@ export const reviewBindings = async () => ({
     current.binding[key] === value) ? current.binding : null,
 });
 export const repositoryContext = async () => current;
+export const repoTopic = repoId => `repo:${repoId}`;
+export const publish = (topic, message) => current.notifications.push({ topic, ...message });

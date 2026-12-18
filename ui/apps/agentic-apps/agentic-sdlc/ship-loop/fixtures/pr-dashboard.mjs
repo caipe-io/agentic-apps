@@ -5,6 +5,14 @@ export function setFixture(value) {
 export function reviewBindings() {
   return { findOne: async () => fixture.binding };
 }
+export async function getCollection(name) {
+  if (name !== "sdlc_pr_review_state" || fixture.stateUnavailable)
+    throw new Error("Review state unavailable");
+  return { find: ({ _id, pending }) => ({
+    toArray: async () => (fixture.states ?? []).filter(row =>
+      _id.$in.includes(row._id) && (!pending || !Object.hasOwn(row, "pending"))),
+  }) };
+}
 export async function getGitHubAccessToken() {
   return "fixture-token-no-network";
 }

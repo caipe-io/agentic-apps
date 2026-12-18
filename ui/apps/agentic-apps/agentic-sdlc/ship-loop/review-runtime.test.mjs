@@ -313,7 +313,7 @@ test("MCP uses the caller's enabled task, connected account and canonical reposi
       if (context.parentURL === entry.href) {
         if (["./review-runtime", "./review-policy"].includes(specifier))
           return { url: new URL(specifier + ".ts", entry).href, shortCircuit: true };
-        if (["@/lib/mongodb", "./review-bindings", "./mongo-collections", "./review-setup"].includes(specifier))
+        if (["@/lib/mongodb", "./review-bindings", "./mongo-collections", "./review-setup", "./sse-bus"].includes(specifier))
           return { url: fixtureUrl.href, shortCircuit: true };
       }
       return nextResolve(specifier, context);
@@ -329,7 +329,7 @@ test("MCP uses the caller's enabled task, connected account and canonical reposi
   f.client.users = { getAuthenticated: async () => ({ data: identity }) };
   const data = {
     binding, reader: { user: { id: "owner" } }, client: f.client, states: f.ctx.states,
-    meta: { id: 10, full_name: f.scope.repository }, connected: true,
+    meta: { id: 10, full_name: f.scope.repository }, connected: true, notifications: [],
   };
   setReviewFixture(data);
   const server = new McpServer({ name: "example", version: "1" });
@@ -370,6 +370,25 @@ test("MCP uses the caller's enabled task, connected account and canonical reposi
   const key = body.match(/<!-- sdlc-write:([a-f0-9-]{36}) -->$/)?.[1];
   assert.ok(key);
   assert.ok(body.includes(`(<https://example.test/apps/review?repo=example%2Frepository&pr=3&reviewKey=${key}>)`));
+  for (const head of ["d".repeat(40), "e".repeat(40)]) {
+    f.scope.head = head;
+    const selected = JSON.parse((await plan()).content[0].text);
+    const followUp = await client.callTool({
+      name: "sdlc_submit_review",
+      arguments: {
+        ...f.scope, plan: selected.plan,
+        report: { inspected: selected.paths, verification: "complete", evidence: "Checked.",
+          walkthrough: "Adds a default.", used: [], findings: [], remaining: [], fixed: [] },
+      },
+    });
+    assert.deepEqual(JSON.parse(followUp.content[0].text), { status: "quiet", verdict: "no_findings" });
+    const state = await f.ctx.states.findOne({ _id: "10:test:example-task:17:3" });
+    assert.equal(state.completed.snapshot.head, head);
+  }
+  assert.deepEqual(data.notifications, [
+    { topic: "repo:10", event: "review_completed", data: {} },
+    { topic: "repo:10", event: "review_completed", data: {} },
+  ]);
   assert.deepEqual(f.writes, ["review", "create"]);
 });
 
