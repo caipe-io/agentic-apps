@@ -1,6 +1,10 @@
 /** @typedef {{name: string, appId: number}} PilotCheck */
 /** @typedef {{checks: PilotCheck[]}} ApprovalPilot */
 
+const unsupportedChecks = new Set([
+  "workflows", "required_deployments", "code_scanning", "code_quality", "code_coverage",
+]);
+
 /**
  * Deployment-owned opt-in. Each configured check is bound to the GitHub App
  * expected to produce it. Model output and PR content cannot select a pilot.
@@ -107,8 +111,8 @@ export async function docsApprovalChecks(client, { owner, repo, branch, head, pi
     if (!stale || rules.some(rule =>
       rule.type === "required_status_checks" && !rule.parameters?.required_status_checks.length,
     )) return false;
-    // Required workflows and deployments have different readback semantics.
-    if (rules.some(rule => rule.type === "workflows" || rule.type === "required_deployments"))
+    // These rules require evidence beyond check runs and commit statuses.
+    if (rules.some(rule => unsupportedChecks.has(rule.type)))
       return false;
     const configured = protection.required_status_checks;
     const required = [

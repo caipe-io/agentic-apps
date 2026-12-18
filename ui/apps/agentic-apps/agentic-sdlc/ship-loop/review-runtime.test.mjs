@@ -479,6 +479,7 @@ test("approval remains off without complete evidence or when any boundary fails"
     ["missing opt-in", f => delete f.ctx.approvalPilot],
     ["missing stale dismissal", f => { f.protection.required_pull_request_reviews.dismiss_stale_reviews = false; }],
     ["missing ruleset check", f => f.checks.pop()],
+    ["unsupported required security scan rule", f => f.rules.push({ type: "code_scanning" })],
     ["wrong check publisher", f => { f.checks[0].app.id = 55; }],
     ["wrong check SHA", f => { f.checks[0].head_sha = "c".repeat(40); }],
     ["skipped check", f => { f.checks[0].conclusion = "skipped"; }],
