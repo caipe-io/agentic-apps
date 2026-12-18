@@ -3,6 +3,7 @@ import {
   findingSkillReport,
   stripSkillMetadata,
 } from "./review-skills.mjs";
+import { reviewWriteKey } from "./review-target.mjs";
 import { reviewBindings } from "./review-bindings";
 import { Octokit } from "@octokit/rest";
 import { getGitHubAccessToken } from "./agentic-sdlc-auth";
@@ -47,6 +48,7 @@ export type PrDashboardItem = {
     state: string;
     head_sha: string;
     current_head: boolean;
+    review_key: string | null;
     url: string;
     task_id: string | null;
     body: string;
@@ -71,6 +73,7 @@ export async function getPrDashboard(
   owner: string,
   repo: string,
   state: "open" | "closed" | "all" = "open",
+  number: number | null = null,
 ) {
   const token = await getGitHubAccessToken(req);
   const client = new Octokit({
@@ -95,14 +98,12 @@ export async function getPrDashboard(
       .map((s) => s.trim())
       .filter(Boolean),
   );
-  const { data: pulls } = await client.pulls.list({
-    owner,
-    repo,
-    state,
-    sort: "updated",
-    direction: "desc",
-    per_page: 20,
-  });
+  // A linked PR may be closed or outside the latest dashboard page.
+  const pulls = number
+    ? [(await client.pulls.get({ owner, repo, pull_number: number })).data]
+    : (await client.pulls.list({
+        owner, repo, state, sort: "updated", direction: "desc", per_page: 20,
+      })).data;
   const binding = pulls.length
     ? await (
         await reviewBindings()
@@ -369,6 +370,8 @@ export async function getPrDashboard(
               .map((r) => {
                 const marker = taskMarker(r);
                 const visibleBody = stripSkillMetadata(r.body || "")
+                    .replace(/<!-- sdlc-write:[a-f0-9-]+ -->/g, "")
+                    .replace(/^🔎 \[Open in Agentic SDLC\]\(<https:\/\/[^>\n]+>\)$/gm, "")
                     .replace(
                       /<!-- caipe-pr-(?:review:task=[a-zA-Z0-9_-]+;head=[a-f0-9]{40}|verdict:v1;task=[a-zA-Z0-9_-]+;head=[a-f0-9]{40};result=(?:no_findings|findings|incomplete)) -->/g,
                       "",
@@ -382,6 +385,7 @@ export async function getPrDashboard(
                   state: r.state,
                   head_sha: r.commit_id || "",
                   current_head: r.commit_id === pr.head.sha,
+                  review_key: skillContext(r).trusted ? reviewWriteKey(r.body || "") : null,
                   url: r.html_url,
                   task_id: marker?.[1] || null,
                   body: visibleBody.slice(0, 6000),
@@ -438,11 +442,11 @@ export async function getPrDashboard(
     review_task_id: binding?.task_id || null,
     items,
     limits: {
-      pull_requests: 20,
+      pull_requests: number ? 1 : 20,
       reviews_per_pr: 100,
       checks_per_head: 100,
       inline_comments_per_pr: 30,
     },
-    note: "GitHub review signals and agent-reported verdicts are advisory, not merge permission or compliance certification. Approvals shown are for the current head. Inline comments may include resolved threads. Newest 20 matching pull requests are shown.",
+    note: "GitHub review signals and agent-reported verdicts are advisory, not merge permission or compliance certification. Approvals shown are for the current head. Inline comments may include resolved threads." + (number ? "" : " Newest 20 matching pull requests are shown."),
   };
 }

@@ -76,7 +76,7 @@ export type ReviewContext = {
   repoId: string;
   userId: number;
   checkBinding: () => Promise<void>;
-  footer: string;
+  footer: (reviewKey: string) => string;
 };
 
 export class ReviewConflict extends Error {}
@@ -418,6 +418,8 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
   const existing = await lookupWalkthrough();
   requireReview(state.walkthrough ? digest(existing?.body) === state.walkthrough.digest : !existing,
     "Walkthrough ownership or content changed.");
+  // GitHub assigns its review ID after publication. Reuse the unique write
+  // marker to link this specific review without a second GitHub mutation.
   const nonce = randomUUID();
   const publicReport = {
     ...report,
@@ -427,7 +429,7 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
       return { key: f.key, evidence: "[Verified fix](" + prior.url + ") " + f.evidence };
     }),
   };
-  const body = reviewBody(scope, publicReport, next, fresh, ctx.footer) + "\n<!-- sdlc-write:" + nonce + " -->";
+  const body = reviewBody(scope, publicReport, next, fresh, ctx.footer(nonce)) + "\n<!-- sdlc-write:" + nonce + " -->";
   const comments = inlineComments(scope, report, fresh, files);
   requireReview(Buffer.byteLength(body) < 65000, "Review summary is too large.");
   const pending: Pending = {

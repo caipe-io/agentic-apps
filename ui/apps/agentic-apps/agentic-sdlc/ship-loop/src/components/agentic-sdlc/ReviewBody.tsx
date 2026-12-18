@@ -20,7 +20,7 @@ function blocks(body: string): ReactNode {
   });
 }
 
-export function ReviewBody({ body }: { body: string }) {
+export function ReviewBody({ body, expandDetails = false }: { body: string; expandDetails?: boolean }) {
   const severity = body.match(/^\*\*([🔴🟠🟡]\s*)?(Critical|Major|Minor)\s*·\s*([^*\n]{1,80})\*\*\s*/u);
   const content = severity ? body.slice(severity[0].length) : body;
   const tones = { Critical: "review-status-error", Major: "review-status-warning", Minor: "review-status-info" };
@@ -31,7 +31,7 @@ export function ReviewBody({ body }: { body: string }) {
   let cursor = 0;
   for (const match of content.matchAll(details)) {
     sections.push(<Fragment key={`text-${cursor}`}>{blocks(content.slice(cursor, match.index))}</Fragment>);
-    sections.push(<details key={`details-${match.index}`} className="rounded-md border border-border/60 bg-secondary/20 p-3"><summary className="cursor-pointer font-medium text-muted-foreground">{inline(match[1])}</summary><div className="mt-3 space-y-3">{blocks(match[2])}</div></details>);
+    sections.push(<details open={expandDetails} key={`details-${match.index}`} className="rounded-md border border-border/60 bg-secondary/20 p-3"><summary className="cursor-pointer font-medium text-muted-foreground">{inline(match[1])}</summary><div className="mt-3 space-y-3">{blocks(match[2])}</div></details>);
     cursor = match.index! + match[0].length;
   }
   sections.push(<Fragment key={`text-${cursor}`}>{blocks(content.slice(cursor))}</Fragment>);

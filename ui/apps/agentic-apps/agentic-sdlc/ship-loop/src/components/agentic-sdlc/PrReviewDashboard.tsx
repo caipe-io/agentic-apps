@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Loader2, Search, Tag } from "lucide-react";
 import type { PrDashboardItem } from "@/lib/agentic-sdlc/pr-dashboard";
 
+import { pullNumber } from "@/lib/agentic-sdlc/review-target.mjs";
 import { useAppQuery } from "./QueryNavigationProvider";
 import { reviewTaskProgress } from "@/lib/agentic-sdlc/manual-review-client";
 import { reviewRunState, reviewStatePresentation, type ReviewRunState } from "@/lib/agentic-sdlc/review-run-state.mjs";
@@ -69,7 +70,9 @@ export function PrReviewDashboard({
   const setReviewerHandle = (value: string) => setParams({ reviewer: value }, "replace");
   const setReviewerRole = (value: string) => setParams({ reviewerRole: value === "either" ? null : value });
   const handlesId = useId();
-  const requestKey = JSON.stringify([owner, repo, state]);
+  const linkedPr = pullNumber(params);
+  const reviewKey = linkedPr ? params.get("reviewKey") : null;
+  const requestKey = JSON.stringify([owner, repo, state, linkedPr]);
   // Retain one successful snapshot for this mounted dashboard, never a shared
   // browser/server cache. A different repository or PR state cannot display it.
   const [snapshot, setSnapshot] = useState<{
@@ -120,7 +123,7 @@ export function PrReviewDashboard({
     const stop = new AbortController();
     setRequest({ key: requestKey, loading: true, error: "" });
     fetch(
-      `/apps/agentic-sdlc/api/agentic-sdlc/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=${state}`,
+      `/apps/agentic-sdlc/api/agentic-sdlc/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?${linkedPr === null ? `state=${state}` : `pr=${linkedPr}`}`,
       {
         signal: stop.signal,
         cache: "no-store",
@@ -150,7 +153,7 @@ export function PrReviewDashboard({
           });
       });
     return () => stop.abort();
-  }, [owner, repo, state, requestKey, revision, tick]);
+  }, [owner, repo, state, linkedPr, requestKey, revision, tick]);
 
   const items = data?.items ?? [];
   const search = query.trim().toLowerCase().replace(/^#/, "");
@@ -169,7 +172,7 @@ export function PrReviewDashboard({
       items.flatMap((pr) => [...pr.requested_reviewers, ...pr.reviewed_by]),
     ),
   ].sort((a, b) => a.localeCompare(b));
-  const visible = items.filter((pr) => {
+  const visible = linkedPr !== null ? items : items.filter((pr) => {
     const viewer = data?.viewer_login?.toLowerCase();
     const inScope =
       !scope ||
@@ -216,6 +219,16 @@ export function PrReviewDashboard({
   return (
     <section aria-label="Pull request reviews" className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
+        {linkedPr !== null ? (
+          <>
+            <h2 className="mr-auto text-lg font-semibold">Pull request #{linkedPr}</h2>
+            <button type="button" className="text-sm text-primary hover:underline"
+              onClick={() => setParams({ pr: null, reviewKey: null })}>
+              All pull requests
+            </button>
+          </>
+        ) : (
+          <>
         <h2 className="mr-auto text-lg font-semibold">
           Pull requests
           {data && (
@@ -410,6 +423,8 @@ export function PrReviewDashboard({
             Clear filters
           </button>
         )}
+          </>
+        )}
         <button
           type="button"
           disabled={loading}
@@ -447,8 +462,7 @@ export function PrReviewDashboard({
       {data && (
         <p className="text-xs text-muted-foreground">
           Snapshot {new Date(data.generated_at).toLocaleString()}. {data.note}{" "}
-          Search and filters apply to these newest 20 PRs, not the entire
-          repository.
+          {linkedPr === null && "Search and filters apply to these newest 20 PRs, not the entire repository."}
           {data.viewer_login
             ? ` Connected as ${data.viewer_login}.`
             : " GitHub identity unavailable; personal filters are disabled."}
@@ -467,7 +481,8 @@ export function PrReviewDashboard({
         aria-busy={loading}
       >
         {visible.map((pr) => (
-          <PrCard key={`${owner}/${repo}:${pr.number}:${pr.head_sha}`} pr={pr} owner={owner} repo={repo}
+          <PrCard key={`${owner}/${repo}:${pr.number}:${pr.head_sha}:${linkedPr}:${reviewKey}`} pr={pr} owner={owner} repo={repo}
+            linked={linkedPr === pr.number} reviewKey={reviewKey}
             execution={executions.key === requestKey ? (() => {
               const run = executions.rows.find(row => row.review_execution?.head === pr.head_sha &&
                 row.review_execution?.number === pr.number && row.review_execution?.repository?.toLowerCase() === `${owner}/${repo}`.toLowerCase());
@@ -479,11 +494,19 @@ export function PrReviewDashboard({
   );
 }
 
-export function PrCard({ pr, owner, repo, execution }: { pr: PrDashboardItem; owner: string; repo: string; execution?: ReviewRunState | null }) {
-  const [history, setHistory] = useState(false);
+export function PrCard({ pr, owner, repo, execution, linked = false, reviewKey }: {
+  pr: PrDashboardItem; owner: string; repo: string; execution?: ReviewRunState | null;
+  linked?: boolean; reviewKey?: string | null;
+}) {
+  const target = reviewKey ? pr.reviews.find(r => r.review_key === reviewKey) : undefined;
+  const targetRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (targetRef.current) targetRef.current.focus();
+  }, [target?.url]);
+  const [history, setHistory] = useState(Boolean(target && !target.current_head));
   const [detail, setDetail] = useState<
     "checks" | "reviews" | "comments" | null
-  >(null);
+  >(linked ? "reviews" : null);
   const detailId = useId();
   const reviews = pr.reviews
     .filter((review) => history || review.current_head)
@@ -657,15 +680,22 @@ export function PrCard({ pr, owner, repo, execution }: { pr: PrDashboardItem; ow
           hidden={detail !== "reviews"}
           className="pt-2"
         >
+          {reviewKey && !target && (
+            <p role="status" className="text-sm review-status-warning">
+              The linked review is unavailable in this snapshot. Open the pull request on GitHub for its full history.
+            </p>
+          )}
           {reviews.length === 0 ? (
             <p className="mt-3 text-sm text-muted-foreground">
               No submitted reviews for this head.
             </p>
           ) : (
             <ul className="mt-3 space-y-3">
-              {reviews.map((review, index) => (
+              {reviews.map((review) => (
                 <li
-                  key={`${review.url}:${index}`}
+                  key={review.url}
+                  ref={review === target ? targetRef : undefined}
+                  tabIndex={review === target ? -1 : undefined}
                   className="rounded-lg border border-border/50 bg-background/25 p-4 text-sm"
                 >
                   <div className="flex flex-wrap items-center gap-2">
@@ -703,7 +733,7 @@ export function PrCard({ pr, owner, repo, execution }: { pr: PrDashboardItem; ow
                     <div className="mt-3"><ReviewSkills report={review.skills} /></div>
                   )}
                   {review.body && (
-                    <ReviewBody body={review.body} />
+                    <ReviewBody body={review.body} expandDetails={review === target} />
                   )}
                   {review.body_truncated && (
                     <p className="mt-2 text-xs review-status-warning">

@@ -154,3 +154,23 @@ test("hidden provenance does not cause a false summary-truncated notice", async 
   assert.ok(row.reviews[0].body.length < 6000);
   assert.equal(row.reviews[0].body_truncated, false);
 });
+
+test("direct lookup opens a closed PR outside the list and matches only its trusted publication", async () => {
+  const f = fixture();
+  f.pr.state = "closed";
+  f.pr.head.sha = old;
+  f.list = [];
+  const key = "4a639d9f-cb52-48d8-b623-2721424b2654";
+  f.reviews[0].body += `\n🔎 [Open in Agentic SDLC](<https://example.test/?pr=1&reviewKey=${key}>)\n<!-- sdlc-write:${key} -->`;
+  f.reviews.push({ ...f.reviews[0], id: 11, user: { login: "other" } });
+  setFixture(f);
+  const req = new Request("https://example.test");
+  assert.deepEqual((await getPrDashboard(req, "example", "repo")).items, []);
+  const { items: [row] } = await getPrDashboard(req, "example", "repo", "open", 1);
+  assert.equal(row.state, "closed");
+  assert.equal(row.reviews[0].current_head, false);
+  assert.equal(row.reviews[0].review_key, key);
+  assert.equal(row.reviews[0].body, "A finding.");
+  assert.equal(row.reviews[1].review_key, null);
+  await assert.rejects(getPrDashboard(req, "example", "repo", "open", 2), /missing pull/);
+});

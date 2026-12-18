@@ -28,3 +28,11 @@ test("color is accompanied by text and ordinary comments remain readable", () =>
   for (const level of ["Critical", "Major", "Minor"]) assert.ok(render(`**${level} · Correctness**\n\nEvidence`).includes(`${level} · Correctness`));
   assert.match(render("Plain review with <unknown> text"), /Plain review with &lt;unknown&gt; text/);
 });
+
+test("a linked review opens its details without interpreting untrusted HTML", () => {
+  const body = "<details><summary>Review details</summary>\n\nChecked. <script>bad()</script>\n\n</details>";
+  const html = renderToStaticMarkup(React.createElement(module.exports.ReviewBody, { body, expandDetails: true }));
+  assert.match(html, /<details[^>]* open=""/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(render(body), /<details[^>]* open=/);
+});
