@@ -6,6 +6,7 @@ import { docsApprovalChecks, docsApprovalFiles, docsApprovalMarker, docsOnly, ty
 import { readReviewCi } from "./review-ci.mjs";
 import { mergeRiskSummary } from "./review-risk.mjs";
 import { REVIEW_SKILL_CATALOG } from "./review-skills.mjs";
+import { reviewStateId } from "./review-target.mjs";
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const path = z.string().min(1).max(4096);
@@ -233,7 +234,7 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
   const [owner, repo] = repository.split("/");
   const pull = { owner, repo, pull_number: number };
   const issue = { owner, repo, issue_number: number };
-  const id = [ctx.repoId, ctx.bindingKey, task, ctx.userId, number].join(":");
+  const id = reviewStateId(ctx.repoId, ctx.bindingKey, task, ctx.userId, number);
   const marker = `<!-- caipe-pr-walkthrough:v1;task=${task};repo=${repository};pr=${number} -->`;
   const state = await states.findOne({ _id: id }) ?? { _id: id, revision: 0 };
   const previous = state.completed;

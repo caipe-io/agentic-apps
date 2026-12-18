@@ -36,6 +36,7 @@ export type AgenticSdlcStreamEvent =
   | "event_appended"
   | "stage_transition"
   | "webhook_health"
+  | "review_completed"
   | "inbox_added"
   | "inbox_removed"
   | "inbox_initial"
@@ -93,6 +94,7 @@ const KNOWN_EVENTS: AgenticSdlcStreamEvent[] = [
   "event_appended",
   "stage_transition",
   "webhook_health",
+  "review_completed",
   "inbox_added",
   "inbox_removed",
   "inbox_initial",

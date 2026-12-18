@@ -6,6 +6,7 @@ import { getAgenticSdlcReposCollection } from "./mongo-collections";
 import { repositoryContext } from "./review-setup";
 import { docsApprovalPilot } from "./review-approval.mjs";
 import { reviewWorkspaceLink } from "./review-policy";
+import { publish, repoTopic } from "./sse-bus";
 import {
   ReviewConflict, reviewScope, reviewSubmission, runReview, type ReviewState,
 } from "./review-runtime";
@@ -44,6 +45,8 @@ async function invoke(req: Request, input: z.infer<typeof reviewScope> | z.infer
         process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL, meta.full_name, { number, reviewKey },
       ),
     }, "plan" in input ? input : undefined);
+    if ("status" in result && result.status === "quiet")
+      publish(repoTopic(filter.repo_id), { event: "review_completed", data: {} });
     return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
   } catch (error) {
     // Octokit errors can contain request headers, source or comment bodies.

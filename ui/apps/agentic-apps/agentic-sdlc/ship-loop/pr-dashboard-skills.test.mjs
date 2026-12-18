@@ -11,7 +11,7 @@ const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (
       context.parentURL === sourceUrl &&
-      ["./review-bindings", "./agentic-sdlc-auth", "@octokit/rest"].includes(
+      ["./review-bindings", "./agentic-sdlc-auth", "@/lib/mongodb", "@octokit/rest"].includes(
         specifier,
       )
     )
@@ -90,6 +90,66 @@ test("an old comment mapped onto a newer diff retains original attribution", asy
   const row = await project(f);
   assert.equal(row.agent_review.skills.status, "not_recorded");
   assert.equal(row.comments[0].skills.headSha, head);
+});
+
+function quietFixture() {
+  const f = fixture();
+  Object.assign(f.binding, {
+    repo_id: "1", binding_key: "binding", github_user_id: 17, runtime_version: 1, state: "enabled",
+  });
+  f.pr.base.sha = "c".repeat(40);
+  f.pr.head.sha = old;
+  f.states = [{
+    _id: "1:binding:task:17:1",
+    completed: {
+      snapshot: { head: old, base: f.pr.base.sha },
+      published: { head, id: 10, url: f.reviews[0].html_url },
+      verdict: "no_findings",
+    },
+  }];
+  return f;
+}
+
+test("each persisted quiet follow-up advances the agent badge while GitHub history stays on the earlier head", async () => {
+  const f = quietFixture();
+  const initial = await project({ ...f, pr: { ...f.pr, head: { sha: head } } });
+  for (const sha of [old, "d".repeat(40)]) {
+    f.pr.head.sha = f.states[0].completed.snapshot.head = sha;
+    const row = await project(f);
+    assert.equal(row.head_sha, sha);
+    assert.deepEqual(row.agent_review, {
+      status: "no_findings", quiet: true, url: null, skills: { status: "not_recorded", used: [] },
+    });
+    assert.equal(row.review_status, initial.review_status);
+    assert.deepEqual(row.reviews, initial.reviews.map(review => ({ ...review, current_head: false })));
+    assert.deepEqual(row.comments, initial.comments);
+  }
+  for (const verdict of ["incomplete", "findings"]) {
+    f.states[0].completed.verdict = verdict;
+    assert.equal((await project(f)).agent_review.status, verdict);
+  }
+});
+
+test("quiet outcomes require a completed state for the live binding and exact diff", async () => {
+  for (const change of [
+    f => { f.states[0].pending = {}; },
+    f => { f.states[0].completed.snapshot.head = head; },
+    f => { f.states[0].completed.snapshot.base = head; },
+    f => { f.states[0].completed.published.head = old; },
+    f => { f.states[0]._id = "1:other:task:17:1"; },
+    f => { f.binding.state = "disabled"; },
+  ]) {
+    const f = quietFixture();
+    change(f);
+    const row = await project(f);
+    assert.equal(row.agent_review.status, "stale");
+    assert.equal(row.agent_review.quiet, undefined);
+  }
+  const f = quietFixture();
+  f.stateUnavailable = true;
+  const row = await project(f);
+  assert.equal(row.agent_review.status, "stale");
+  assert.ok(row.missing_signals.includes("agent review state"));
 });
 
 test("spoofed authors, absent parent reviews and wrong original commits cannot claim attribution", async () => {

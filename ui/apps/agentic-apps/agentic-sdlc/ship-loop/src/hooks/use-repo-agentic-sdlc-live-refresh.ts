@@ -81,7 +81,8 @@ export function useRepoAgenticSdlcLiveRefresh({
       if (
         msg.event !== "artifact_upserted" &&
         msg.event !== "event_appended" &&
-        msg.event !== "webhook_health"
+        msg.event !== "webhook_health" &&
+        msg.event !== "review_completed"
       ) {
         return;
       }

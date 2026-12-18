@@ -588,7 +588,7 @@ export function PrCard({ pr, owner, repo, execution, linked = false, reviewKey }
                 Agent: {agentLabels[pr.agent_review.status]}
               </a>
             ) : (
-              `Agent: ${agentLabels[pr.agent_review.status]}`
+              `Agent: ${agentLabels[pr.agent_review.status]}${pr.agent_review.quiet ? " · Reviewed quietly" : ""}`
             )}
           </span>
         </div>

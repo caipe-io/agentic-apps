@@ -5,8 +5,10 @@ import {
 } from "./review-skills.mjs";
 import { docsApprovalMarker } from "./review-approval.mjs";
 import { githubCheckFailed } from "./review-ci.mjs";
-import { reviewWriteKey } from "./review-target.mjs";
+import { reviewStateId, reviewWriteKey } from "./review-target.mjs";
 import { reviewBindings } from "./review-bindings";
+import type { ReviewState } from "./review-runtime";
+import { getCollection } from "@/lib/mongodb";
 import { Octokit } from "@octokit/rest";
 import { getGitHubAccessToken } from "./agentic-sdlc-auth";
 
@@ -29,6 +31,7 @@ export type PrDashboardItem = {
       | "unverified"
       | "unknown";
     url: string | null;
+    quiet?: boolean;
     skills: ReturnType<typeof reviewSkillReport>;
   };
   state: string;
@@ -111,6 +114,30 @@ export async function getPrDashboard(
         await reviewBindings()
       ).findOne({ repo_id: String(pulls[0].base.repo.id) })
     : null;
+  const stateId = (pr: (typeof pulls)[number]) =>
+    binding?.state === "enabled" && binding.runtime_version === 1 &&
+    binding.task_id && binding.github_user_id && binding.binding_key &&
+    binding.repo_id === String(pr.base.repo.id)
+      ? reviewStateId(binding.repo_id, binding.binding_key, binding.task_id, binding.github_user_id, pr.number)
+      : null;
+  const stateIds = pulls.map(stateId).filter((id): id is string => id !== null);
+  const reviewStates = new Map<string, NonNullable<ReviewState["completed"]>>();
+  let stateUnavailable = false;
+  if (stateIds.length) {
+    try {
+      const states = await getCollection<ReviewState>("sdlc_pr_review_state");
+      const rows = await states.find({
+        _id: { $in: stateIds }, pending: { $exists: false },
+      }, { projection: {
+        "completed.snapshot.head": 1, "completed.snapshot.base": 1,
+        "completed.verdict": 1, "completed.published.head": 1,
+      } }).toArray();
+      for (const row of rows)
+        if (row.completed) reviewStates.set(row._id, row.completed);
+    } catch {
+      stateUnavailable = true;
+    }
+  }
   const items: PrDashboardItem[] = [];
   for (let offset = 0; offset < pulls.length; offset += 3) {
     items.push(
@@ -147,6 +174,8 @@ export async function getPrDashboard(
               }),
             ]);
           const missing: string[] = [];
+          const id = stateId(pr);
+          if (id && stateUnavailable) missing.push("agent review state");
           if (reviewResult.status === "rejected") missing.push("reviews");
           if (checkResult.status === "rejected") missing.push("checks");
           if (statusResult.status === "rejected")
@@ -271,6 +300,14 @@ export async function getPrDashboard(
                 | "findings"
                 | "incomplete";
           }
+          const completed = id ? reviewStates.get(id) : undefined;
+          // Only the bound runtime can persist a completed quiet review. Match
+          // both sides of the reviewed diff and keep published history separate.
+          const quiet = !latestAgent &&
+            completed?.snapshot.head === pr.head.sha &&
+            completed.snapshot.base === pr.base.sha &&
+            Boolean(completed.published && completed.published.head !== pr.head.sha);
+          if (quiet) agentStatus = completed.verdict;
           let ciStatus =
             checkResult.status === "rejected"
               ? "unknown"
@@ -325,15 +362,18 @@ export async function getPrDashboard(
             ],
             agent_review: {
               status: agentStatus,
+              ...(quiet ? { quiet: true } : {}),
               skills:
-                reviews.length >= 100
+                quiet
+                  ? { status: "not_recorded", used: [] }
+                  : reviews.length >= 100
                   ? { status: "unverified", used: [] }
                   : reviewSkillReport(
                       latestAgent?.body || "",
                       skillContext(latestAgent),
                     ),
               url:
-                (latestAgent || trustedAgentReviews.at(-1))?.html_url || null,
+                quiet ? null : (latestAgent || trustedAgentReviews.at(-1))?.html_url || null,
             },
             state: pr.merged_at ? "merged" : pr.state,
             draft: Boolean(pr.draft),

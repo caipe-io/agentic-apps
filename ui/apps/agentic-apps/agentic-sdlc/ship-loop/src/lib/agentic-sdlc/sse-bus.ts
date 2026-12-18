@@ -25,6 +25,7 @@ export type SseEventName =
   | "event_appended"
   | "stage_transition"
   | "webhook_health"
+  | "review_completed"
   | "inbox_added"
   | "inbox_removed"
   | "inbox_initial"
