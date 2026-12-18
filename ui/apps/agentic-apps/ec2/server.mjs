@@ -400,7 +400,7 @@ async function sendOwnerNotice(input, identity, response) {
   const accountLabels = Object.fromEntries(configuration.accounts.map((account) => [account.profile, account.label || account.profile]));
   const [notice] = ownerMessages(rows, {
     title: shutdownSettings.title, stopDate: shutdownSettings.stopDate, resumeDate: shutdownSettings.resumeDate, intro: shutdownSettings.noticeText,
-    dashboardUrl, accountLabels, sender: normalizeOwnerEmail(identity?.email),
+    dashboardUrl, accountLabels,
   }).notices;
   try {
     await sendWebexDirectMessage(webexBot, { toPersonEmail: request.email, markdown: notice.markdown });

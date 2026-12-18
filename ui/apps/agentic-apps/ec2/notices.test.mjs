@@ -6,7 +6,7 @@ const row = (id, extra = {}) => ({
   resourceId: id, name: null, profile: "dev", accountId: "111122223333", region: "us-east-2", typeLabel: "EC2 instance", instanceType: "t3.large",
   state: "running", monthly: 73, owner: null, ownerEmail: null, inPlan: true, ownerReply: null, priority: "non-essential", ...extra,
 });
-const options = { title: "Holiday shutdown", stopDate: "2026-12-23", dashboardUrl: "https://grid.example.com/apps/ec2?view=gpu#q=x", accountLabels: { dev: "Dev" }, sender: "lead@example.com" };
+const options = { title: "Holiday shutdown", stopDate: "2026-12-23", dashboardUrl: "https://grid.example.com/apps/ec2?view=gpu#q=x", accountLabels: { dev: "Dev" } };
 
 test("one message per owner: plan instances ask OK to stop or Keep online", () => {
   const { notices, missing } = ownerMessages([
@@ -21,7 +21,7 @@ test("one message per owner: plan instances ask OK to stop or Keep online", () =
   assert.match(jane.markdown, /^\*\*Holiday shutdown: please confirm 2 EC2 instances slated to stop by Wed, Dec 23, 2026\*\*/);
   assert.match(jane.markdown, /- build-box \(i-0000000a\) · Dev · us-east-2 · t3\.large · \[OK to stop\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=stop\) · \[Keep online\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=keep\)$/m);
   assert.match(jane.markdown, /\[Review and answer all 2\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a,i-0000000b\)/);
-  assert.match(jane.markdown, /Questions\? Reply to lead@example\.com\.$/);
+  assert.doesNotMatch(jane.markdown, /Questions\?|Reply to/);
 });
 
 test("resources outside the plan ask the owner to review, with a link that opens each one", () => {
@@ -74,7 +74,7 @@ test("during a shutdown, running instances outside the plan say why they stay on
     row("i-0000000b", { ownerEmail: "jane@example.com", inPlan: false, priority: null }),
   ];
   const md = ownerMessages(rows, options).notices[0].markdown;
-  assert.match(md, /only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve\. If one can be stopped, or is no longer needed, reply to lead@example\.com/);
+  assert.match(md, /only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve\. If one can be stopped, or is no longer needed, ask a dashboard admin to relabel it Non-essential\./);
   assert.match(md, /- ci \(i-0000000a\) · Dev · us-east-2 · t3\.large · running · Essential · you chose Keep online · stays online · \$73\/mo · \[Open\]/);
   assert.match(md, /- i-0000000b · .* · running · no priority · stays online · /);
   const noShutdown = ownerMessages(rows, { ...options, stopDate: null }).notices[0].markdown;

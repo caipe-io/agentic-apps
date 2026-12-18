@@ -10,7 +10,7 @@
  * e.g. why and when instances stop); it should tell owners to use Keep online and give a reason.
  */
 export function ownerMessages(rows, options) {
-  const { title, stopDate, resumeDate, intro, dashboardUrl, accountLabels, sender, maxRows = 25, onlyAwaiting = false } = options || {};
+  const { title, stopDate, resumeDate, intro, dashboardUrl, accountLabels, maxRows = 25, onlyAwaiting = false } = options || {};
   const text = (value, max) => {
     const clean = String(value ?? "").normalize("NFKC").replace(/[^\p{L}\p{N} ._:/()@+-]/gu, " ").replace(/\s+/g, " ").trim();
     return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
@@ -62,14 +62,13 @@ export function ownerMessages(rows, options) {
         "**Please review " + review.length + " AWS resource" + (review.length === 1 ? "" : "s") + " you own**",
         "",
         (stopDate && review.some((row) => shutdownNote(row))
-          ? "You are listed as the owner. For the " + label + (stopDate ? " (by " + date(stopDate) + ")" : "") + ", only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve. If one can be stopped, or is no longer needed, " + (sender ? "reply to " + sender : "tell the dashboard admins") + " and it will be relabeled."
+          ? "You are listed as the owner. For the " + label + (stopDate ? " (by " + date(stopDate) + ")" : "") + ", only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve. If one can be stopped, or is no longer needed, ask a dashboard admin to relabel it Non-essential."
           : "You are listed as the owner. Please check that each one is still needed and that its priority is right" + (base ? "; open it in the AWS Resource Dashboard to change it." : ".")),
         "",
       );
       for (const row of shown) lines.push("- " + describe(row) + (row.state ? " · " + text(row.state, 20) : "") + shutdownNote(row) + (money(row.monthly) ? " · " + money(row.monthly) : "") + (base ? " · [Open](" + openUrl(row.resourceId) + ")" : ""));
       if (review.length > maxRows) lines.push("- …and " + (review.length - maxRows) + " more in the dashboard");
     }
-    lines.push("", sender ? "Questions? Reply to " + sender + "." : base ? "Questions? Open the AWS Resource Dashboard." : "");
     return { email, owner: owned.find((row) => row.owner)?.owner || null, rows: owned, plan, review, markdown: lines.filter((line, index, all) => !(line === "" && all[index - 1] === "")).join("\n").trim() };
   });
   return { notices, missing, answered };

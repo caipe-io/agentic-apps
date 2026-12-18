@@ -1210,7 +1210,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const plan = rows.some((row) => row.inPlan);
     $("notify-awaiting-field").hidden = !plan;
     const options = { title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate, intro: configuration.shutdown?.noticeText,
-      dashboardUrl: configuration.notifications?.dashboardUrl, accountLabels: Object.fromEntries(accountLabel), sender: state.data?.viewer?.email || null, maxRows: NOTICE_CHUNK };
+      dashboardUrl: configuration.notifications?.dashboardUrl, accountLabels: Object.fromEntries(accountLabel), maxRows: NOTICE_CHUNK };
     const result = NOTICE_LIB.ownerMessages(rows, { ...options, onlyAwaiting: plan && $("notify-awaiting").checked });
     // Owners with more than one message's worth get one message per 25 resources;
     // each preview is built from exactly the rows that message sends.
