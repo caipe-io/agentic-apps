@@ -19,6 +19,8 @@ import {
 } from "./review-bindings";
 import {
   CONFORMANCE_SKILL,
+  CONFORMANCE_SKILL_FILE,
+  canRepairReviewSkill,
   REVIEW_TOOLS,
   REVIEW_APP_TOOLS,
   reviewPrompt,
@@ -256,7 +258,7 @@ export async function configureRepositoryReviews(
               llm_prompt: CONFORMANCE_SKILL,
             },
           ],
-          skill_content: CONFORMANCE_SKILL,
+          skill_content: CONFORMANCE_SKILL_FILE,
         },
       );
       if (!created.data?.id)
@@ -266,11 +268,14 @@ export async function configureRepositoryReviews(
         );
       await save({ skill_id: created.data.id });
     }
-    let skill = await platformRequest(
-      req,
-      `/api/skills/configs?id=${encodeURIComponent(binding.skill_id!)}`,
-    );
-    if (skill.skill_content !== CONFORMANCE_SKILL)
+    const skillPath = `/api/skills/configs?id=${encodeURIComponent(binding.skill_id!)}`;
+    let skill = await platformRequest(req, skillPath);
+    if (canRepairReviewSkill(binding, skill)) {
+      // The owner-authorized update rescans the file and preserves the skill ID.
+      await platformRequest(req, skillPath, "PUT", { skill_content: CONFORMANCE_SKILL_FILE });
+      skill = await platformRequest(req, skillPath);
+    }
+    if (skill.skill_content !== CONFORMANCE_SKILL_FILE)
       throw new SetupError(
         "This saved reviewer needs a scoped gateway-skill migration. Its customized skill will not be overwritten by setup.",
         409,
@@ -282,12 +287,9 @@ export async function configureRepositoryReviews(
         "POST",
         {},
       );
-      skill = await platformRequest(
-        req,
-        `/api/skills/configs?id=${encodeURIComponent(binding.skill_id!)}`,
-      );
+      skill = await platformRequest(req, skillPath);
     }
-    if (skill.scan_status !== "passed")
+    if (skill.skill_content !== CONFORMANCE_SKILL_FILE || skill.scan_status !== "passed")
       throw new SetupError(
         "The conformance skill's security scan has not passed. Reviews remain off; ask your CAIPE administrator to inspect the skill scan.",
         409,

@@ -272,6 +272,12 @@ prompts also guard duplicate findings across heads, draft/stale heads and a conn
 user's unrelated pending review. A repo rename requires reconnect plus explicit
 disable/re-enable before reviews target the new canonical name.
 
+The saved conformance file includes a SKILL.md manifest. If setup stopped
+before agent and task creation because the original generated file lacked
+a manifest, retry setup as its owner. Only the exact unscanned template is
+repaired in place. The saved file must match and pass scanning before setup
+continues. Customized skills require explicit migration.
+
 Existing reviewers retain their saved policy after an app update. Adopting the
 new defaults involves the private skill's `skill_content` and task `llm_prompt`
 (followed by a passing security rescan), the autonomous task's `prompt` and
