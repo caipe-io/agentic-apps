@@ -82,7 +82,7 @@ for (const view of [shutdownView, gpuView]) {
   test(`${view.id} view follows the module contract`, () => {
     for (const [, id] of view.markup.matchAll(/\bid="([^"]+)"/g)) assert.ok(id.startsWith(view.id + "-"), id);
     for (const rule of view.styles.split("}").map((part) => part.trim()).filter(Boolean)) {
-      const selectors = rule.startsWith("@media") ? rule.slice(rule.indexOf("{") + 1).split("{")[0] : rule.split("{")[0];
+      const selectors = /^@(media|container)\b/.test(rule) ? rule.slice(rule.indexOf("{") + 1).split("{")[0] : rule.split("{")[0];
       for (const selector of selectors.split(",")) assert.ok(selector.trim().startsWith("#view-" + view.id), selector);
     }
     assert.doesNotThrow(() => new Function("return " + view.init.toString())());
@@ -143,4 +143,63 @@ test("an override says whether the owner or an editor kept the instance online",
   assert.equal(overrideBy({ ownerReply: { decision: "keep", by: "jane@example.com" } }).role, "editor", "without an owner email on record the answer counts as an editor's");
   assert.equal(overrideBy({ ownerEmail: "jane@example.com", ownerReply: { decision: "keep" } }).role, "unknown");
   assert.equal(overrideBy({}).by, null);
+});
+
+test("find instances searches beyond the plan and distinguishes mine from unclassified", () => {
+  const { shutdownCandidates } = shutdownView.lib;
+  const email = "owner@example.com";
+  const rows = [
+    instance("i-00000001", { name: "Example worker", ownerEmail: email, priority: "essential" }),
+    instance("i-00000002", { ownerEmail: email }),
+    instance("i-00000003", { priority: null, owner: "Test team" }),
+    instance("i-00000004", { priority: null, state: "stopped" }),
+    instance("i-00000005", { priority: null, ownerReply: { decision: "keep" } }),
+    instance("i-00000006", { state: "terminated" }),
+    instance("vol-00000007", { type: "ebs-volume", priority: null }),
+  ];
+  const find = (text, scope = "all", viewer = email) => shutdownCandidates(rows, text, scope, viewer, { dev: "Primary" });
+  assert.deepEqual(find(""), []);
+  assert.deepEqual(find(" WORKER "), [rows[0]]);
+  assert.deepEqual(find("00000003"), [rows[2]]);
+  assert.deepEqual(find("team"), [rows[2]]);
+  assert.equal(find("primary").length, 5);
+  assert.deepEqual(find("", "mine", email.toUpperCase()), [rows[0], rows[1]]);
+  assert.deepEqual(find("", "mine", null), []);
+  assert.deepEqual(find("", "unclassified"), [rows[2]]);
+  assert.deepEqual(find("worker", "unclassified"), []);
+});
+
+test("quick tagging respects the account, priority, instance state and keep-online response", () => {
+  const { shutdownEligibility } = shutdownView.lib;
+  const row = instance("i-00000001", { priority: null });
+  assert.equal(shutdownEligibility(row, true), null);
+  assert.equal(shutdownEligibility({ ...row, priority: "essential" }, true), null);
+  assert.equal(shutdownEligibility(row, false), "Read-only");
+  assert.equal(shutdownEligibility({ ...row, priority: "critical" }, true), "Critical · review details");
+  assert.equal(shutdownEligibility({ ...row, priority: "non-essential" }, true), "In plan");
+  assert.equal(shutdownEligibility({ ...row, state: "stopped" }, true), "Not running");
+  assert.equal(shutdownEligibility({ ...row, priority: "essential", ownerReply: { decision: "keep" } }, true), "Keep online requested");
+});
+
+test("undo restores only confirmed priorities with the exact post-save revision", () => {
+  const { shutdownUndo } = shutdownView.lib;
+  const changes = [null, "essential", null, "essential"].map((previous, index) => ({
+    previous, row: instance("i-0000000" + index, { priorityRevision: "newer-scan" }),
+  }));
+  const undo = shutdownUndo(changes, [
+    { priority: { revision: "first" } }, { error: "Denied" }, {}, { priority: { revision: "last" } },
+  ]);
+  assert.deepEqual(undo.map(({ row, priority }) => [row.resourceId, priority, row.priorityRevision]), [
+    ["i-00000000", null, "first"], ["i-00000003", "essential", "last"],
+  ]);
+  assert.equal(changes[0].row.priorityRevision, "newer-scan");
+});
+
+test("read-only search shows the owner’s protected instances without offering a tag action", () => {
+  const { shutdownCandidates, shutdownEligibility } = shutdownView.lib;
+  const row = instance("i-0000000a", {
+    name: "example-testing", priority: "essential", ownerEmail: "owner@example.org", ownerReply: { decision: "keep" },
+  });
+  assert.deepEqual(shutdownCandidates([row], "testing", "mine", "owner@example.org", {}), [row]);
+  assert.equal(shutdownEligibility(row, false), "Keep online requested");
 });

@@ -48,12 +48,12 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   const lifecycleOptions = Object.entries(EC2_LIFECYCLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
   const priorityOptions = Object.entries(EC2_PRIORITIES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}${viewStyles}</style></head><body${compact ? ' class="compact"' : ""} data-view="overview">
+<div class="dashboard-scroll">
 <header class="top"><div class="wrap top-inner">
   <div class="wordmark"><span class="mark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></span>AWS Resource Dashboard</div>
   <div class="agents" id="agents" aria-label="Agents"></div>
   <p class="scan small" id="scan" role="status"></p>
   <button type="button" class="ghost small" id="notify-webex" hidden title="Message the owners of what is on screen, or of the selected resources">${CHAT}Notify on Webex</button>
-  <button type="button" class="ghost small" id="ask-aws">${SPARK}Ask AWS</button>
 </div></header>
 <nav class="viewtabs" aria-label="Dashboard views"><div class="wrap" role="tablist" id="viewtabs" aria-label="Dashboard views">${tabs}</div></nav>
 <main class="wrap">
@@ -143,6 +143,9 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
 </section>
 ${panels}
 </main>
+${renderMicrofrontendClient("ec2")}
+</div>
+<footer id="dashboard-status" hidden></footer>
 <div class="bulkbar" id="bulkbar" role="region" aria-label="Bulk actions" hidden>
   <strong id="bulk-count"></strong>
   <button type="button" class="primary" id="bulk-agents">${SPARK}Label with agents</button>
@@ -208,19 +211,23 @@ ${panels}
 <dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
   <div class="d-head"><div><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1><p class="meta" id="detail-id"></p></div>
     <form method="dialog"><button type="submit" autofocus>Close</button></form></div>
-  <div class="d-body" id="detail-body"></div>
-  <form class="d-foot" id="label-form">
+  <div class="d-body">
+  <form id="label-form">
+    <h2>Resource labels</h2>
     <label class="field">Owner<input id="label-owner" maxlength="120" autocomplete="off"></label>
     <label class="field">Owner email<input id="label-owner-email" type="email" maxlength="254" autocomplete="off" spellcheck="false"></label>
     <label class="field" id="label-priority-field">Priority<select id="label-priority"><option value="">Unclassified</option>${priorityOptions}</select></label>
     <label class="field">Lifecycle<select id="label-life"><option value="">None</option>${lifecycleOptions}</select></label>
-    <button class="primary" type="submit" id="label-save">Save labels</button>
-    <p class="small muted" id="label-status" role="status"></p>
+    <p class="small muted" id="label-hint"></p>
+    <div class="label-actions"><button class="primary" type="submit" id="label-save" disabled>Save labels</button>
+    <p class="small muted" id="label-status" role="status"></p></div>
   </form>
+  <div id="detail-body"></div>
+  </div>
 </dialog>
 <div id="tip" role="presentation" hidden></div>
-<section aria-label="Notifications"><ol id="toasts" aria-live="polite"></ol></section>
-${renderMicrofrontendClient("ec2")}${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()})});</script></body></html>`;
+<section aria-label="Notifications"><ol id="toasts" popover="manual" aria-live="polite" aria-relevant="additions"></ol></section>
+${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()})});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
@@ -239,6 +246,10 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   const state = { data: null, resources: [], byKey: new Map(), query: "", parsed: null, scope: "workloads", quick: "all", sort: "waste", selected: new Set(), shown: PAGE, wasteShown: 6, feed: [], busy: new Set() };
   const views = new Map();
   const dataListeners = [];
+  const labelListeners = [];
+  const emailDrafts = new Map();
+  const pendingLabels = new Set();
+  let labelVersion = 0;
   // Webex owner notices: each tab says which resources it shows (see "Webex owner notices" below).
   const notifyProviders = new Map();
   const notify = { keys: [], notices: [], sending: false, cancelled: false };
@@ -286,9 +297,22 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
 
   // ---------- Notifications and activity ----------
   function toast(message, action) {
-    const item = h("li", {}, h("p", { text: message }), action ? h("button", { type: "button", text: action.label, onclick: () => { item.remove(); action.run(); } }) : null, h("button", { type: "button", class: "ghost", "aria-label": "Dismiss", text: "×", onclick: () => item.remove() }));
-    $("toasts").append(item);
-    setTimeout(() => item.remove(), action ? 12_000 : 6_000);
+    const stack = $("toasts");
+    const remove = () => {
+      item.remove();
+      if (!stack.childElementCount && stack.hidePopover && stack.matches(":popover-open")) stack.hidePopover();
+    };
+    const item = h("li", {}, h("p", { text: message }),
+      action ? h("button", { type: "button", text: action.label, onclick: () => { remove(); action.run(); } }) : null,
+      h("button", { type: "button", class: "ghost", "aria-label": "Dismiss", text: "×", onclick: remove }));
+    stack.append(item);
+    if (stack.showPopover && !stack.matches(":popover-open")) stack.showPopover();
+    const dismiss = () => {
+      if (!item.isConnected) return;
+      if (item.matches(":focus-within, :hover")) setTimeout(dismiss, 1500);
+      else remove();
+    };
+    setTimeout(dismiss, action ? 12_000 : 6_000);
   }
   function activity(agent, message) {
     state.feed.unshift({ agent, message, at: new Date() });
@@ -310,14 +334,19 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
 
   // ---------- Data model ----------
+  function tagOwner(tags) {
+    const normalized = (key) => key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const keys = (state.data.ownerTagKeys.length ? state.data.ownerTagKeys : ["Owner"]).map(normalized);
+    const primary = state.data.labelTagKeys && tags.find((tag) => tag.key === state.data.ownerTagKeys[0]);
+    return primary?.value.trim() || tags.find((tag) => keys.includes(normalized(tag.key)) && tag.value.trim())?.value.trim() || null;
+  }
   function normalize(data) {
     const findings = new Map();
     for (const finding of data.findings) {
       const key = finding.resource.accountId + ":" + finding.resource.region + ":" + finding.resource.resourceId;
       findings.set(key, [...(findings.get(key) || []), finding]);
     }
-    const ownerKeys = data.ownerTagKeys.map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
-    const tagOwner = (tags) => tags?.find((tag) => ownerKeys.includes(tag.key.toLowerCase().replace(/[^a-z0-9]/g, "")) && tag.value.trim())?.value.trim() || null;
+
     const emailOf = (value) => { const email = ownerEmailOf(value); return email && emailAllowed(email) ? email : null; };
     // A mail-alias tag (EC2_OWNER_ALIAS_TAG_KEYS): "jdoe" means jdoe@<first allowed domain>.
     const aliasKeys = (data.ownerAliasTagKeys || []).map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
@@ -332,7 +361,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       const key = row.accountId + ":" + row.region + ":" + resourceId;
       const labels = row.workloadLabels || null;
       const labelOwner = labels?.owner || null;
-      const owner = labelOwner || tagOwner(row.tags);
+      const owner = labelOwner || tagOwner(row.tags || []);
       // A saved owner email wins; otherwise an owner label or owner tag that is itself an address.
       const savedEmail = labels?.ownerEmail || null;
       const labelEmail = emailOf(labelOwner);
@@ -562,7 +591,54 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       svg("polyline", { points: points.map((point) => point.join(",")).join(" "), fill: "none", stroke: "var(--c1)", "stroke-width": "2", "stroke-linejoin": "round", "stroke-linecap": "round" }));
     return h("span", { class: "usage" }, line, h("span", { text: "avg " + usage.avgCpu + "%" + (usage.peakCpu !== null ? " · peak " + Math.round(usage.peakCpu) + "%" : "") }));
   }
-  // Editors change priority and lifecycle right in the row: picking a value saves it.
+  // Keep email drafts until explicit submit or Escape, even across inventory updates.
+  function ownerEmailEditor(resource) {
+    if (!canEditResource(resource)) return ownerBadge(resource.ownerEmail, { source: resource.ownerEmailSource });
+    const name = resource.name || resource.resourceId;
+    const saved = resource.ownerEmailSource === "label" ? resource.ownerEmail : "";
+    const draft = emailDrafts.get(resource.key);
+    const input = h("input", { type: "email", maxlength: 254, autocomplete: "off", spellcheck: "false",
+      "aria-label": "Owner email for " + name, value: draft?.value ?? saved,
+      placeholder: resource.ownerEmail && !saved ? resource.ownerEmail : "Add owner email" });
+    input.dataset.editKey = resource.key + ":email";
+    const status = h("span", { class: "small", role: "status" });
+    const save = h("button", { type: "submit", class: "small", text: "Save email", hidden: !draft });
+    const reset = () => {
+      emailDrafts.delete(resource.key);
+      input.value = saved; save.hidden = true; status.textContent = "";
+      input.removeAttribute("aria-invalid");
+    };
+    input.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); reset(); } });
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid"); status.textContent = "";
+      save.hidden = input.value.trim().toLowerCase() === saved;
+      if (save.hidden) emailDrafts.delete(resource.key);
+      else emailDrafts.set(resource.key, { value: input.value, revision: emailDrafts.get(resource.key)?.revision ?? resource.labelRevision });
+    });
+    const form = h("form", { class: "email-edit", novalidate: true }, input,
+      !saved && resource.ownerEmail ? h("span", { class: "meta", text: "From " + resource.ownerEmailSource }) : null, save, status);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const change = emailDrafts.get(resource.key);
+      if (!change || save.disabled || input.value !== change.value) return;
+      const email = ownerEmailOf(input.value);
+      if (input.value.trim() && (!email || !emailAllowed(email))) {
+        input.setAttribute("aria-invalid", "true"); status.textContent = emailError(); input.focus(); return;
+      }
+      input.readOnly = save.disabled = true; status.textContent = "Saving…";
+      const [result] = await saveLabels([{ ...itemFor(resource), revision: change.revision, ownerEmail: email }]);
+      if (result.error) {
+        input.readOnly = save.disabled = false; status.textContent = result.error;
+        if (!form.isConnected) toast(name + ": " + result.error);
+        return;
+      }
+      if (emailDrafts.get(resource.key) === change) emailDrafts.delete(resource.key);
+      activity("You", "updated the owner email for " + name + ".");
+      toast("Owner email " + (email ? "saved" : "cleared") + " for " + name + ".");
+      refreshLabels();
+    });
+    return form;
+  }
   function inlineLabel(resource, field) {
     const isPriority = field === "priority";
     const names = isPriority ? PRIORITIES : LIFECYCLES;
@@ -571,24 +647,35 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const select = h("select", { class: "badge badge-select" + (current ? "" : " empty"), "data-priority": isPriority ? current || null : null,
       "aria-label": (isPriority ? "Priority" : "Lifecycle") + " for " + label + ". Choosing a value saves it.", title: "Choose to save",
       onchange: async () => {
+        if (select.hasAttribute("aria-busy")) { select.value = select.dataset.pending; return; }
+        select.dataset.pending = select.value;
         const next = select.value || null;
         const item = itemFor(resource);
         if (isPriority) {
           if (next === null && !resource.priorityRevision) { render(); return; }
           Object.assign(item, { priority: next, priorityRevision: resource.priorityRevision });
         } else item.lifecycle = next;
-        select.disabled = true;
+        select.setAttribute("aria-busy", "true");
         const [result] = await saveLabels([item]);
-        if (result?.error) toast(label + ": " + result.error);
-        else {
+        select.removeAttribute("aria-busy");
+        if (result.error) {
+          select.value = current;
+          const warning = h("span", { class: "edit-warning", role: "alert", text: result.error });
+          const fieldNode = select.closest(".life") || select;
+          fieldNode.parentElement?.querySelector(".edit-warning")?.remove();
+          fieldNode.after(warning);
+          if (!select.isConnected) toast(label + ": " + result.error);
+          return;
+        } else {
           toast((isPriority ? "Priority " : "Lifecycle ") + (next ? names[next] : "cleared") + " saved for " + label +
             (isPriority && next === "non-essential" && resource.state === "running" ? ". It is now in the shutdown plan." : "."));
           activity("You", "set " + field + " " + (next ? names[next] : "none") + " on " + label + ".");
         }
-        render();
+        refreshLabels();
       } },
       h("option", { value: "", text: isPriority ? "No priority" : "No lifecycle" }), ...Object.entries(names).map(([value, text]) => h("option", { value, text })));
     select.value = current;
+    select.dataset.editKey = resource.key + ":" + field;
     if (isPriority) return select;
     return h("span", { class: "life" }, current ? h("i", { style: "background:" + LIFE_COLORS[current], "aria-hidden": "true" }) : null, select,
       resource.reviewAt ? h("span", { class: "meta", text: resource.reviewAt }) : null);
@@ -638,7 +725,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         h("th", { scope: "row" }, h("div", { class: "rname" }, h("button", { type: "button", onclick: () => openDetail(resource), text: resource.name || resource.resourceId }),
           h("span", { class: "meta", text: [TYPE_LABEL[resource.type], resource.instanceType || (resource.sizeGiB ? resource.sizeGiB + " GiB " + resource.volumeType : null)].filter(Boolean).join(" · ") }), accountBadge(resource.profile, { region: resource.region }), stateBadge(resource))),
         h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner && resource.owner !== resource.ownerEmail ? h("span", { text: resource.owner }) : !resource.owner ? h("span", { class: "flag", text: "⚑ No owner" }) : null,
-          ownerBadge(resource.ownerEmail, { source: resource.ownerEmailSource }), resource.owner ? h("span", { class: "meta", text: resource.ownerSource === "label" ? "Label" : "AWS tag" }) : null)),
+          ownerEmailEditor(resource), !canEditResource(resource) ? h("span", { class: "meta", text: labelReadOnlyReason(resource) }) : null)),
         h("td", { "data-label": "Labels" }, h("div", { class: "tags-cell" }, priorityBadge(resource), lifecycleBadge(resource))),
         h("td", { "data-label": "CPU" }, resource.type === "ec2-instance" ? (resource.state === "running" ? sparkline(resource.usage) : h("span", { class: "faint", text: "Not running" })) : h("span", { class: "faint", text: "—" })),
         h("td", { "data-label": "Cost" }, h("div", { class: "cost-cell" }, h("span", { class: "num", text: resource.monthly === null ? "Unpriced" : money(resource.monthly) }), resource.savings ? h("span", { class: "save num", text: "save " + money(resource.savings) }) : null)),
@@ -704,9 +791,12 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   let pollTimer;
   async function load(refresh = false) {
     clearTimeout(pollTimer);
+    const version = labelVersion;
     try {
       const response = await fetch(route("/api/overview" + (refresh ? "?refresh=1" : "")), { credentials: "same-origin", headers: { accept: "application/json" } });
       const payload = await readJson(response, "The AWS overview is unavailable.");
+      // A snapshot started before a completed write may still carry the old revisions.
+      if (version !== labelVersion) { pollTimer = setTimeout(() => load(false), 1000); return; }
       const wasScanning = state.data?.scanning;
       state.data = payload.data;
       normalize(state.data);
@@ -714,8 +804,10 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       if (state.data.labelStatus === "unavailable") { $("banner").hidden = false; $("banner").textContent = "Shared labels could not be read. Owner, priority and lifecycle labels may be missing."; }
       if (refresh) activity("Inventory agent", "started a fresh scan of " + state.data.scopes.length + " account regions.");
       if (wasScanning && !state.data.scanning) activity("Waste agent", "found " + state.data.findings.length + " recommendations worth " + money(state.data.findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0)) + "/month.");
-      renderScan(); render();
-      for (const listener of dataListeners) { try { listener(state.data, state.resources); } catch (error) { console.error("[ec2] view update failed", error); } }
+      preserveEditor(() => {
+        renderScan(); render();
+        for (const listener of dataListeners) { try { listener(state.data, state.resources); } catch (error) { console.error("[ec2] view update failed", error); } }
+      });
       if (state.data.scanning) pollTimer = setTimeout(() => load(false), 5000);
     } catch (error) {
       $("banner").hidden = false; $("banner").textContent = error.message;
@@ -740,7 +832,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       h("p", { class: "small muted", text: "Daily average CPU. Mean " + usage.avgCpu + "%, busiest day " + usage.maxDailyAvg + "%" + (usage.peakCpu !== null ? ", peak " + usage.peakCpu + "%." : ".") }));
   }
   function openDetail(resource) {
-    detailResource = resource;
+    // Compare against the values shown when the editor opened, even if another save finishes.
+    detailResource = { ...resource };
     $("detail-kind").replaceChildren(h("span", { text: TYPE_LABEL[resource.type] + " · " }), accountBadge(resource.profile, { region: resource.region }));
     $("detail-title").textContent = resource.name || resource.resourceId;
     $("detail-id").textContent = resource.resourceId + " · account " + resource.accountId;
@@ -765,26 +858,45 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (actions.length) body.push(h("div", { class: "actions" }, actions));
     if (resource.tags.length) body.push(h("details", {}, h("summary", { class: "small muted", text: resource.tags.length + " AWS tags" }), h("dl", { class: "kv small" }, ...resource.tags.flatMap((tag) => [h("dt", { text: tag.key }), h("dd", { text: tag.value })]))));
     $("detail-body").replaceChildren(...body);
-    $("label-owner").value = resource.ownerSource === "label" ? resource.owner : "";
-    $("label-owner").placeholder = resource.ownerSource === "tag" ? resource.owner + " (from AWS tag)" : "Team or person";
+    $("label-owner").value = editableOwner(resource);
+    $("label-owner").placeholder = resource.owner && !editableOwner(resource) ? resource.owner + " (from AWS tag)" : "Team or person";
     $("label-owner-email").value = resource.ownerEmailSource === "label" ? resource.ownerEmail : "";
-    $("label-owner-email").placeholder = resource.ownerEmail && resource.ownerEmailSource !== "label" ? resource.ownerEmail + " (from " + resource.ownerEmailSource + ")" : "owner@example.com";
+    $("label-owner-email").placeholder = resource.ownerEmail && resource.ownerEmailSource !== "label" ? resource.ownerEmail + " (from " + resource.ownerEmailSource + ")" : "Add owner email";
     $("label-priority-field").hidden = resource.type !== "ec2-instance";
     $("label-priority").value = resource.priority || "";
     $("label-life").value = resource.lifecycle || "";
     const editable = canEditResource(resource);
     for (const id of ["label-owner", "label-owner-email", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
+    $("label-save").disabled = true;
+    $("label-hint").textContent = resource.ownerReply?.decision === "keep" ? "Owner requested Keep online. Marking Non-essential puts this instance back in the plan." : "Non-essential adds an instance to the shutdown plan. Saving does not stop it or notify its owner.";
+    $("label-hint").hidden = !editable || resource.type !== "ec2-instance";
     $("label-status").classList.toggle("notice", !editable);
     $("label-status").textContent = editable ? "" : labelReadOnlyReason(resource);
-    if (!$("detail").open) $("detail").showModal();
+    if (!$("detail").open) {
+      $("detail").showModal();
+      $("detail").querySelector(".d-body").scrollTop = 0;
+    }
     publishContext();
   }
+  function editableOwner(resource) {
+    if (state.data.labelTagKeys) return resource.tags.find((tag) => tag.key === (state.data.ownerTagKeys[0] || "Owner"))?.value || "";
+    return resource.ownerSource === "label" ? resource.owner : "";
+  }
+  $("label-form").addEventListener("input", () => {
+    const row = detailResource;
+    if (!row || !canEditResource(row)) return;
+    $("label-save").disabled = $("label-owner").value.trim() === editableOwner(row) &&
+      $("label-owner-email").value.trim().toLowerCase() === (row.ownerEmailSource === "label" ? row.ownerEmail : "") &&
+      $("label-life").value === (row.lifecycle || "") && $("label-priority").value === (row.priority || "");
+    $("label-status").textContent = "";
+  });
   $("label-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const resource = detailResource; if (!resource) return;
+    const resource = detailResource;
+    if (!resource || $("label-save").disabled || !canEditResource(resource)) return;
     const item = itemFor(resource);
     const owner = $("label-owner").value.trim();
-    if ((owner || null) !== (resource.ownerSource === "label" ? resource.owner : null)) item.owner = owner || null;
+    if (owner !== editableOwner(resource)) item.owner = owner || null;
     const rawEmail = $("label-owner-email").value.trim();
     const email = rawEmail ? ownerEmailOf(rawEmail) : null;
     if (rawEmail && !(email && emailAllowed(email))) { $("label-status").textContent = emailError(); $("label-owner-email").focus(); return; }
@@ -793,34 +905,86 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (resource.type === "ec2-instance" && ($("label-priority").value || null) !== resource.priority) Object.assign(item, { priority: $("label-priority").value || null, priorityRevision: resource.priorityRevision });
     if (!["owner", "ownerEmail", "lifecycle", "priority"].some((key) => Object.hasOwn(item, key))) { $("label-status").textContent = "Nothing changed."; return; }
     if (item.priority === null && !resource.priorityRevision) delete item.priority;
-    $("label-save").disabled = true; $("label-status").textContent = "Saving…";
+    for (const el of $("label-form").elements) el.disabled = true;
+    $("label-status").textContent = "Saving…";
     const [result] = await saveLabels([item]);
-    $("label-save").disabled = false;
-    $("label-status").textContent = result?.error || "Saved.";
-    if (!result?.error) { render(); openDetail(state.byKey.get(resource.key)); }
+    refreshLabels();
+    if (!$("detail").open || detailResource !== resource) return;
+    const updated = state.byKey.get(resource.key);
+    if (result.error) {
+      for (const el of $("label-form").elements) el.disabled = !updated || !canEditResource(updated);
+      if (result.labels && updated) detailResource = { ...updated };
+      $("label-status").textContent = result.labels ? "Labels saved. Priority failed. " + result.error : result.error;
+    } else if (updated) {
+      openDetail(updated);
+      $("label-status").textContent = "Labels saved.";
+    }
   });
 
   // ---------- Label saving ----------
   function itemFor(resource) {
     return { profile: resource.profile, region: resource.region, accountId: resource.accountId, resourceId: resource.resourceId, revision: resource.labelRevision };
   }
+  function preserveEditor(renderChanges) {
+    const active = document.activeElement;
+    const key = active?.dataset.editKey;
+    const panel = active?.closest("[role=tabpanel]");
+    const region = active?.closest("[data-editor-region]") || panel;
+    renderChanges();
+    if (key && !active.isConnected && region && !panel?.hidden) {
+      const next = [...region.querySelectorAll("[data-edit-key]")].find((el) => el.dataset.editKey === key);
+      if (next && active.type === "email" && active.value === next.value && !active.readOnly && active.form && next.form && !next.form.querySelector("button").hidden) {
+        // Email inputs do not support setSelectionRange. Reuse the editor to retain the caret.
+        next.form.replaceWith(active.form);
+        active.focus({ preventScroll: true });
+      } else next?.focus({ preventScroll: true });
+    }
+  }
+  function refreshLabels() {
+    preserveEditor(() => {
+      render();
+      for (const listener of labelListeners) listener(state.resources);
+      publishContext();
+    });
+  }
   async function saveLabels(items) {
+    const keys = items.map((item) => [item.accountId, item.region, item.resourceId].join(":"));
+    if (keys.some((key) => pendingLabels.has(key))) return items.map((item) => ({ ...item, error: "A label save is in progress. Try again when it finishes." }));
+    for (const key of keys) pendingLabels.add(key);
+    try { return await writeLabels(items); }
+    finally { for (const key of keys) pendingLabels.delete(key); }
+  }
+  async function writeLabels(items) {
     const results = [];
     for (let offset = 0; offset < items.length; offset += 50) {
       try {
         const data = await post("/api/workload-priority", { kind: "labels", items: items.slice(offset, offset + 50) }, "Labels could not be saved.");
-        results.push(...data.results);
+        const batch = items.slice(offset, offset + 50);
+        for (const item of batch) {
+          const result = data?.results?.find((row) => row.accountId === item.accountId && row.region === item.region && row.resourceId === item.resourceId);
+          results.push(result && (result.error || result.labels || Object.hasOwn(result, "priority")) ? result :
+            { ...item, error: "The save was not confirmed. Reload to check the labels." });
+        }
       } catch (error) {
         results.push(...items.slice(offset, offset + 50).map((item) => ({ ...item, error: error.message })));
       }
     }
+    labelVersion += 1;
     for (const result of results) {
       const resource = state.byKey.get(result.accountId + ":" + result.region + ":" + result.resourceId);
-      if (!resource || result.error) continue;
+      if (!resource || (result.error && !result.labels)) continue;
+      if (result.labelTags && state.data.labelTagKeys) {
+        resource.tags = [...resource.tags.filter((tag) => !state.data.labelTagKeys.includes(tag.key)), ...result.labelTags];
+      }
       if (result.labels) {
+        const draft = emailDrafts.get(resource.key);
+        if (draft && draft.revision === resource.labelRevision && (resource.ownerEmailSource === "label" ? resource.ownerEmail : null) === result.labels.ownerEmail) {
+          draft.revision = result.labels.revision;
+        }
         Object.assign(resource, { lifecycle: result.labels.lifecycle, reviewAt: result.labels.reviewAt, labelRevision: result.labels.revision });
-        if (result.labels.owner) Object.assign(resource, { owner: result.labels.owner, ownerSource: "label" });
-        else if (resource.ownerSource === "label") Object.assign(resource, { owner: null, ownerSource: null });
+        const labelOwner = state.data.labelTagKeys ? null : result.labels.owner;
+        const owner = labelOwner || tagOwner(resource.tags);
+        Object.assign(resource, { owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null });
         const derived = ownerEmailOf(resource.owner);
         const fromOwner = derived && emailAllowed(derived) ? derived : null;
         const labelEmail = resource.ownerSource === "label" ? fromOwner : null;
@@ -850,7 +1014,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const done = results.length - failed.length;
     toast("Set priority " + PRIORITIES[value] + " on " + done + " instance" + (done === 1 ? "" : "s") + (skipped ? "; " + skipped + " non-instance resource" + (skipped === 1 ? "" : "s") + " skipped" : "") + (blocked ? "; " + blocked + " in accounts without a label role skipped" : "") + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
     if (done) activity("You", "set priority " + PRIORITIES[value] + " on " + done + " instances.");
-    render();
+    refreshLabels();
   });
   $("bulk-life").addEventListener("change", async () => {
     const value = $("bulk-life").value; if (!value) return;
@@ -863,7 +1027,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const failed = results.filter((result) => result.error);
     toast("Set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources" + (blocked ? "; " + blocked + " in accounts without a label role skipped" : "") + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
     activity("Labeling agent", "set lifecycle " + LIFECYCLES[value] + " on " + (results.length - failed.length) + " resources.");
-    render();
+    refreshLabels();
   });
   $("bulk-email-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -879,7 +1043,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (!failed.length) $("bulk-email").value = "";
     toast("Set owner email on " + (results.length - failed.length) + " resources" + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
     activity("You", "set owner email " + email + " on " + (results.length - failed.length) + " resources.");
-    render();
+    refreshLabels();
   });
   $("bulk-clear").addEventListener("click", () => { state.selected.clear(); render(); });
   $("bulk-agents").addEventListener("click", () => startRun([...state.selected].map((key) => state.byKey.get(key)).filter(Boolean)));
@@ -1008,7 +1172,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     toast("Saved labels on " + (results.length - failed.length) + " resources" + (failed.length ? "; " + failed.length + " failed." : "."));
     run.rows = run.rows.filter((row) => !row.approved || failed.some((result) => result.resourceId === row.resource.resourceId));
     state.selected.clear();
-    render(); renderProposals();
+    refreshLabels(); renderProposals();
   });
 
   // ---------- Instance power ----------
@@ -1146,7 +1310,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   let inputTimer;
   $("q").addEventListener("input", () => { clearTimeout(inputTimer); inputTimer = setTimeout(() => setQuery($("q").value), 250); });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "/" && !event.metaKey && !event.ctrlKey && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) && !document.querySelector("dialog[open]")) { event.preventDefault(); $("q").focus(); }
+    if (event.key !== "/" || event.metaKey || event.ctrlKey || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) || document.querySelector("dialog[open]")) return;
+    const search = activeView === "overview" ? $("q") : activeView === "shutdown" ? $("shutdown-find") : null;
+    if (search) { event.preventDefault(); search.focus(); }
   });
   $("suggestions").append(...SUGGESTIONS.map((text) => h("button", { type: "button", onclick: () => setQuery(text), text })));
   for (const button of $("scope").querySelectorAll("button")) button.addEventListener("click", () => {
@@ -1177,7 +1343,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
     $("view-overview").hidden = id !== "overview";
     for (const [viewId, view] of views) view.root.hidden = viewId !== id;
-    if (changed) commitUrl("push");
+    if (changed) { document.querySelector(".dashboard-scroll").scrollTop = 0; commitUrl("push"); }
     if (changed) publishContext();
     if (changed) for (const listener of views.get(id)?.show || []) { try { listener(); } catch (error) { console.error("[ec2] view failed to show", error); } }
   }
@@ -1208,6 +1374,14 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
+      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityName: (value) => PRIORITIES[value] || "Unclassified",
+      onLabels: (listener) => labelListeners.push(listener),
+      savePriorities: async (changes) => {
+        const items = changes.map(({ row, priority }) => ({ ...itemFor(row), priority, priorityRevision: row.priorityRevision }));
+        const results = await saveLabels(items);
+        refreshLabels();
+        return results;
+      },
       canEditLabels: () => Boolean(state.data?.canEditLabels), canManagePower: () => Boolean(state.data?.canManagePower),
       canNotifyOwners: () => Boolean(state.data?.canNotifyOwners), canKeepOnline: () => Boolean(state.data?.canKeepOnline),
       link: () => linkParams, onLink: (listener) => { linkListeners.push(listener); },
@@ -1221,11 +1395,13 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     catch (error) { console.error("[ec2] view failed to start", module.id, error); root.replaceChildren(h("p", { class: "muted", text: "This view could not load. Reload the page to try again." })); }
   }
   dataListeners.push(() => { $("notify-webex").hidden = !canNotify(); });
-  dataListeners.push(() => {
+  function updateShutdownCount() {
     const count = state.resources.filter((resource) => resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running").length;
     const badge = document.getElementById("tabcount-shutdown");
     if (badge) { badge.hidden = !count; badge.textContent = String(count); badge.title = count + " running Non-essential instances"; }
-  });
+  }
+  dataListeners.push(updateShutdownCount);
+  labelListeners.push(updateShutdownCount);
   // ---------- Webex owner notices ----------
   // One dialog for every tab: the header button notifies the owners of what is on screen (the open
   // resource, the selected rows, or the current tab's list); tabs and the detail sheet open it directly.
@@ -1351,11 +1527,6 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       selection: JSON.stringify(selection), resourceRefs: [{ kind: "agent", id: configuration.agentId }, { kind: "mcp-server", id: "mcp-aws" }], suggestedPrompts: prompts,
     } }, window.location.origin);
   }
-  $("ask-aws").addEventListener("click", () => {
-    if (window.parent === window) { toast("Ask AWS is available when this dashboard runs inside Grid."); return; }
-    publishContext();
-    window.parent.postMessage({ type: "caipe.agenticApp.assistant.open.v1", version: "1.0", appId: "ec2" }, window.location.origin);
-  });
   dataListeners.push(publishContext);
   $("detail").addEventListener("close", publishContext);
 
@@ -1367,6 +1538,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     for (const listener of linkListeners) { try { listener(params); } catch (error) { console.error("[ec2] link handler failed", error); } }
   });
 
+  if (window.parent !== window) {
+    document.body.classList.add("embedded");
+    $("dashboard-status").hidden = false;
+    $("dashboard-status").append($("scan"), $("agents"));
+  }
   renderAgents(); renderFeed(); renderScan();
   // Older links keep working (see url-state.mjs): #view=, #q=, ?tab=, ?instanceId= and ?search=.
   activeView = "";
@@ -1479,7 +1655,7 @@ tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody
 .notify-progress{list-style:none;padding:0;margin:8px 0;display:grid;gap:6px}.notify-progress li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .notify-progress [data-status]{margin-inline-start:auto;font-size:12px}.notify-progress [data-status=done]{color:var(--good)}.notify-progress [data-status=failed]{color:var(--crit)}.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;color:var(--muted);background:var(--track)}
 .badge[data-priority=non-essential]{color:var(--accent-ink);background:var(--accent-wash)}.badge[data-priority=essential]{color:light-dark(#7a5200,#ffe3a1);background:color-mix(in oklab,var(--warn) 18%,var(--surface))}.badge[data-priority=critical]{color:light-dark(#9b1c1c,#ffc1ce);background:color-mix(in oklab,var(--crit) 16%,var(--surface))}
-.badge.empty{color:var(--faint);background:transparent;border:1px dashed var(--line-2)}select.badge.badge-select{appearance:none;font:inherit;font-size:12px;cursor:pointer;border:1px solid transparent;padding-inline-end:22px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 12px) 55%,calc(100% - 8px) 55%;background-size:4px 4px;background-repeat:no-repeat}select.badge.badge-select.empty{border:1px dashed var(--line-2)}select.badge.badge-select:hover{border-color:var(--accent)}select.badge.badge-select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}select.badge.badge-select:disabled{opacity:.6;cursor:progress}.life select.badge-select{background-color:transparent;color:inherit;padding-inline-start:4px}.life{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}.life i{width:9px;height:9px;border-radius:3px}
+.badge.empty{color:var(--muted);background:transparent;border:1px dashed var(--line-2)}select.badge.badge-select{appearance:none;font:inherit;font-size:12px;cursor:pointer;border:1px solid transparent;padding-inline-end:22px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 12px) 55%,calc(100% - 8px) 55%;background-size:4px 4px;background-repeat:no-repeat}select.badge.badge-select.empty{border:1px dashed var(--line-2)}select.badge.badge-select:hover{border-color:var(--accent)}select.badge.badge-select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}select.badge.badge-select:disabled{opacity:.6;cursor:progress}.life select.badge-select{background-color:transparent;color:inherit;padding-inline-start:4px}.life{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}.life i{width:9px;height:9px;border-radius:3px}
 .state{display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:3px}.state i{width:8px;height:8px;border-radius:50%;background:var(--c0)}.state[data-state=running] i{background:var(--good)}.state[data-state=stopping] i,.state[data-state=pending] i{background:var(--warn);animation:pulse 1s infinite}
 .owner-cell{display:grid;gap:1px;min-width:120px;overflow-wrap:anywhere}.flag{color:light-dark(#8a5a00,#ffd98a);font-size:12px}.usage{display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:12px;color:var(--muted)}
 .save{color:var(--accent-ink);font-weight:650;font-size:12px}.tags-cell,.cost-cell{display:grid;gap:5px;justify-items:start}.row-actions{display:flex;gap:6px;justify-content:flex-end}.row-actions button{font-size:12px;padding:5px 9px}
@@ -1487,7 +1663,7 @@ tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody
 @container (width < 760px){table,thead,tbody,tr,th,td{display:block}thead{display:none}tbody tr{padding:10px 14px;border-bottom:1px solid var(--line)}tbody th,tbody td{border:0;padding:4px 0;width:auto}tbody td[data-label]::before{content:attr(data-label) " · ";color:var(--faint);font-size:12px}tbody td:first-child{float:right}.row-actions{justify-content:flex-start}}
 .accounts{display:grid;gap:8px}.accounts li{display:grid;grid-template-columns:22px 1fr;gap:4px 8px;font-size:13px;align-items:start}.warnline{grid-column:2;color:light-dark(#8a5a00,#ffd98a)}
 .bulk-email{display:flex;gap:6px;align-items:center}.bulk-email input{width:min(15rem,40vw)}
-.bulkbar{position:fixed;left:50%;bottom:18px;translate:-50% 0;z-index:6;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 10px 9px 16px;border-radius:14px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 18px 50px -10px rgb(0 0 0/.45);max-width:calc(100vw - 24px)}
+.bulkbar{position:fixed;left:50%;bottom:var(--assistant-space);width:max-content;max-height:42dvh;overflow:auto;translate:-50% 0;z-index:6;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 10px 9px 16px;border-radius:14px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 18px 50px -10px rgb(0 0 0/.45);max-width:calc(100vw - 24px)}
 .feed{display:grid;gap:2px;padding:0 8px 10px}.feed li{display:grid;grid-template-columns:28px 1fr;gap:9px;padding:8px;border-radius:9px}.feed li:first-child{background:var(--accent-wash)}
 .avatar{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:11px;font-weight:800;color:var(--on-accent,#04201c);background:var(--accent)}.feed p{font-size:12.5px}.feed time{font-size:11px;color:var(--faint)}
 dialog{border:1px solid var(--line-2);border-radius:16px;background:var(--surface);color:var(--text);padding:0;max-height:calc(100dvh - 24px)}dialog[open]{display:flex;flex-direction:column;overflow:hidden}
@@ -1495,7 +1671,20 @@ dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/
 .modal{width:min(1080px,calc(100% - 24px))}.modal.narrow{width:min(640px,calc(100% - 24px))}
 .d-head,.d-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:15px 20px;flex:none}.d-head{border-bottom:1px solid var(--line)}.d-head h1{font-size:20px;letter-spacing:-.02em;overflow-wrap:anywhere}.d-foot{border-top:1px solid var(--line);background:var(--raised)}
 .d-body{padding:16px 20px;display:grid;gap:14px;overflow:auto;overscroll-behavior:contain;align-content:start}
-.sheet{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(540px,100%);border-radius:16px 0 0 16px;border-right:0}.sheet .d-body{flex:1}.sheet .d-foot{align-items:end}.sheet .d-foot .field{flex:1 1 140px}
+.sheet{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(540px,100%);border-radius:16px 0 0 16px;border-right:0}.sheet .d-body{flex:1}
+dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh - var(--assistant-space));max-width:100%;max-inline-size:100%}
+.sheet .d-body{scroll-padding-block:16px}
+#detail-body{display:grid;gap:14px;min-width:0}
+#label-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:12px;padding:16px;background:var(--raised);border:1px solid var(--line);border-radius:12px}
+#label-form h2,#label-hint,.label-actions{grid-column:1/-1}
+#label-form h2{font-size:15px}#label-form :is(input,select),#label-form .field{min-width:0;width:100%}
+.label-actions{display:flex;gap:12px;align-items:center}.label-actions p{overflow-wrap:anywhere}
+.edit-warning{display:block;max-width:28ch;white-space:normal;font-size:12px;color:var(--text);overflow-wrap:anywhere}.email-edit{display:grid;gap:4px;min-width:0;width:100%;max-width:21rem}
+.email-edit input[type=email]{font-size:13px;width:100%;min-width:0;padding:6px 8px;background:var(--surface);text-overflow:ellipsis}
+.email-edit input[aria-invalid]{border-color:var(--crit)}.email-edit button{justify-self:start;padding:4px 10px}
+.email-edit [role=status]{white-space:normal;overflow-wrap:anywhere;color:var(--text)}.email-edit [role=status]:empty{display:none}
+.owner-cell{min-width:155px;gap:5px}.life{flex-wrap:wrap}select.badge.badge-select{min-height:32px}select[aria-busy=true]{opacity:.65;cursor:progress}
+@media(max-width:760px){.top{position:static}.viewtabs{top:0}.top-inner{gap:6px;padding-block:8px}.agents{display:none}.scan{margin-inline-start:auto}.email-edit input[type=email],#label-form input{font-size:16px}}
 @media(prefers-reduced-motion:no-preference){.sheet[open]{animation:slide-in .22s ease-out}.modal[open]{animation:rise .18s ease-out}}
 @keyframes slide-in{from{translate:40px 0;opacity:.4}}@keyframes rise{from{translate:0 10px;opacity:.6}}@keyframes pulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 .pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.step{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--raised);display:grid;gap:3px}
@@ -1514,8 +1703,18 @@ dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/
 .field{display:grid;gap:5px;font-size:12px;font-weight:600;color:var(--muted)}.field input,.field select{font-weight:400;color:var(--text);background:var(--bg)}.dry{font-size:13px;min-height:20px}
 .kv{display:grid;grid-template-columns:110px 1fr;gap:8px 12px;font-size:13px;overflow-wrap:anywhere}.kv dt{color:var(--muted)}.section h2{font-size:12px;margin-bottom:8px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
 .rec-box{padding:12px 14px;border-radius:12px;border:1px solid color-mix(in oklab,var(--accent) 45%,var(--line));background:linear-gradient(160deg,var(--accent-wash),var(--raised) 75%);display:grid;gap:6px}.chart svg{width:100%;height:auto;display:block}
-#toasts{position:fixed;right:18px;bottom:18px;z-index:40;display:grid;gap:8px;width:min(380px,calc(100vw - 24px))}#toasts li{display:flex;align-items:flex-start;gap:8px;padding:11px 12px;border-radius:12px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 14px 40px -10px rgb(0 0 0/.45);font-size:13px}#toasts li p{flex:1}#toasts li button{font-size:12px;padding:4px 9px}
+/* The embedding shell owns the floating assistant at the lower right. */
+:root{--assistant-space:calc(80px + env(safe-area-inset-bottom,0px));scroll-padding-block:120px var(--assistant-space)}
+body:not(.embedded){--assistant-space:12px}
+.embedded .dashboard-scroll{height:calc(100dvh - var(--assistant-space));overflow:auto;scroll-padding-block:116px 12px}
+.embedded #notify-webex{margin-inline-start:auto}
+#dashboard-status{block-size:var(--assistant-space);display:flex;align-items:center;gap:12px;padding-inline:clamp(12px,3vw,36px) 164px;border-block-start:1px solid var(--line);background:var(--surface);overflow:auto}
+#dashboard-status .scan{margin:0;flex-wrap:wrap}#dashboard-status .agents{margin:0}
+dialog:not(.sheet){max-height:calc(100dvh - var(--assistant-space) - 12px);inset-block:0 var(--assistant-space);margin-block:auto;overflow:auto}
+@media(max-width:480px){.embedded .top-inner{justify-content:space-between}.embedded .wordmark{font-size:13px}.embedded #notify-webex{padding-inline:3px}.embedded .mark{display:none}#dashboard-status{padding-inline:12px 156px}.embedded .dashboard-scroll{scroll-padding-block-start:56px}}
+#toasts{position:fixed;inset:12px 0 auto;margin-inline:auto;margin-block:0;z-index:40;gap:8px;width:min(420px,calc(100vw - 24px));max-height:35dvh;overflow:auto;border:0;padding:0;background:transparent;color:var(--text)}
+#toasts:not(:empty){display:grid}#toasts:empty{display:none}#toasts li p{overflow-wrap:anywhere;min-width:0}#toasts li{display:flex;align-items:flex-start;gap:8px;padding:11px 12px;border-radius:12px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 14px 40px -10px rgb(0 0 0/.45);font-size:13px}#toasts li p{flex:1}#toasts li button{font-size:12px;padding:4px 9px}
 @media(pointer:coarse){button,input:not([type=checkbox]),select{min-height:44px}}
-@media(max-width:640px){.searchbox input{font-size:16px}.kbd{display:none}.bulkbar{left:12px;right:12px;translate:none}.sheet .d-foot{flex-direction:column;align-items:stretch}}
+@media(max-width:640px){.searchbox input{font-size:16px}.kbd{display:none}.bulkbar{left:12px;right:12px;translate:none}.bulk-email{flex-wrap:wrap}.bulk-email input{width:100%}}
 body.compact .hero{padding-block:18px 10px}
 `;

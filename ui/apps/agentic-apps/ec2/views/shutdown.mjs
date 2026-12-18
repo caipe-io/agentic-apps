@@ -1,6 +1,38 @@
 // Shutdown plan: EC2 instances labeled Non-essential, slated to be stopped by the
-// configured stop date. People mark resources Non-essential from Overview; this tab
-// lists them, exports the list to share, and stops them in bulk where the caller may.
+// configured stop date. Priority edits never invoke the power or notice routes.
+
+/** Quick tagging is deliberately narrower than editing a resource's full details. */
+function shutdownEligibility(row, writable) {
+  if (row.priority === "non-essential") return "In plan";
+  if (row.ownerReply?.decision === "keep") return "Keep online requested";
+  if (row.priority === "critical") return "Critical · review details";
+  if (row.state !== "running") return "Not running";
+  if (!writable) return "Read-only";
+  return null;
+}
+
+function shutdownCandidates(resources, query, scope, viewerEmail, accountLabels) {
+  const text = query.trim().toLowerCase();
+  const email = viewerEmail?.trim().toLowerCase();
+  if (!text && scope === "all") return [];
+  return resources.filter((row) => {
+    if (row.type !== "ec2-instance" || row.state === "terminated") return false;
+    if (scope === "mine" && (!email || row.ownerEmail?.toLowerCase() !== email)) return false;
+    if (scope === "unclassified" && (row.priority || row.state !== "running" || row.ownerReply?.decision === "keep")) return false;
+    return !text || [row.name, row.resourceId, row.owner, row.ownerEmail, row.profile, accountLabels[row.profile], row.accountId, row.region, row.instanceType]
+      .some((value) => String(value || "").toLowerCase().includes(text));
+  }).sort((a, b) => Number(Boolean(shutdownEligibility(a, true))) - Number(Boolean(shutdownEligibility(b, true))) ||
+    Number(Boolean(a.priority)) - Number(Boolean(b.priority)) || (a.name || a.resourceId).localeCompare(b.name || b.resourceId));
+}
+
+/** Undo must use the revision just written, even after a new scan, and exclude failures. */
+function shutdownUndo(changes, results) {
+  return results.flatMap((result, index) => {
+    if (result.error || !result.priority?.revision) return [];
+    const { row, previous } = changes[index];
+    return [{ row: { ...row, priorityRevision: result.priority.revision }, priority: previous }];
+  });
+}
 
 /** Instances labeled Non-essential, running first, then by monthly cost. */
 function shutdownPlan(resources, powerProfiles) {
@@ -165,11 +197,44 @@ export const shutdownView = {
 #view-shutdown .sd-head{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-block-end:14px}
 #view-shutdown .sd-head h2{margin:0;font-size:1.25rem}
 #view-shutdown .sd-date{font-variant-numeric:tabular-nums}
+#view-shutdown .sd-finder{padding:16px;margin-block-end:16px;border-color:color-mix(in oklab,var(--accent) 42%,var(--line));container-type:inline-size}
+#view-shutdown .sd-intro,#view-shutdown .sd-search,#view-shutdown .sd-summary,#view-shutdown #shutdown-feedback{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
+#view-shutdown .sd-intro h3{font-size:16px}
+#view-shutdown .sd-search{margin-top:12px}
+#view-shutdown #shutdown-find{flex:1 1 25rem;min-width:0;width:100%;padding:10px 14px;background:var(--bg)}
+#view-shutdown .sd-search button{min-height:34px}
+#view-shutdown .sd-summary{justify-content:space-between;margin-top:12px}
+#view-shutdown #shutdown-feedback:not(:empty){margin-top:10px;font-size:13px;overflow-wrap:anywhere}
+#view-shutdown #shutdown-feedback button{padding:3px 12px}
+#view-shutdown #shutdown-matches{max-height:48dvh;overflow:auto;scroll-padding:8px}
+#view-shutdown .sd-match{display:grid;align-items:center;grid-template-columns:24px minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr) 175px;gap:12px;padding:12px 4px;border-top:1px solid var(--line);margin-top:6px}
+#view-shutdown .sd-match>div{min-width:0;display:grid;gap:3px;justify-items:start;overflow-wrap:anywhere}
+#view-shutdown .sd-match>div:last-child{justify-items:end;text-align:end}
+#view-shutdown .sd-match .sd-link{white-space:normal;overflow-wrap:anywhere;font-weight:650}
+#view-shutdown .sd-match .badge-select{max-width:100%}
+#view-shutdown .sd-match .primary{font-size:13px;white-space:normal}
+#view-shutdown .sd-match .acct{max-width:100%}
+#view-shutdown .sd-match input[type=checkbox]{width:20px;height:20px}
+#view-shutdown .sd-match:focus-within{background:var(--accent-wash)}
+#view-shutdown .sd-match .email-edit{width:100%}
+#view-shutdown .sd-current{color:var(--accent-ink);font-weight:600}
+#view-shutdown .sd-owner{display:grid;gap:4px;min-width:165px;overflow-wrap:anywhere}
+#view-shutdown .sd-tools>*{max-width:100%}
+@container (width < 850px){
+#view-shutdown .sd-match{grid-template-columns:24px minmax(0,1fr) minmax(0,1fr);gap:8px}
+#view-shutdown .sd-match>div:nth-child(4){grid-column:2}
+}
+@container (width < 510px){
+#view-shutdown .sd-match{grid-template-columns:24px minmax(0,1fr)}
+#view-shutdown .sd-match>div{grid-column:2}
+#view-shutdown .sd-match>div:last-child{grid-row:2;justify-items:start;text-align:start}
+#view-shutdown #shutdown-find{font-size:16px}
+}
 #view-shutdown .sd-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-block-end:14px}
 #view-shutdown .sd-tile{padding:12px 14px}
 #view-shutdown .sd-tile b{display:block;font-size:1.5rem;font-variant-numeric:tabular-nums;line-height:1.2}
 #view-shutdown .sd-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-block-end:10px}
-#view-shutdown .sd-tools input[type=search]{min-inline-size:14rem;flex:1}
+#view-shutdown .sd-tools input[type=search]{min-inline-size:min(14rem,100%);flex:1}
 #view-shutdown .sd-tools .sd-spacer{flex:1}
 #view-shutdown .sd-table{overflow:auto;max-block-size:70vh;border:1px solid var(--line);border-radius:var(--radius)}
 #view-shutdown table{border-collapse:collapse;inline-size:100%;font-size:.86rem;min-inline-size:56rem}
@@ -214,13 +279,33 @@ export const shutdownView = {
   markup: `
 <div class="sd-head">
   <div><h2 id="shutdown-title">Shutdown plan</h2><p class="small muted" id="shutdown-when"></p></div>
-  <p class="small muted">Mark resources <b>Non-essential</b> from Overview to add them to this plan.</p>
+  <p class="small muted">Only instances marked <strong>Non-essential</strong> enter this plan.</p>
 </div>
-<div class="sd-tiles" id="shutdown-tiles" aria-live="polite"></div>
+<section class="sd-finder card" id="shutdown-finder" aria-labelledby="shutdown-add-title" hidden>
+  <div class="sd-intro"><h3 id="shutdown-add-title">Add instances to the plan</h3>
+    <p id="shutdown-find-hint" class="small muted"></p></div>
+  <div class="sd-search">
+    <label for="shutdown-find" class="sr-only">Search all EC2 instances</label>
+    <input type="search" id="shutdown-find" autocapitalize="none" autocorrect="off" placeholder="Name, instance ID, owner or account" maxlength="200" autocomplete="off" spellcheck="false">
+    <div class="filters" role="group" aria-label="Find instances">
+      <button type="button" id="shutdown-mine" aria-pressed="false">My instances</button>
+      <button type="button" id="shutdown-unclassified" aria-pressed="false">Unclassified</button>
+      <button type="button" id="shutdown-clear" class="ghost" hidden>Clear</button>
+    </div>
+  </div>
+  <div class="sd-summary" id="shutdown-summary" hidden>
+    <span id="shutdown-found" class="small muted" role="status"></span>
+    <button type="button" id="shutdown-add-selected" class="primary" hidden></button>
+  </div>
+  <div id="shutdown-feedback" role="status"></div>
+  <ul id="shutdown-matches" data-editor-region aria-label="Matching instances"></ul>
+  <button type="button" id="shutdown-more" hidden>Show more</button>
+</section>
+<div class="sd-tiles" id="shutdown-tiles"></div>
 <p class="sd-note small muted" id="shutdown-access"></p>
 <div class="card sd-kept" id="shutdown-kept" hidden><p id="shutdown-kept-summary"></p><button type="button" class="ghost" id="shutdown-kept-view">View overrides</button></div>
 <div class="sd-tools">
-  <label class="small" for="shutdown-filter">Filter</label>
+  <label class="small" for="shutdown-filter">Filter plan</label>
   <input type="search" id="shutdown-filter" placeholder="Name, ID, owner, account">
   <label class="small" for="shutdown-status">Show</label>
   <select id="shutdown-status"><option value="running">Still running</option><option value="confirmed">Owner said OK to stop</option><option value="awaiting">Awaiting owner reply</option><option value="not-notified">Owner not notified</option><option value="all">All Non-essential</option><option value="stopped">Already stopped</option><option value="kept">Owner overrides (kept online)</option></select>
@@ -232,7 +317,7 @@ export const shutdownView = {
   <button type="button" class="ghost" id="shutdown-select">Select all stoppable</button>
   <button type="button" class="primary" id="shutdown-stop" disabled>Stop selected</button>
 </div>
-<div class="sd-table" id="shutdown-table"></div>
+<div class="sd-table" id="shutdown-table" data-editor-region></div>
 <dialog id="shutdown-dialog" aria-labelledby="shutdown-dialog-title">
   <h3 id="shutdown-dialog-title">Stop instances</h3>
   <p id="shutdown-dialog-summary"></p>
@@ -254,7 +339,7 @@ export const shutdownView = {
   <ul class="sd-progress" id="shutdown-keep-progress" aria-live="polite"></ul>
   <div class="sd-actions"><button type="button" class="ghost" id="shutdown-keep-cancel">Cancel</button><button type="button" class="primary" id="shutdown-keep-go">Save answers</button></div>
 </dialog>`,
-  lib: { shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, overrideBy },
+  lib: { shutdownEligibility, shutdownCandidates, shutdownUndo, shutdownPlan, daysUntil, shutdownCsv, shutdownText, noticeText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, overrideBy },
   init: function initShutdownView(ctx) {
     const { h, lib, money } = ctx;
     const config = ctx.boot.configuration;
@@ -302,6 +387,103 @@ export const shutdownView = {
 
     const matchesText = (row, text) => !text || [row.name, row.resourceId, row.owner, row.ownerEmail, row.profile, accountLabels[row.profile], row.accountId, row.region, row.instanceType, row.ownerReply?.by, row.ownerReply?.reason]
       .some((value) => String(value || "").toLowerCase().includes(text));
+    // Fleet selection never shares state with the power controls or owner notices below.
+    const picked = new Map();
+    let scope = "all";
+    let limit = 12;
+    let saving = false;
+    const eligibility = (row) => lib.shutdownEligibility(row, ctx.canEditResource(row));
+    function renderPicked() {
+      const button = $("shutdown-add-selected");
+      button.hidden = !picked.size;
+      button.disabled = saving;
+      button.textContent = "Mark " + picked.size + " non-essential";
+    }
+    function renderFinder() {
+      const editor = ctx.canEditLabels();
+      $("shutdown-finder").hidden = false;
+      $("shutdown-add-title").textContent = editor ? "Add instances to the plan" : "Find instances";
+      $("shutdown-find-hint").textContent = editor
+        ? "Marking Non-essential only changes priority. It won’t stop an instance or send a message."
+        : ctx.labelReadOnlyReason();
+      const query = $("shutdown-find").value;
+      const email = ctx.data()?.viewer?.email;
+      $("shutdown-mine").hidden = !email;
+      for (const key of ["mine", "unclassified"]) $("shutdown-" + key).setAttribute("aria-pressed", String(scope === key));
+      const open = Boolean(query.trim() || scope !== "all");
+      $("shutdown-clear").hidden = $("shutdown-summary").hidden = !open;
+      const matches = lib.shutdownCandidates(ctx.resources(), query, scope, email, accountLabels);
+      const shown = matches.slice(0, limit);
+      for (const [key, revision] of picked) {
+        const row = shown.find((candidate) => candidate.key === key);
+        if (!row || eligibility(row) || row.priorityRevision !== revision) picked.delete(key);
+      }
+      renderPicked();
+      const selectionHint = shown.some((row) => !eligibility(row)) ? " · Select multiple instances to tag together" : "";
+      $("shutdown-found").textContent = matches.length ? "Showing " + shown.length + " of " + matches.length + selectionHint : "No matching instances.";
+      $("shutdown-more").hidden = shown.length >= matches.length;
+      $("shutdown-matches").replaceChildren(...shown.map((row) => {
+        const reason = eligibility(row);
+        const name = row.name || row.resourceId;
+        const checkbox = h("input", { type: "checkbox", checked: picked.has(row.key), disabled: saving,
+          "aria-label": "Select " + name + " for tagging", onchange: (event) => {
+            if (event.target.checked) picked.set(row.key, row.priorityRevision); else picked.delete(row.key);
+            renderPicked();
+          } });
+        const action = reason ? h("span", { class: "sd-current", text: reason }) :
+          h("button", { type: "button", class: "primary", text: "Mark non-essential", "aria-label": "Mark non-essential: " + name,
+            disabled: saving, onclick: () => changePriorities([{ row, priority: "non-essential" }]) });
+        return h("li", { class: "sd-match" },
+          reason ? h("span") : checkbox,
+          h("div", {}, h("button", { type: "button", class: "sd-link", text: name, onclick: () => ctx.openResource(row.key) }),
+            h("span", { class: "sd-id muted", text: row.resourceId }), ctx.accountBadge(row.profile, { region: row.region })),
+          h("div", {}, h("span", { class: "small muted", text: row.owner || "Owner email" }), ctx.ownerEmailEditor(row)),
+          h("div", {}, h("span", { class: "small muted", text: "Lifecycle" }), ctx.lifecycleBadge(row)),
+          h("div", {}, h("span", { class: "small muted", text: row.state + " · " + ctx.priorityName(row.priority) }),
+            action, editor && reason === "Read-only" ? h("span", { class: "small muted", text: ctx.labelReadOnlyReason(row) }) : null));
+      }));
+    }
+    async function changePriorities(changes, undo = false) {
+      if (saving || !changes.length) return;
+      saving = true;
+      const feedback = $("shutdown-feedback");
+      feedback.textContent = "Saving priority…";
+      const snapshot = changes.map(({ row }) => ({ row, previous: row.priority }));
+      for (const control of $("shutdown-matches").querySelectorAll("input[type=checkbox],button.primary")) control.disabled = true;
+      renderPicked();
+      try {
+        const results = await ctx.savePriorities(changes);
+        const failed = results.filter((result) => result.error);
+        const saved = results.length - failed.length;
+        const summary = saved === 1 && changes.length === 1
+          ? (undo ? "Restored priority for " : "Added to plan · ") + (changes[0].row.name || changes[0].row.resourceId) + "."
+          : (undo ? "Restored priority for " : "Added to plan · ") + saved + (saved === 1 ? " instance." : " instances.");
+        feedback.textContent = summary + (failed.length ? " " + failed.length + " failed. " + failed.map((result) => result.resourceId + " — " + result.error).join(" ") : "");
+        const restore = undo ? [] : lib.shutdownUndo(snapshot, results);
+        if (restore.length) feedback.append(h("button", { type: "button", text: "Undo", onclick: () => changePriorities(restore, true) }));
+        ctx.activity("You", summary);
+      } finally {
+        saving = false;
+        for (const control of $("shutdown-matches").querySelectorAll("input[type=checkbox],button.primary")) control.disabled = false;
+        renderPicked();
+      }
+    }
+    function findChanged() {
+      limit = 12; picked.clear(); renderFinder();
+    }
+    $("shutdown-find").addEventListener("input", findChanged);
+    for (const key of ["mine", "unclassified"]) $("shutdown-" + key).addEventListener("click", () => {
+      scope = scope === key ? "all" : key; findChanged();
+    });
+    $("shutdown-clear").addEventListener("click", () => {
+      scope = "all"; $("shutdown-find").value = ""; findChanged(); $("shutdown-find").focus();
+    });
+    $("shutdown-more").addEventListener("click", () => { limit += 12; renderFinder(); });
+    $("shutdown-add-selected").addEventListener("click", () => {
+      const rows = ctx.resources().filter((row) => picked.has(row.key) && picked.get(row.key) === row.priorityRevision && !eligibility(row));
+      void changePriorities(rows.map((row) => ({ row, priority: "non-essential" })));
+    });
+
     function visibleRows() {
       const status = $("shutdown-status").value;
       const text = $("shutdown-filter").value.trim().toLowerCase();
@@ -340,21 +522,20 @@ export const shutdownView = {
         renderKeptTable(rows);
       } else {
         const head = h("thead", {}, h("tr", {},
-          h("th", { scope: "col" }, h("span", { class: "sr-only", text: "Select" })),
-          ...["Instance", "Owner", "Owner reply", "Account", "Region", "Type", "State", "Plan"].map((label) => h("th", { scope: "col", text: label })),
+          canStop ? h("th", { scope: "col" }, h("span", { class: "sr-only", text: "Select" })) : null,
+          ...["Instance", "Owner", "Lifecycle", "Owner reply", "State", "Plan"].map((label) => h("th", { scope: "col", text: label })),
           h("th", { scope: "col", class: "num", text: "Monthly" })));
         const body = h("tbody", {}, ...rows.map((row) => {
           const box = h("input", { type: "checkbox", "aria-label": "Select " + (row.name || row.resourceId), disabled: !(canStop && row.stoppable) || running });
           box.checked = selected.has(row.key);
           box.addEventListener("change", () => { if (box.checked) selected.add(row.key); else selected.delete(row.key); renderButtons(); });
           return h("tr", {},
-            h("td", {}, box),
-            h("th", { scope: "row" }, h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }), row.name ? h("div", { class: "sd-id muted", text: row.resourceId }) : null),
+            canStop ? h("td", {}, box) : null,
+            h("th", { scope: "row" }, h("button", { type: "button", class: "sd-link", text: row.name || row.resourceId, onclick: () => ctx.openResource(row.key) }), h("div", { class: "sd-id muted", text: [row.name && row.resourceId, row.instanceType].filter(Boolean).join(" · ") }),
+              ctx.accountBadge(row.profile, { region: row.region })),
             ownerCell(row),
+            h("td", {}, ctx.lifecycleBadge(row)),
             h("td", {}, replyCell(row)),
-            h("td", {}, ctx.accountBadge ? ctx.accountBadge(row.profile) : (accountLabels[row.profile] || row.profile)),
-            h("td", { text: row.region }),
-            h("td", { text: row.instanceType || "—" }),
             h("td", {}, h("span", { class: "badge", text: row.state })),
             h("td", {}, h("span", { class: "sd-plan", "data-plan": row.plan, text: PLAN_TEXT[row.plan] })),
             h("td", { class: "num", text: row.running ? money(row.monthly) : "—" }));
@@ -364,10 +545,10 @@ export const shutdownView = {
       }
       renderButtons();
     }
-    // Owner email and account stand out as badges (from the page) so a glance tells whose and where.
+    // The same email editor is available in the plan and the fleet results.
     function ownerCell(row) {
       return h("td", {}, h("div", { class: "sd-owner" }, row.owner && row.owner !== row.ownerEmail ? h("span", { text: row.owner }) : null,
-        ctx.ownerBadge ? ctx.ownerBadge(row.ownerEmail) : h("span", { class: row.ownerEmail ? "" : "muted", text: row.ownerEmail || "—" })));
+        ctx.ownerEmailEditor(row)));
     }
     const fmtShort = (iso) => iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "";
     function replyCell(row) {
@@ -406,7 +587,7 @@ export const shutdownView = {
     function update(resources) {
       plan = lib.shutdownPlan(resources, config.powerProfiles);
       kept = lib.keptOnlineRows(resources);
-      renderWhen(); renderTiles(); renderAccess(); renderKept(); renderTable();
+      renderWhen(); renderTiles(); renderAccess(); renderKept(); renderTable(); renderFinder();
     }
 
     $("shutdown-filter").addEventListener("input", () => { renderTable(); ctx.queryChanged?.(); });
@@ -613,8 +794,9 @@ export const shutdownView = {
     });
     ctx.onLink?.((params) => { pendingKeep = linkRequest(params); openKeep(); });
 
+    ctx.onLabels(update);
     ctx.onData((raw, resources) => { update(resources); openKeep(); });
-    // Labels saved on Overview change resources in place, so rebuild the plan whenever the tab opens.
+    // Also refresh on navigation after power actions in other views.
     ctx.onShow(() => { if (ctx.resources().length) update(ctx.resources()); else renderWhen(); });
     if (ctx.resources().length) { update(ctx.resources()); openKeep(); }
     else { renderWhen(); renderTiles(); renderAccess(); renderTable(); }

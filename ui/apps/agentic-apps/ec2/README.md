@@ -128,8 +128,16 @@ Grid's own address bar. See [Links](#links).
 | **All resources** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
 | **Investigations** | Agent investigations of review-signal candidates using AWS MCP and CloudWatch evidence (see [Anomalies](#anomalies)). |
 
-The **Ask AWS** button opens the host assistant with the current tab, search,
+The host’s **Ask AWS** button opens the assistant with the current tab, search,
 shutdown plan counts and the selected resource as context.
+
+### Add instances to a shutdown plan
+
+1. In **Shutdown plan**, search the fleet by name, ID, owner or account. **My instances** matches the signed-in email. **Unclassified** shows running instances without priority.
+2. Choose **Mark non-essential** or select several matches and use the batch action. The plan and running count update after each save. **Undo** restores the previous priorities for successful writes.
+3. Change lifecycle directly in a row. Enter an owner email and press Enter or **Save email**. Escape cancels an email draft. Open the resource name for owner, email, priority and lifecycle together.
+
+Quick tagging skips critical instances, keep-online replies, read-only accounts and instances that are not running. It never stops instances or sends messages. **Filter plan** searches the existing plan separately.
 
 ## Webex owner notices
 

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 
 const apps = [
+  ["ec2", 3043, "ui/apps/agentic-apps/ec2/server.mjs", "EC2_APP_PORT", "AGENTIC_APP_EC2_JWT_DISABLED"],
   ["secops", 3045, "ui/apps/agentic-apps/secops/server.mjs", "SECOPS_APP_PORT", "AGENTIC_APP_SECOPS_JWT_DISABLED"],
   ["finops", 3010, "ui/apps/agentic-apps/finops/server.mjs", "FINOPS_APP_PORT", "AGENTIC_APP_FINOPS_JWT_DISABLED"],
   ["weather", 3020, "ui/apps/agentic-apps/weather/server.mjs", "WEATHER_APP_PORT", "AGENTIC_APP_WEATHER_JWT_DISABLED"],
@@ -16,7 +17,7 @@ const failures = [];
 try {
   for (const [name, port, command, portVariable, jwtVariable] of apps) {
     const child = spawn(process.execPath, [command], {
-      env: { ...process.env, NODE_ENV: "test", FINOPS_BACKGROUND_REFRESH_ENABLED: "false", [portVariable]: String(port), [jwtVariable]: "true" },
+      env: { ...process.env, NODE_ENV: "test", FINOPS_BACKGROUND_REFRESH_ENABLED: "false", EC2_BACKGROUND_REFRESH_ENABLED: "false", [portVariable]: String(port), [jwtVariable]: "true" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -47,8 +48,8 @@ try {
       failures.push(`${entry.name}: / returned HTTP ${page.status}`);
     } else {
       const html = await page.text();
-      // LiteLLM uses the host's launcher and only publishes context from its iframe.
-      const messageTypes = entry.name === "litellm" ? ["caipe.agenticApp.context.v1"] : ["caipe.agenticApp.context.v1", "caipe.agenticApp.assistant.open.v1"];
+      // These dashboards publish context and use the host launcher.
+      const messageTypes = ["litellm", "ec2"].includes(entry.name) ? ["caipe.agenticApp.context.v1"] : ["caipe.agenticApp.context.v1", "caipe.agenticApp.assistant.open.v1"];
       for (const messageType of messageTypes) {
         if (!html.includes(messageType)) failures.push(`${entry.name}: missing ${messageType}`);
       }
