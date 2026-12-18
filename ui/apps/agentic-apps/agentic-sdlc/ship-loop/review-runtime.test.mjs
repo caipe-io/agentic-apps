@@ -20,6 +20,7 @@ function fixture() {
   const scope = { repository: "example/repository", task: "example-task", number: 3, head: "a".repeat(40) };
   const files = [file("a.ts", "1"), file("b.ts", "2")];
   const reviews = [], comments = [], writes = [];
+  const reactions = [], ciReads = [];
   let saved;
   const states = {
     findOne: async filter => saved?._id === filter._id ? structuredClone(saved) : null,
@@ -35,7 +36,11 @@ function fixture() {
   };
   const pr = { state: "open", merged: false, draft: false, head: {}, base: { repo: { id: 10 }, sha: "b".repeat(40) } };
   const client = {
-    reactions: { createForIssue: async () => {} },
+    reactions: { createForIssue: async input => { reactions.push(input); } },
+    checks: { listForRef: async ({ ref }) => {
+      ciReads.push(ref);
+      return { data: { total_count: 0, check_runs: [] } };
+    } },
     paginate: async method => structuredClone(method),
     pulls: {
       listReviews: reviews, listFiles: files,
@@ -49,6 +54,7 @@ function fixture() {
       },
     },
     repos: {
+      getCombinedStatusForRef: async ({ ref }) => ({ data: { sha: ref, total_count: 0, statuses: [] } }),
       compareCommitsWithBasehead: async ({ basehead }) => ({
         data: { merge_base_commit: { sha: basehead.split("...")[0] }, files },
       }),
@@ -81,8 +87,32 @@ function fixture() {
     };
     return runReview(ctx, reviewSubmission.parse({ ...scope, plan: result.plan, report }));
   }
-  return { ctx, plan, submit, reviews, comments, writes, scope, files, pr, client };
+  return { ctx, plan, submit, reviews, comments, writes, scope, files, pr, client, reactions, ciReads };
 }
+
+test("signals pickup and publishes an advisory score only with qualifying feedback", async () => {
+  const f = fixture();
+  const plan = await f.plan();
+  assert.deepEqual(f.reactions, [{ owner: "example", repo: "repository", issue_number: 3, content: "eyes" }]);
+  assert.deepEqual(f.ciReads, []);
+  await f.submit({}, plan);
+  assert.match(f.reviews[0].body, /Merge risk 2\/5 · Low.*no successful CI results reported/);
+  assert.deepEqual(f.ciReads, [f.scope.head]);
+
+  f.scope.head = "c".repeat(40);
+  assert.equal((await f.submit()).status, "quiet");
+  assert.equal(f.reactions.length, 1);
+  assert.equal(f.ciReads.length, 1);
+  assert.deepEqual(f.writes, ["review", "create"]);
+});
+
+test("unavailable CI does not block an incomplete review or imply a passing score", async () => {
+  const f = fixture();
+  f.client.checks.listForRef = async () => { throw new Error("Unavailable"); };
+  const result = await f.submit({ verification: "incomplete" });
+  assert.equal(result.status, "published");
+  assert.match(f.reviews[0].body, /Verification incomplete[\s\S]*Merge risk · Unrated.*CI evidence unavailable/);
+});
 
 test("persists a private baseline across quiet commits and selects only the new delta", async () => {
   const f = fixture();

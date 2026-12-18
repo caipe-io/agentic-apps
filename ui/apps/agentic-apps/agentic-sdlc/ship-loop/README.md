@@ -176,6 +176,14 @@ The runtime adds the walkthrough heading and a text-labeled verdict. Open
 **📋 Review details** for verification evidence and the methods applied.
 A green verdict requires completed verification. Yellow indicates a gap.
 
+Published reviews include an advisory merge-risk score from 1 to 5. The
+runtime starts at 1 and adds one point each for changes beyond documentation,
+edits in deployment, access control, migration or dependency files, and diffs
+with at least 15 files or 500 changed lines. Unresolved findings and failing
+CI on the reviewed commit add two points each, capped at 5. Incomplete
+verification appears as **Unrated**. GitHub branch protection governs merging,
+and CI changes alone leave the review quiet.
+
 Complex walkthroughs can group paths by behavior in a **📦 Changes** table.
 For five or more files without a supplied table, the runtime groups GitHub
 line counts into at most six rows. A verified rollout or fallback can appear
@@ -343,8 +351,8 @@ The app MCP endpoint uses the verified caller and connected GitHub account.
 Both must match the enabled owner binding, task and registered repository.
 The runtime checks PR eligibility and the requested commit before writing.
 
-- `sdlc_review_plan` accepts repository, task, PR number and head SHA. It
-  adds a best-effort 👀 reaction on the first review. It fingerprints each PR
+- `sdlc_review_plan` accepts repository, task, PR number and head SHA. A
+  best-effort 👀 reaction marks first pickup. It fingerprints each PR
   file's blob, status, previous path and patch. A new base requires full
   inspection. Otherwise it returns changed paths, paths dropped from the PR,
   open finding keys and up to 24 KB of comparison hunks. Read omitted patches
