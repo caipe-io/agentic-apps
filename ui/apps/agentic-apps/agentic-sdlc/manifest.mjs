@@ -106,7 +106,7 @@ export const AGENTIC_SDLC_MANIFEST = {
   },
   catalog: {
     categories: ["sdlc", "platform"],
-    capabilities: ["spec", "ship-loop"],
+    capabilities: ["spec", "ship-loop", "incremental-pr-review"],
     compatibility: "^1.0.0",
   },
 };

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reviewWorkspaceLink, reviewPrompt, reviewSystem, REVIEW_TOOLS } from "./src/lib/agentic-sdlc/review-policy.ts";
+import { CONFORMANCE_SKILL, reviewWorkspaceLink, reviewPrompt, reviewSystem, REVIEW_TOOLS, REVIEW_APP_TOOLS } from "./src/lib/agentic-sdlc/review-policy.ts";
+
+const reviewerPolicies = [
+  CONFORMANCE_SKILL,
+  reviewSystem("example/repository"),
+  reviewPrompt("example/repository", "review-task"),
+];
 
 test("an unconfigured workspace adds no link", () => {
   assert.equal(reviewWorkspaceLink(), "");
@@ -24,24 +30,25 @@ test("workspace links reject non-HTTPS URLs, credentials and private URL paramet
 });
 
 
-test("start status uses a PR-body eyes reaction, not an extra comment", () => {
-  const prompt = reviewPrompt("example/repository", "review-task");
-  assert.ok(REVIEW_TOOLS.includes("add_issue_comment"));
-  assert.match(prompt, /reaction="eyes", omitting body and comment_id/);
-  assert.match(prompt, /Recheck eligibility\/head immediately before this write/);
-  assert.match(prompt, /GitHub deduplicates the same account\/reaction/);
-  assert.match(prompt, /If the reaction fails.*continue inspection/);
+test("reviewers have scoped runtime tools instead of general GitHub writes", () => {
+  assert.deepEqual(REVIEW_APP_TOOLS, ["sdlc_review_plan", "sdlc_submit_review"]);
+  assert.deepEqual(REVIEW_TOOLS.filter(name => /comment|write|create|update/.test(name)), []);
+  for (const policy of reviewerPolicies) {
+    assert.match(policy, /sdlc_review_plan before inspection/);
+    assert.match(policy, /sdlc_submit_review once after complete inspection, including quiet heads/);
+    assert.match(policy, /Account for every open key exactly once/);
+    assert.doesNotMatch(policy, /update_issue_comment|pull_request_review_write|add_issue_comment/);
+  }
 });
 
-test("completed clean heads publish once while incomplete and stale reviews stay guarded", () => {
-  for (const prompt of [reviewPrompt("example/repository", "review-task"), reviewSystem("example/repository")]) {
-    assert.match(prompt, /publish exactly one concise COMMENT review/);
-    assert.match(prompt, /Incomplete inspection is not a clean result/);
-    assert.match(prompt, /existing matching task\/head marker/);
-    assert.match(prompt, /discard superseded work/);
-    assert.doesNotMatch(prompt, /do not create or submit a GitHub review or comment, even on the first eligible head/);
+test("inline suggestions replace only a safe, verified right-side range", () => {
+  for (const policy of reviewerPolicies) {
+    assert.match(policy, /🎯 Functional Correctness.*⚡ Quick win/);
+    assert.match(policy, /one contiguous RIGHT-side range.*startLine with side RIGHT/);
+    assert.ok(policy.includes("```suggestion"));
+    assert.match(policy, /full replacement for exactly that range with correct indentation/);
+    assert.match(policy, /Never apply it.*LEFT-side or ambiguous anchors.*prose instead/);
   }
-  assert.match(reviewPrompt("example/repository", "review-task"), /Recheck every earlier unresolved finding/);
 });
 
 test("manual re-review inspects an already reviewed commit without repeating public results", () => {
@@ -49,13 +56,9 @@ test("manual re-review inspects an already reviewed commit without repeating pub
   assert.match(prompt, /caipe-pr-manual-review-policy:v1/);
   assert.match(prompt, /_caipe_manual_request.source=authenticated_ui/);
   assert.match(prompt, /If the head changed, record skipped/);
-  assert.match(prompt, /marker suppresses duplicate publication, not inspection/);
-  for (const policy of [prompt, reviewSystem("example/repository")]) {
-    assert.match(policy, /inspect the source again even when this task\/head marker exists/);
-    assert.match(policy, /never an unchanged clean status or repeated finding/);
-  }
+  assert.match(prompt, /inspect the full source again even on the same head/);
+  assert.match(prompt, /same head can publish only new distinct findings/);
 });
-
 
 test("gateway methods replace inline method copies without weakening publication guards", async () => {
   const { CONFORMANCE_SKILL } = await import("./src/lib/agentic-sdlc/review-policy.ts");
@@ -76,7 +79,7 @@ test("skills replace the legacy methodology in all runtime prompt copies", async
   for (const prompt of [CONFORMANCE_SKILL, reviewSystem("example/repository"), reviewPrompt("example/repository", "task")]) {
     assert.doesNotMatch(prompt, /caipe-pr-inspection-policy:v2/);
     assert.doesNotMatch(prompt, /Focus on two kinds of actionable findings/);
-    assert.match(prompt, /caipe-pr-review-runtime:v2/);
+    assert.match(prompt, /caipe-pr-review-runtime:v3/);
     assert.match(prompt, /caipe-pr-gateway-skills:v2/);
     assert.match(prompt, /code search is discovery/);
   }
@@ -91,49 +94,30 @@ test("a completed source review with missing current-head verification is incomp
     assert.match(policy, /Pending, failed, skipped, missing, or stale required evidence must never yield no_findings/);
     assert.match(policy, /Checks that are optional or inapplicable to this PR do not block no_findings/);
     assert.match(policy, /Use findings when concrete actionable issues are verified, including earlier findings that still apply/);
-    assert.match(policy, /Verification incomplete/);
+    assert.match(policy, /verification=incomplete/);
     assert.match(policy, /In task history, record the security and code-style criteria that matter/);
-    assert.match(policy, /changed CI alone, or a retried delivery never justifies another post/);
+    assert.match(policy, /equivalent rebases and CI alone never justify updates/);
   }
 });
 
-test("open findings remain prominent and cannot use a clean headline", async () => {
-  const { CONFORMANCE_SKILL } = await import("./src/lib/agentic-sdlc/review-policy.ts");
-  for (const prompt of [CONFORMANCE_SKILL, reviewSystem("example/repository"), reviewPrompt("example/repository", "task")]) {
-    assert.match(prompt, /M previously reported findings remain · 0 new/);
-    assert.match(prompt, /This is a findings outcome, not a clean review/);
-    assert.match(prompt, /Use this clean headline only after required prior findings were verified fixed or absent/);
+test("the walkthrough explains verified changes and inline comments require evidence", () => {
+  for (const prompt of reviewerPolicies) {
+    assert.match(prompt, /walkthrough one or two sentences.*what changed/);
+    assert.match(prompt, /fallback behavior or rollout dependency and when it applies/);
+    assert.match(prompt, /diff and source at the reviewed SHA/);
+    assert.match(prompt, /Omit unsupported details.*PR description/);
+    assert.match(prompt, /Keep the summary under 120 words/);
+    assert.match(prompt, /Each finding needs a concrete trigger, changed code that causes the problem, observable impact and a minimal fix/);
+  }
+});
+
+test("prior findings and attribution survive the handoff to the runtime", () => {
+  for (const prompt of reviewerPolicies) {
     assert.match(prompt, /Do not call a finding fixed because its thread is resolved or outdated/);
     assert.match(prompt, /If an earlier finding cannot be rechecked.*incomplete privately/);
-    assert.match(prompt, /link.*existing threads/);
-    assert.doesNotMatch(prompt, /start with \*\*🔎 Agentic SDLC review · No new actionable findings/);
-    assert.doesNotMatch(prompt, /say "No new actionable findings; previously reported findings remain open"/);
+    assert.match(prompt, /Never infer skill use or discovery/);
+    assert.match(prompt, /Every listed method must also appear in that review's used array/);
+    assert.match(prompt, /not proof of a separate skill invocation/);
+    assert.match(prompt, /Do not supply hidden markers or backfill old reports/);
   }
-});
-
-
-test("skill provenance records actual method use without allowing backfill or extra posts", async () => {
-  const { CONFORMANCE_SKILL } = await import(
-    "./src/lib/agentic-sdlc/review-policy.ts"
-  );
-  const prompt = reviewPrompt("example/repository", "trusted-task");
-  for (const value of [
-    CONFORMANCE_SKILL,
-    reviewSystem("example/repository"),
-    prompt,
-  ]) {
-    assert.match(value, /Never infer skill use or discovery/);
-    assert.match(value, /only attach provenance to a review or new finding/);
-    assert.match(
-      value,
-      /Never edit or repost old reviews\/findings to backfill/,
-    );
-    assert.match(
-      value,
-      /Every listed method must also appear in that review's used array/,
-    );
-    assert.match(value, /not proof of a separate skill invocation/);
-  }
-  assert.match(prompt, /caipe-pr-skills:v1 {"task":"trusted-task"/);
-  assert.match(prompt, /caipe-pr-finding-skills:v1 {"task":"trusted-task"/);
 });

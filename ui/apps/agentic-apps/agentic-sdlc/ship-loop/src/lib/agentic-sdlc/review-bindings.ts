@@ -11,6 +11,8 @@ export type ReviewBinding = {
   full_name: string;
   owner_sub: string;
   github_login: string;
+  github_user_id?: number;
+  runtime_version?: 1;
   binding_key: string;
   state: "provisioning" | "enabled" | "disabled" | "error";
   team_slug?: string;

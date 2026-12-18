@@ -464,10 +464,10 @@ function ConnectionDialog({
                   </h3>
                   <p className="text-sm text-muted-foreground">
                     Optional. On PR creation or new commits, an agent uses the
-                    enabling user's connected GitHub credentials to post a
-                    COMMENT review and inline findings. It checks security and
-                    logic regressions. It posts only new actionable findings.
-                    It cannot approve, merge or deploy.
+                    enabling user's GitHub connection to maintain one walkthrough
+                    comment and review code inline. Follow-ups report only new
+                    findings, meaningful changes and verified fixes. The agent
+                    cannot approve, merge or deploy.
                   </p>
                   {connection?.reviews.state === "managed" ? (
                     <p className="text-sm">
@@ -675,9 +675,9 @@ function ConnectionGuide() {
         </li>
         <li>
           <strong>Open or update a PR.</strong> The reviewer needs
-          contents/PR/check/status read access and permission to write PR
-          reviews. It reviews future PR openings and new commits, posts evidence
-          and inline findings, and the dashboard captures review/check updates.
+          contents/PR/check/status read access and permission to submit reviews
+          and create and edit its walkthrough comment. The dashboard shows
+          published reviews and check updates.
           Existing PRs are visible without triggering a retroactive agent
           review.
         </li>

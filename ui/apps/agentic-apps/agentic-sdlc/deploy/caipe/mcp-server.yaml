@@ -1,6 +1,6 @@
 id: agentic_sdlc
 name: Agentic SDLC App MCP
-description: Repository delivery snapshot and runtime contract tools.
+description: Repository snapshots and owner-bound review planning and publication.
 transport: http
 endpoint: http://agentic-app-agentic-sdlc:3030/apps/agentic-sdlc/mcp
 enabled: true
@@ -9,3 +9,5 @@ authentication:
 allowedTools:
   - sdlc_get_repository_snapshot
   - sdlc_get_runtime_contract
+  - sdlc_review_plan
+  - sdlc_submit_review

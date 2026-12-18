@@ -1,3 +1,4 @@
+import { registerReviewTools } from "@/lib/agentic-sdlc/review-tools";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
@@ -25,9 +26,10 @@ export async function POST(req: Request) {
               "repository-snapshot",
               "pr-review-dashboard",
               "durable-webhook-projection",
+              "incremental-pr-review",
             ],
             mutations:
-              "No code, merge, deployment or review mutations are exposed by MCP.",
+              "Enabled reviewer owners can submit COMMENT reviews and maintain their walkthrough. No code, merge or deployment mutations.",
           }),
         },
       ],
@@ -91,6 +93,7 @@ export async function POST(req: Request) {
       };
     },
   );
+  registerReviewTools(server, req);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
