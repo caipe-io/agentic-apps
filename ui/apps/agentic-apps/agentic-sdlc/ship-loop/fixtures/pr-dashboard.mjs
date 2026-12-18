@@ -11,7 +11,11 @@ export async function getGitHubAccessToken() {
 export class Octokit {
   users = { getAuthenticated: async () => ({ data: { login: "viewer" } }) };
   pulls = {
-    list: async () => ({ data: [fixture.pr] }),
+    get: async ({ pull_number }) => {
+      if (pull_number !== fixture.pr.number) throw new Error("missing pull request");
+      return { data: fixture.pr };
+    },
+    list: async () => ({ data: fixture.list ?? [fixture.pr] }),
     listReviews: async () => ({ data: fixture.reviews }),
     listReviewComments: async () => ({ data: fixture.comments }),
   };

@@ -37,12 +37,20 @@ Omit the alert when it does not apply. For complex changes add a level-two 📦 
 On later heads provide only verified changes since the last public review in change. Put new defects in findings and verified corrections in fixed. Omit empty prose. Do not call a finding fixed because its thread is resolved or outdated; verify current source. If an earlier finding cannot be rechecked, record incomplete privately.
 <!-- /caipe-pr-presentation-policy:v9 -->`;
 
-export function reviewWorkspaceLink(workspaceUrl: string | undefined, repository: string): string {
+export function reviewWorkspaceLink(
+  workspaceUrl: string | undefined,
+  repository: string,
+  target?: { number: number; reviewKey: string },
+): string {
   if (!workspaceUrl?.trim()) return "";
   const url = new URL(workspaceUrl);
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
     throw new Error("Review workspace must be an HTTPS URL without credentials, query or fragment");
   url.searchParams.set("repo", repository);
+  if (target) {
+    url.searchParams.set("pr", String(target.number));
+    url.searchParams.set("reviewKey", target.reviewKey);
+  }
   return `🔎 [Open in Agentic SDLC](<${url.href}>)`;
 }
 

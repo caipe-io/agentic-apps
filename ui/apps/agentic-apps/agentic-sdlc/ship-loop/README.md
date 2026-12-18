@@ -250,8 +250,12 @@ Published findings use labeled Unicode severity cues: 🔴 Critical, 🟠 Major,
 🟡 Minor, and 🔵 Review info for relevant context. Minor still means an evidenced
 logic defect; optional test/style suggestions stay suppressed. A summary includes
 one workspace footer when `AGENTIC_SDLC_REVIEW_WORKSPACE_URL` is configured.
-The runtime adds the verified GitHub repository name as the encoded `repo` query
-parameter to the configured base URL. Webhook and PR content cannot set the destination.
+The runtime adds the verified repository (`repo`), pull request number (`pr`) and
+publication identifier (`reviewKey`) to the configured base URL. The workspace
+fetches that PR directly with the viewer's GitHub connection, including closed
+PRs. It expands the matching trusted review, including earlier commits. If the
+review is unavailable, the workspace links to GitHub for the full history.
+The identifier grants no access. Repository-only links still open the list.
 Dashboard status badges use the same semantic color families with text labels
 and readable light/dark variants; a generic findings status does not infer severity.
 

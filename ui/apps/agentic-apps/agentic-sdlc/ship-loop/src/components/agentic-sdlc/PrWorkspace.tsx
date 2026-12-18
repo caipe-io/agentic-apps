@@ -91,7 +91,7 @@ export function PrWorkspaceHome() {
               aria-label="Repository"
               value={selected}
               onChange={(event) => {
-                setParams({ repo: event.target.value });
+                setParams({ repo: event.target.value, pr: null, reviewKey: null });
               }}
               className="max-w-full rounded-md border border-border bg-background px-3 py-2"
             >
@@ -107,7 +107,7 @@ export function PrWorkspaceHome() {
           <RepoConnectionControls
             repository={selected || undefined}
             onConnected={(name) => {
-              setParams({ repo: name });
+              setParams({ repo: name, pr: null, reviewKey: null });
               setRetry((value) => value + 1);
             }}
           />

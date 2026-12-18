@@ -70,7 +70,7 @@ function fixture() {
       },
     },
   };
-  const ctx = { client, scope, states, userId: user.id, repoId: "10", bindingKey: "test", checkBinding: async () => {}, footer: "" };
+  const ctx = { client, scope, states, userId: user.id, repoId: "10", bindingKey: "test", checkBinding: async () => {}, footer: () => "" };
   const plan = () => runReview(ctx);
   async function submit(fields = {}, selected) {
     const result = selected ?? await plan();
@@ -320,6 +320,12 @@ test("MCP uses the caller's enabled task, connected account and canonical reposi
     assert.equal((await plan()).isError, true);
     object[field] = original;
   }
+  const previous = process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL;
+    else process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL = previous;
+  });
+  process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL = "https://example.test/apps/review";
   const result = JSON.parse((await plan()).content[0].text);
   const response = await client.callTool({
     name: "sdlc_submit_review",
@@ -330,6 +336,10 @@ test("MCP uses the caller's enabled task, connected account and canonical reposi
     },
   });
   assert.equal(JSON.parse(response.content[0].text).status, "published");
+  const { body } = f.reviews[0];
+  const key = body.match(/<!-- sdlc-write:([a-f0-9-]{36}) -->$/)?.[1];
+  assert.ok(key);
+  assert.ok(body.includes(`(<https://example.test/apps/review?repo=example%2Frepository&pr=3&reviewKey=${key}>)`));
   assert.deepEqual(f.writes, ["review", "create"]);
 });
 

@@ -1,3 +1,4 @@
+import { pullNumber } from "./src/lib/agentic-sdlc/review-target.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CONFORMANCE_SKILL, CONFORMANCE_SKILL_FILE, canRepairReviewSkill, reviewWorkspaceLink, reviewPrompt, reviewSystem, REVIEW_TOOLS, REVIEW_APP_TOOLS } from "./src/lib/agentic-sdlc/review-policy.ts";
@@ -152,4 +153,11 @@ test("review layouts reserve alerts for real dependencies and keep routine updat
     assert.match(policy, /compact Markdown table grouping related paths by behavior/);
     assert.match(policy, /documentation explaining existing behavior.*Omit change entirely/);
   }
+});
+
+test("only one positive decimal PR number can trigger direct lookup", () => {
+  assert.equal(pullNumber(new URLSearchParams("repo=example%2Frepo")), null);
+  assert.equal(pullNumber(new URLSearchParams("pr=42")), 42);
+  for (const query of ["pr=0", "pr=-1", "pr=01", "pr=1e3", "pr=4&pr=5", "pr=", "pr=12345678901"])
+    assert.equal(pullNumber(new URLSearchParams(query)), 0);
 });
