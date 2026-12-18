@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reviewWorkspaceLink, reviewPrompt, reviewSystem, REVIEW_TOOLS } from "./src/lib/agentic-sdlc/review-policy.ts";
+import { CONFORMANCE_SKILL, reviewWorkspaceLink, reviewPrompt, reviewSystem, REVIEW_TOOLS } from "./src/lib/agentic-sdlc/review-policy.ts";
+
+const reviewerPolicies = [
+  CONFORMANCE_SKILL,
+  reviewSystem("example/repository"),
+  reviewPrompt("example/repository", "review-task"),
+];
 
 test("an unconfigured workspace adds no link", () => {
   assert.equal(reviewWorkspaceLink(), "");
@@ -33,15 +39,44 @@ test("start status uses a PR-body eyes reaction, not an extra comment", () => {
   assert.match(prompt, /If the reaction fails.*continue inspection/);
 });
 
-test("completed clean heads publish once while incomplete and stale reviews stay guarded", () => {
-  for (const prompt of [reviewPrompt("example/repository", "review-task"), reviewSystem("example/repository")]) {
-    assert.match(prompt, /publish exactly one concise COMMENT review/);
+test("later heads stay quiet unless there is a verified delta", () => {
+  for (const prompt of reviewerPolicies) {
+    assert.match(prompt, /one concise COMMENT review on the first eligible head/);
+    assert.match(prompt, /latest submitted COMMENT review.*matching its actual commit as the baseline/);
+    assert.match(prompt, /new actionable finding, a meaningful change.*newly verified fixed in source/);
+    assert.match(prompt, /no qualifying delta, make no GitHub writes, including reactions, walkthrough edits and pending reviews/);
+    assert.doesNotMatch(prompt, /publish exactly one concise COMMENT review for each|publish one completed-review status per eligible head/);
     assert.match(prompt, /Incomplete inspection is not a clean result/);
     assert.match(prompt, /existing matching task\/head marker/);
     assert.match(prompt, /discard superseded work/);
     assert.doesNotMatch(prompt, /do not create or submit a GitHub review or comment, even on the first eligible head/);
   }
   assert.match(reviewPrompt("example/repository", "review-task"), /Recheck every earlier unresolved finding/);
+});
+
+test("the walkthrough is a single owned conversation comment across commits", () => {
+  const task = reviewPrompt("example/repository", "review-task");
+  assert.ok(REVIEW_TOOLS.includes("update_issue_comment"));
+  assert.match(task, /<!-- caipe-pr-walkthrough:v1;task=review-task;repo=example\/repository;pr=PR_NUMBER -->/);
+  assert.match(task, /no earlier task review or walkthrough, signal start/);
+  for (const policy of reviewerPolicies) {
+    assert.match(policy, /top-level comment by get_me on this exact repository and PR/);
+    assert.match(policy, /multiple matches exist.*stop and record/);
+    assert.match(policy, /update_issue_comment with its numeric comment_id.*materially changed/);
+    assert.match(policy, /all pages confirm zero matches.*create once using add_issue_comment/);
+    assert.match(policy, /Never create a replacement after an edit failure/);
+    assert.match(policy, /Never edit human text, inline comments, or submitted reviews/);
+  }
+});
+
+test("inline suggestions replace only a safe, verified right-side range", () => {
+  for (const policy of reviewerPolicies) {
+    assert.match(policy, /🎯 Functional Correctness.*⚡ Quick win/);
+    assert.match(policy, /one contiguous RIGHT-side range.*startLine and startSide RIGHT/);
+    assert.ok(policy.includes("```suggestion"));
+    assert.match(policy, /full replacement for exactly that range with correct indentation/);
+    assert.match(policy, /Never apply it.*LEFT-side or ambiguous anchors.*prose instead/);
+  }
 });
 
 test("manual re-review inspects an already reviewed commit without repeating public results", () => {
@@ -93,14 +128,13 @@ test("a completed source review with missing current-head verification is incomp
     assert.match(policy, /Use findings when concrete actionable issues are verified, including earlier findings that still apply/);
     assert.match(policy, /Verification incomplete/);
     assert.match(policy, /In task history, record the security and code-style criteria that matter/);
-    assert.match(policy, /changed CI alone, or a retried delivery never justifies another post/);
+    assert.match(policy, /changed CI alone, or a retried delivery never justify a post/);
   }
 });
 
-test("every reviewer explains verified changes up front and reserves inline comments for defects", async () => {
-  const { CONFORMANCE_SKILL } = await import("./src/lib/agentic-sdlc/review-policy.ts");
-  for (const prompt of [CONFORMANCE_SKILL, reviewSystem("example/repository"), reviewPrompt("example/repository", "task")]) {
-    assert.match(prompt, /Immediately after the verdict headline.*one or two sentences.*what changed/);
+test("the walkthrough explains verified changes and inline comments require evidence", () => {
+  for (const prompt of reviewerPolicies) {
+    assert.match(prompt, /📝 Walkthrough.*one or two sentences.*what changed/);
     assert.match(prompt, /fallback behavior or rollout dependency and when it applies/);
     assert.match(prompt, /diff and source at the reviewed SHA/);
     assert.match(prompt, /Omit unsupported details.*PR description/);

@@ -225,7 +225,7 @@ export async function configureRepositoryReviews(
         {
           name: `SDLC PR conformance ${meta.full_name}`,
           description:
-            "PR logic and security review; publish only new actionable findings.",
+            "Maintain one PR walkthrough and report new defects, meaningful changes and verified fixes.",
           category: "GitHub Operations",
           visibility: "team",
           shared_with_teams: [teamSlug],
@@ -368,7 +368,7 @@ export async function configureRepositoryReviews(
       if (!task)
         task = await platformRequest(req, "/api/autonomous/tasks", "POST", {
           name: `SDLC PR review ${meta.full_name}`,
-          description: `Opted-in COMMENT reviews and inline findings on new PR heads. ${bindingMarker}`,
+          description: `One PR walkthrough and incremental COMMENT reviews. ${bindingMarker}`,
           dynamic_agent_id: binding.agent_id,
           prompt: reviewPrompt(meta.full_name, "pending-task-id", undefined, methodSkills.ids),
           enabled: false,

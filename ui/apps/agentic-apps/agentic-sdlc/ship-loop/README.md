@@ -135,11 +135,23 @@ an always-visible extra row. The original header animation remains compact.
 
 ### Agent outcome protocol
 
-After inspecting an eligible current head, the reviewer publishes one concise
-GitHub **COMMENT** review with material evidence in its **Review details**.
-It checks existing findings against current source and links the original
-threads when those findings still apply. A CI update alone produces no extra
-review. A manual re-review may add a review for a distinct new finding.
+The first completed inspection publishes a concise GitHub **COMMENT** review
+and one **📝 Walkthrough** conversation comment. The walkthrough explains the
+current behavior, affected users and any verified fallback or rollout dependency.
+Complex changes can include a collapsed **📦 Changes** table.
+
+| Subsequent commit | Public feedback |
+| --- | --- |
+| New verified defect | 🆕 New finding with evidence and a minimal fix inline when possible |
+| Meaningful behavior, contract or rollout change | 🔄 Describe the change since the last published review |
+| Previously reported defect verified fixed in source | ✅ Link the original thread and cite the correction |
+| Equivalent rebase, formatting, CI alone or unchanged findings | No GitHub writes |
+
+Combine qualifying updates in one review. Edit the walkthrough in place only
+when its content changes. Compare with the last published commit so a quiet
+push cannot erase the baseline. Record every verdict in task history. The
+dashboard continues to require a submitted review for the current SHA, so a
+quiet push can leave the prior GitHub verdict marked stale.
 The advisory verdict is separate from non-agent GitHub approval and live CI.
 Never infer no findings from review presence, prose or a passing check.
 
@@ -198,9 +210,9 @@ inferred from a webhook or from the repositories a user can see.
    task. Future non-draft `pull_request.opened`, `pull_request.synchronize` and
    `pull_request.ready_for_review` events can post a concise **COMMENT** review
    with up to five new inline findings using the enabling user's connected
-   GitHub credentials. Contents/PR/check/status read
-   and PR review write permissions must be available. There is no retroactive
-   agent review during registration, refresh or synchronization.
+   GitHub credentials. Grant read access to contents, PRs, checks and statuses,
+   plus permission to submit reviews and create and edit conversation comments.
+   Registration, refresh and synchronization do not trigger retroactive reviews.
 6. Turn future reviews off in **Connection & agent**. This stops app dispatch
    first, then disables the owner's native task. An already-running review can
    finish; historical feedback remains. The task owner can also stop/manage runs
@@ -213,17 +225,16 @@ deploy. Native runtime permissions remain authoritative at every run. Team
 members able to edit the agent can change its behavior through normal host
 permissions; operators should restrict that access appropriately.
 
-Drafts are skipped. After the verdict headline, each published review explains
-what changed and who or what is affected in one or two sentences. Include any
-material fallback or rollout dependency verified at the reviewed commit.
-This context counts toward the summary limit. Inline findings require a new,
-verified logic or security defect or a material repository-rule violation.
-Deduplicate by root cause across heads and prior feedback. Each finding identifies
-the trigger, changed-code cause, impact and minimal fix. Style/compliance checklists,
-generic test requests and CI transcripts are omitted. A pending CI job alone
-does not make source inspection incomplete. Summaries stay under 120 words;
-inline findings under 150 words plus a small suggested patch. Five inline
-comments is a ceiling, not a target; related symptoms share one comment.
+Drafts are skipped. Deduplicate inline findings across commits and all prior
+human and automated feedback. Require a concrete trigger, changed-code cause,
+impact and minimal fix. Keep the walkthrough and review summary each under 120
+words and each inline finding under 150 words plus a small suggested patch.
+
+For a self-contained fix on one contiguous range of the new diff, include a
+GitHub `suggestion` block with the complete replacement and original indentation.
+Use prose for deleted lines, uncertain ranges and multi-part changes. The
+reviewer never applies suggestions. Label category and, when clear, effort
+(e.g. **🎯 Functional Correctness** · **⚡ Quick win**).
 
 Published findings use labeled Unicode severity cues: 🔴 Critical, 🟠 Major,
 🟡 Minor, and 🔵 Review info for relevant context. Minor still means an evidenced
@@ -264,24 +275,31 @@ new defaults involves the private skill's `skill_content` and task `llm_prompt`
 (followed by a passing security rescan), the autonomous task's `prompt` and
 `trigger.filter`, and the agent's `system_prompt` and `updated_at` cache version.
 The templates are in `review-policy.ts` and `review-eligibility.ts`; the summary
-uses `caipe-pr-presentation-policy:v6` and `caipe-pr-publication-policy:v9`.
+uses `caipe-pr-presentation-policy:v7` and `caipe-pr-publication-policy:v10`.
 Apply these through the owner's authorized host APIs/UI, preserving resource
-IDs, ownership, model, tool
-allowlist (with only the start-reaction `add_issue_comment` addition), enabled
-state and webhook signing key. An app image update or
-disable/re-enable alone does not replace a saved skill. Running reviews retain
-their captured instructions; app and saved-policy rollback are separate changes.
+IDs, ownership, model, enabled state and webhook signing key. Include
+`add_issue_comment` and `update_issue_comment` on the scoped GitHub allowlist.
+Updating the image or re-enabling reviews alone does not migrate saved prompts.
 
-After verifying an eligible current head, reviewers add a 👀 PR-body reaction
+The walkthrough starts with a stable marker followed by its heading:
+
+```text
+<!-- caipe-pr-walkthrough:v1;task=TASK_ID;repo=OWNER/REPO;pr=PR_NUMBER -->
+```
+
+The reviewer checks all conversation pages, its connected GitHub identity and
+the exact task, repository and PR before editing. An ambiguous match or failed
+edit is recorded privately. Never use the walkthrough as a verdict or create a
+second comment to work around a failed update.
+
+Only for the first eligible review, reviewers add a 👀 PR-body reaction
 through `add_issue_comment` with `reaction: "eyes"` (no comment body). This marks
 that review has started at least once; it remains after completion and is not a
 live running indicator. GitHub deduplicates that account/reaction across retries
 and heads. Reaction failure is recorded privately and does not block inspection.
 
-The PR dashboard reads GitHub review artifacts. Completed reviews publish one
-concise COMMENT review per current head, including no new actionable findings,
-with the reviewed SHA, outcome marker, coverage and actual CI/inspection limits.
-Retries and repeated CI updates do not publish duplicate task/head markers.
+Published reviews include the reviewed SHA, outcome marker, coverage and actual
+CI/inspection limits. Retries must not duplicate task/head markers.
 Incomplete inspections remain in task history and must not claim no findings.
 Earlier unresolved findings must be rechecked against the current code. Neither
 a no-findings result nor silence is GitHub approval.
@@ -322,7 +340,7 @@ message, not a request to grant the user broader permissions.
 
 Rollout order: deploy Autonomous with `manual_run_context_version: 1`, then
 this app. Existing saved reviewers need the manual-review task policy marker
-`caipe-pr-manual-review-policy:v1` and publication policy v5 in their saved task,
+`caipe-pr-manual-review-policy:v1` and the current publication policy in their saved task,
 agent and private skill prompts, followed by a passing private-skill scan.
 Do not overwrite customized prompts or tool scopes. Until migrated, the button
 returns a setup message rather than running an older task without PR context.
