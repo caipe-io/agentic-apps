@@ -250,8 +250,8 @@ Published findings use labeled Unicode severity cues: 🔴 Critical, 🟠 Major,
 🟡 Minor, and 🔵 Review info for relevant context. Minor still means an evidenced
 logic defect; optional test/style suggestions stay suppressed. A summary includes
 one workspace footer when `AGENTIC_SDLC_REVIEW_WORKSPACE_URL` is configured.
-The link is deployment-owned
-and never derived from webhook/PR content. No external badge images are needed.
+The runtime adds the verified GitHub repository name as the encoded `repo` query
+parameter to the configured base URL. Webhook and PR content cannot set the destination.
 Dashboard status badges use the same semantic color families with text labels
 and readable light/dark variants; a generic findings status does not infer severity.
 

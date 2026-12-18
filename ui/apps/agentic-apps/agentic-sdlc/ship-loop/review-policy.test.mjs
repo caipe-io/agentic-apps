@@ -27,13 +27,16 @@ test("only an unscanned, unchanged template without an agent or task can be repa
 });
 
 test("an unconfigured workspace adds no link", () => {
-  assert.equal(reviewWorkspaceLink(), "");
-  assert.equal(reviewWorkspaceLink("  "), "");
+  assert.equal(reviewWorkspaceLink(undefined, "example/repo"), "");
+  assert.equal(reviewWorkspaceLink("  ", "example/repo"), "");
 });
 
-test("a configured HTTPS workspace keeps its exact destination and handles Markdown parentheses", () => {
+test("the workspace footer selects the reviewed repository and preserves Markdown parentheses", () => {
   const url = "https://review.example.test/apps/review(workspace)";
-  assert.ok(reviewWorkspaceLink(url).includes(`](<${url}>)`));
+  assert.equal(
+    reviewWorkspaceLink(url, "example/Repo.name-1"),
+    `🔎 [Open in Agentic SDLC](<${url}?repo=example%2FRepo.name-1>)`,
+  );
 });
 
 test("workspace links reject non-HTTPS URLs, credentials and private URL parameters", () => {
@@ -42,9 +45,10 @@ test("workspace links reject non-HTTPS URLs, credentials and private URL paramet
     "http://review.example.test/",
     "https://user:password@review.example.test/",
     "https://review.example.test/?token=example",
+    "https://review.example.test/?repo=other%2Frepo",
     "https://review.example.test/#secret",
     "not a URL",
-  ]) assert.throws(() => reviewWorkspaceLink(url));
+  ]) assert.throws(() => reviewWorkspaceLink(url, "example/repo"));
 });
 
 
