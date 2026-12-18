@@ -37,7 +37,8 @@ async function invoke(req: Request, input: z.infer<typeof reviewScope> | z.infer
       scope: { repository, task, number, head }, client,
       states: await getCollection<ReviewState>("sdlc_pr_review_state"),
       bindingKey: binding.binding_key, repoId: filter.repo_id, userId: user.id,
-      checkBinding, footer: reviewWorkspaceLink(process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL),
+      checkBinding,
+      footer: reviewWorkspaceLink(process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL, meta.full_name),
     }, "plan" in input ? input : undefined);
     return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
   } catch (error) {
