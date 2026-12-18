@@ -30,9 +30,10 @@ test("color is accompanied by text and ordinary comments remain readable", () =>
 });
 
 test("a linked review opens its details without interpreting untrusted HTML", () => {
-  const body = "<details><summary>Review details</summary>\n\nChecked. <script>bad()</script>\n\n</details>";
+  const body = "<details><summary>Review details</summary>\n\nChecked. <SCRIPT>bad()</SCRIPT>\n\n</details>";
   const html = renderToStaticMarkup(React.createElement(module.exports.ReviewBody, { body, expandDetails: true }));
   assert.match(html, /<details[^>]* open=""/);
-  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;SCRIPT&gt;bad\(\)&lt;\/SCRIPT&gt;/);
+  assert.doesNotMatch(html, /<script\b/i);
   assert.doesNotMatch(render(body), /<details[^>]* open=/);
 });
