@@ -1,5 +1,5 @@
 import { GetMetricDataCommand } from "@aws-sdk/client-cloudwatch";
-import { DescribeAddressesCommand, DescribeVolumesCommand } from "@aws-sdk/client-ec2";
+import { DescribeAddressesCommand, DescribeTagsCommand, DescribeVolumesCommand } from "@aws-sdk/client-ec2";
 import { findWaste, summarizeCpu } from "./waste.mjs";
 
 const DAY = 86_400_000;
@@ -151,11 +151,67 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
       entry.volumes.some((row) => row.volumeId === id) || entry.addresses.some((row) => row.allocationId === id);
   }
 
+  function rowsOf(entry) {
+    return [
+      ...entry.instances.map((row) => [row, row.instanceId]),
+      ...entry.volumes.map((row) => [row, row.volumeId]),
+      ...entry.addresses.map((row) => [row, row.allocationId]),
+    ];
+  }
+
+  /** Any scanned resource (instance, volume or Elastic IP) for a label target, or null. */
+  function findResource(target) {
+    const entry = results.get(key(target));
+    if (!entry || (entry.accountId && entry.accountId !== target.accountId)) return null;
+    const found = rowsOf(entry).find(([row, id]) => id === target.resourceId && (!row.accountId || row.accountId === target.accountId));
+    return found ? found[0] : null;
+  }
+
+  /** Replaces one resource's tags after a verified tag write, so the page does not wait for the next scan. */
+  function applyTags(target, tags) {
+    const row = findResource(target);
+    if (!row) return;
+    row.tags = tags.map((tag) => ({ key: String(tag.key), value: String(tag.value ?? "") }));
+    if (Object.hasOwn(row, "tagCount")) row.tagCount = row.tags.length;
+    if (target.resourceId.startsWith("i-")) row.name = row.tags.find((tag) => tag.key === "Name")?.value || row.name;
+  }
+
+  /**
+   * Re-reads only the given tag keys (labels kept as AWS tags) in every scanned scope. One cheap,
+   * read-only call per scope picks up labels another deployment saved, without a full rescan.
+   */
+  async function refreshTags(keys) {
+    let updated = 0;
+    for (const entry of results.values()) {
+      if (!entry.scannedAt) continue;
+      try {
+        const clients = clientsForScope(entry);
+        const found = new Map(); let token; let pages = 0;
+        do {
+          const page = await clients.ec2.send(new DescribeTagsCommand({ Filters: [{ Name: "key", Values: keys }, { Name: "resource-type", Values: ["instance", "volume", "elastic-ip"] }], MaxResults: 1000, ...(token ? { NextToken: token } : {}) }), { abortSignal: AbortSignal.timeout(30_000) });
+          for (const tag of page.Tags || []) found.set(tag.ResourceId, [...(found.get(tag.ResourceId) || []), { key: String(tag.Key || ""), value: String(tag.Value ?? "") }]);
+          token = page.NextToken; pages += 1;
+        } while (token && pages < 50);
+        if (token) continue; // Too many to read safely: keep this scope's scanned tags.
+        for (const [row, id] of rowsOf(entry)) {
+          const next = [...row.tags.filter((tag) => !keys.includes(tag.key)), ...(found.get(id) || [])];
+          const before = JSON.stringify(row.tags.filter((tag) => keys.includes(tag.key)).sort((a, b) => a.key.localeCompare(b.key)));
+          const after = JSON.stringify((found.get(id) || []).slice().sort((a, b) => a.key.localeCompare(b.key)));
+          if (before === after) continue;
+          row.tags = next; if (Object.hasOwn(row, "tagCount")) row.tagCount = next.length; updated += 1;
+        }
+      } catch (error) {
+        log.warn?.("[ec2-fleet] Label tag refresh failed", { profile: entry.profile, region: entry.region, error: errorSummary(error) });
+      }
+    }
+    return updated;
+  }
+
   function start() {
     const run = () => { void scan({ force: true }).finally(() => { timer = setTimeout(run, ttl); timer.unref?.(); }); };
     run();
     return () => clearTimeout(timer);
   }
 
-  return { scan, snapshot, start, applyInstanceState, hasResource, findInstance };
+  return { scan, snapshot, start, applyInstanceState, hasResource, findInstance, findResource, applyTags, refreshTags };
 }

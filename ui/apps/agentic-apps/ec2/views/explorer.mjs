@@ -280,6 +280,7 @@ export const explorerView = {
         return { ...row, tags, localMatch: match ? match.key : null, owner: (match && match.owner) || row.owner || lib.ownerFromTags(tags, keys) };
       });
     }
+    const profileOf = (accountId) => (accounts.find((account) => account.accountId === accountId) || {}).profile || null;
     function readClientFilters() {
       return { type: $("explorer-type").value, accountId: $("explorer-account").value, tag: $("explorer-tag").value };
     }
@@ -308,9 +309,10 @@ export const explorerView = {
           h("details", {}, h("summary", { text: "ARN" }), h("code", { text: row.arn })))),
         h("td", { "data-label": "Type", text: row.type }),
         h("td", { "data-label": "Service" }, h("span", { class: "badge", text: row.service })),
-        h("td", { "data-label": "Account" }, h("div", { class: "explorer-name" }, h("span", { text: accountLabel(row.accountId) }), row.accountId ? h("span", { class: "explorer-id", text: row.accountId }) : null)),
+        h("td", { "data-label": "Account" }, h("div", { class: "explorer-name" }, profileOf(row.accountId) && ctx.accountBadge ? ctx.accountBadge(profileOf(row.accountId)) : h("span", { text: accountLabel(row.accountId) }), row.accountId ? h("span", { class: "explorer-id", text: row.accountId }) : null)),
         h("td", { "data-label": "Region", text: row.region || "Unknown" }),
-        h("td", { "data-label": "Owner", class: row.owner ? null : "muted", text: row.owner || (row.tagsReported || row.localMatch ? "No owner tag" : "—") }),
+        h("td", { "data-label": "Owner", class: row.owner ? null : "muted" }, h("div", { class: "explorer-name" }, h("span", { text: row.owner || (row.tagsReported || row.localMatch ? "No owner tag" : "—") }),
+          row.localMatch && ctx.ownerBadge ? ctx.ownerBadge((ctx.resources().find((resource) => resource.key === row.localMatch) || {}).ownerEmail || null) : null)),
         h("td", { "data-label": "Tags" }, tagBadges.length ? h("div", { class: "explorer-tags" }, ...tagBadges) : h("span", { class: "muted", text: row.tagsReported || row.localMatch ? "No tags" : "—" })),
         h("td", { class: "explorer-actions" }, row.localMatch
           ? h("button", { type: "button", "aria-label": "Open details for " + label, text: "Open details", onclick: () => ctx.openResource(row.localMatch) })
@@ -409,6 +411,8 @@ export const explorerView = {
     $("explorer-type").addEventListener("change", refine);
     $("explorer-account").addEventListener("change", refine);
     $("explorer-tag").addEventListener("input", refine);
+    // The header's Notify on Webex covers listed rows that match a scanned EC2 resource (those have owners the page knows).
+    ctx.notifyTargets?.(() => state.rows.map((row) => enrich([row])[0].localMatch).filter(Boolean));
     ctx.bindQuery?.({ q: "explorer-q", service: "explorer-service", region: "explorer-region", priority: "explorer-priority", type: "explorer-type", account: "explorer-account", tag: "explorer-tag" }, apply);
     more.addEventListener("click", () => { if (state.nextToken && !state.loading) void load(true); });
 

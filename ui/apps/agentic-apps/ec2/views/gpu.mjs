@@ -113,12 +113,20 @@ export const gpuView = {
       const body = h("tbody", {}, ...fleet.models.map((model) => h("tr", {}, h("th", { scope: "row", text: model.model }), h("td", { text: String(model.total) }), h("td", { text: String(model.running) }), h("td", { text: String(model.idle) }), h("td", { class: "num", text: money(model.monthly) }))));
       $("gpu-models-table").replaceChildren(h("table", { "aria-label": "Monthly cost by GPU model" }, head, body));
     }
+    // Owner email as the page's badge; GPU rows borrow it from the shared resource.
+    function ownerCell(row) {
+      const email = (ctx.resources().find((resource) => resource.key === row.key) || {}).ownerEmail || null;
+      const name = row.owner && row.owner !== email ? h("div", { text: row.owner }) : null;
+      return ctx.ownerBadge ? h("div", { class: "gpu-owner" }, name, ctx.ownerBadge(email)) : h("span", { text: row.owner || email || "—" });
+    }
+    let shown = [];
     function renderTable() {
       const text = $("gpu-filter").value.trim().toLowerCase();
       const idleOnly = $("gpu-idle-only").checked;
       const runningOnly = $("gpu-running-only").checked;
       const rows = fleet.rows.filter((row) => (!idleOnly || row.idle) && (!runningOnly || row.state === "running") &&
         (!text || [row.name, row.resourceId, row.owner, row.model, row.instanceType, accountLabels[row.profile], row.region].some((value) => String(value || "").toLowerCase().includes(text))));
+      shown = rows;
       if (!rows.length) { $("gpu-table").replaceChildren(h("p", { class: "gpu-empty muted", text: fleet.rows.length ? "No GPU instances match these filters." : "No GPU instances found." })); return; }
       const head = h("thead", {}, h("tr", {}, ...["Instance", "GPU", "Type", "State", "Owner", "Account", "Avg CPU", "Priority"].map((label) => h("th", { scope: "col", text: label })), h("th", { scope: "col", class: "num", text: "Monthly" })));
       const body = h("tbody", {}, ...rows.map((row) => h("tr", {},
@@ -126,8 +134,8 @@ export const gpuView = {
         h("td", { text: row.model }),
         h("td", { text: row.instanceType || "—" }),
         h("td", {}, h("span", { class: "badge", text: row.state })),
-        h("td", { text: row.owner || "—" }),
-        h("td", { text: (accountLabels[row.profile] || row.profile) + " · " + row.region }),
+        h("td", {}, ownerCell(row)),
+        h("td", {}, ctx.accountBadge ? ctx.accountBadge(row.profile, { region: row.region }) : (accountLabels[row.profile] || row.profile) + " · " + row.region),
         h("td", {}, row.avgCpu === null ? h("span", { class: "muted", text: "—" }) : h("span", { class: row.idle ? "gpu-flag" : "", text: row.avgCpu + "%" })),
         h("td", { text: row.priority ? row.priority.replace("-", " ") : "—" }),
         h("td", { class: "num", text: row.state === "running" ? money(row.monthly) : "—" }))));
@@ -136,6 +144,8 @@ export const gpuView = {
     function update(resources) { fleet = lib.gpuFleet(resources, 5); renderTiles(); renderModels(); renderTable(); }
     for (const id of ["gpu-filter", "gpu-idle-only", "gpu-running-only"]) $(id).addEventListener("input", () => { renderTable(); ctx.queryChanged?.(); });
     ctx.bindQuery?.({ q: "gpu-filter", idle: "gpu-idle-only", running: "gpu-running-only" }, renderTable);
+    // The header's Notify on Webex covers the GPU instances these filters show.
+    ctx.notifyTargets?.(() => shown.map((row) => row.key));
     ctx.onData((raw, resources) => update(resources));
     update(ctx.resources());
   },

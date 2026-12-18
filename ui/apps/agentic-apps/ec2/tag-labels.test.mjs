@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { StaleLabelError } from "./labels.mjs";
+import { StalePriorityError } from "./priority-store.mjs";
+import { createEc2TagLabelStores, ec2LabelTagConfiguration, EC2_LABEL_TAG_DEFAULTS, labelResourceArn, labelsFromTags, labelTagChanges, labelTagKeys, labelTagSessionPolicy, tagRevision, tagValue } from "./tag-labels.mjs";
+
+const configuration = { partition: "aws", crossAccountRoleName: "read-only", ownerTagKeys: ["ResourceOwner"] };
+const target = { profile: "dev", accountId: "111122223333", region: "us-east-2", resourceId: "i-0123456789abcdef0" };
+const keys = EC2_LABEL_TAG_DEFAULTS;
+
+function fakeAws(initial = []) {
+  let tags = initial.map((tag) => ({ ...tag }));
+  const calls = [];
+  const writer = {
+    async readTags() { return tags.map((tag) => ({ ...tag })); },
+    async write(resource, { set, remove }) {
+      calls.push({ resource: resource.resourceId, set, remove });
+      tags = [...tags.filter((tag) => !remove.includes(tag.key) && !set.some((item) => item.Key === tag.key)), ...set.map((item) => ({ key: item.Key, value: item.Value }))];
+    },
+  };
+  const applied = [];
+  const fleet = { applyTags: (resource, next) => applied.push({ resource: resource.resourceId, tags: next }) };
+  return { writer, fleet, calls, applied, tags: () => tags };
+}
+
+test("configuration: tags store, dedicated role, optional base role and custom keys", () => {
+  const settings = ec2LabelTagConfiguration({ EC2_LABEL_STORE: "tags", EC2_LABEL_TAG_ROLE_NAME: "dashboard-labels", EC2_LABEL_TAG_BASE_ROLE_ARN: "arn:aws:iam::123456789012:role/dashboard-identity", EC2_LABEL_TAG_KEYS: "ownerEmail=owner-email" }, configuration);
+  assert.equal(settings.enabled, true);
+  assert.equal(settings.keys.ownerEmail, "owner-email");
+  assert.equal(settings.ownerKey, "ResourceOwner");
+  assert.equal(settings.refreshMs, 300_000);
+  assert.ok(labelTagKeys(settings).includes("ResourceOwner"));
+  assert.equal(ec2LabelTagConfiguration({}, configuration).enabled, false);
+  for (const env of [
+    { EC2_LABEL_TAG_ROLE_NAME: "read-only" },
+    { EC2_LABEL_TAG_ROLE_NAME: "bad role" },
+    { EC2_LABEL_TAG_BASE_ROLE_ARN: "role/x" },
+    { EC2_LABEL_TAG_KEYS: "priority=aws:priority" },
+    { EC2_LABEL_TAG_KEYS: "unknown=Thing" },
+    { EC2_LABEL_TAG_KEYS: "ownerEmail=Priority" },
+    { EC2_LABEL_TAG_REFRESH_SECONDS: "5" },
+  ]) assert.throws(() => ec2LabelTagConfiguration({ EC2_LABEL_STORE: "tags", ...env }, configuration), JSON.stringify(env));
+});
+
+test("labels read from tags; anything else is ignored", () => {
+  const tags = [
+    { key: "Priority", value: "Non-essential" }, { key: "OwnerEmail", value: "Jane@Example.com" }, { key: "Lifecycle", value: "recheck-6m" },
+    { key: "ReviewAt", value: "2027-06-17" }, { key: "ShutdownReply", value: "keep jane@example.com 2026-12-17T20:35:16Z" },
+    { key: "ShutdownReplyReason", value: "Demo on Monday" }, { key: "ShutdownNotice", value: "2026-12-17T18:00:00Z lead@example.com" },
+  ];
+  const { priority, labels } = labelsFromTags(tags, keys);
+  assert.equal(priority, "non-essential");
+  assert.deepEqual(labels, { owner: null, ownerEmail: "jane@example.com", lifecycle: "recheck-6m", reviewAt: "2027-06-17",
+    ownerReply: { decision: "keep", by: "jane@example.com", at: "2026-12-17T20:35:16Z", reason: "Demo on Monday" }, notice: { at: "2026-12-17T18:00:00Z", by: "lead@example.com" } });
+  assert.equal(labelsFromTags([{ key: "Priority", value: "non essential" }], keys).priority, "non-essential");
+  assert.deepEqual(labelsFromTags([{ key: "Priority", value: "maybe" }, { key: "Lifecycle", value: "forever" }, { key: "ShutdownReply", value: "nope" }], keys), { priority: null, labels: { owner: null, ownerEmail: null, lifecycle: null, reviewAt: null, ownerReply: null, notice: null } });
+  assert.deepEqual(labelsFromTags([{ key: "Name", value: "web" }], keys), { priority: null, labels: null });
+});
+
+test("tag values keep only characters every AWS service accepts", () => {
+  assert.equal(tagValue("Demo; on <Monday> & \"Tuesday\"\n"), "Demo on Monday Tuesday");
+  assert.equal(tagValue("x".repeat(300)).length, 256);
+  assert.deepEqual(labelTagChanges({ priority: "essential", ownerEmail: null, lifecycle: undefined, owner: "Platform team" }, keys, "ResourceOwner"),
+    { set: [{ Key: "Priority", Value: "Essential" }, { Key: "ResourceOwner", Value: "Platform team" }], remove: ["OwnerEmail"] });
+});
+
+test("priority saves check the live tags, write, and update the scan", async () => {
+  const aws = fakeAws([{ key: "Name", value: "web" }]);
+  const { priorities } = createEc2TagLabelStores({ keys, ownerKey: "ResourceOwner", writer: aws.writer, fleet: aws.fleet });
+  const saved = await priorities.save({ target: { ...target, instanceId: target.resourceId, resourceId: undefined }, priority: "non-essential", revision: null });
+  assert.equal(saved.value, "non-essential");
+  assert.deepEqual(aws.calls[0], { resource: target.resourceId, set: [{ Key: "Priority", Value: "Non-essential" }], remove: [] });
+  assert.deepEqual(aws.applied[0].tags.map((tag) => tag.key), ["Name", "Priority"]);
+  const [listed] = await priorities.list([{ ...target, tags: aws.tags() }]);
+  assert.deepEqual(listed.workloadPriority, { value: "non-essential", revision: saved.revision });
+  await assert.rejects(priorities.save({ target, priority: "essential", revision: null }), StalePriorityError, "a first save fails when another deployment set a priority");
+  await assert.rejects(priorities.save({ target, priority: "essential", revision: tagRevision([], ["Priority"]) }), StalePriorityError);
+  assert.equal(await priorities.save({ target, priority: null, revision: saved.revision }), null);
+  assert.deepEqual(aws.calls.at(-1).remove, ["Priority"]);
+});
+
+test("label saves, owner replies and notices; replies and notices keep the label revision", async () => {
+  const aws = fakeAws([{ key: "ResourceOwner", value: "old team" }]);
+  const { labels } = createEc2TagLabelStores({ keys, ownerKey: "ResourceOwner", writer: aws.writer, fleet: aws.fleet, now: () => Date.parse("2026-12-17T12:00:00.123Z") });
+  const saved = await labels.save({ target, owner: "Platform team", ownerEmail: "jane@example.com", lifecycle: "recheck-6m", revision: null });
+  assert.deepEqual({ ...saved, revision: undefined, updatedAt: undefined }, { owner: "Platform team", ownerEmail: "jane@example.com", lifecycle: "recheck-6m", reviewAt: "2027-06-17", revision: undefined, updatedAt: undefined });
+  const reply = await labels.recordReply({ target, decision: "keep", by: "jane@example.com", reason: "Demo; Monday" });
+  assert.deepEqual(reply, { decision: "keep", by: "jane@example.com", reason: "Demo Monday", at: "2026-12-17T12:00:00Z" });
+  const notice = await labels.recordNotice({ target, by: "lead@example.com" });
+  assert.deepEqual(notice, { by: "lead@example.com", at: "2026-12-17T12:00:00Z" });
+  const [listed] = await labels.list([{ ...target, tags: aws.tags() }]);
+  assert.equal(listed.workloadLabels.revision, saved.revision, "a notice sent meanwhile does not make an open edit stale");
+  assert.equal(listed.workloadLabels.ownerReply.reason, "Demo Monday");
+  await assert.rejects(labels.save({ target, lifecycle: null, revision: null }), StaleLabelError);
+  const cleared = await labels.save({ target, lifecycle: null, revision: saved.revision });
+  assert.equal(cleared.lifecycle, null);
+  assert.deepEqual(aws.calls.at(-1).remove, ["Lifecycle", "ReviewAt"]);
+});
+
+test("without a tag role the labels are read-only", async () => {
+  const { priorities, labels } = createEc2TagLabelStores({ keys, ownerKey: "ResourceOwner", writer: null });
+  await assert.rejects(priorities.save({ target, priority: "essential", revision: null }), /not set up/);
+  await assert.rejects(labels.recordNotice({ target, by: "x@example.com" }), /not set up/);
+});
+
+test("each write session is narrowed to one resource and the label tag keys", () => {
+  assert.equal(labelResourceArn("aws", target), "arn:aws:ec2:us-east-2:111122223333:instance/i-0123456789abcdef0");
+  assert.equal(labelResourceArn("aws", { ...target, resourceId: "vol-0123456789abcdef0" }), "arn:aws:ec2:us-east-2:111122223333:volume/vol-0123456789abcdef0");
+  assert.equal(labelResourceArn("aws", { ...target, resourceId: "eipalloc-0123456789abcdef0" }), "arn:aws:ec2:us-east-2:111122223333:elastic-ip/eipalloc-0123456789abcdef0");
+  const policy = labelTagSessionPolicy("aws", target, ["Priority", "OwnerEmail"]);
+  assert.deepEqual(policy.Statement[1], { Effect: "Allow", Action: ["ec2:CreateTags", "ec2:DeleteTags"], Resource: "arn:aws:ec2:us-east-2:111122223333:instance/i-0123456789abcdef0", Condition: { "ForAllValues:StringEquals": { "aws:TagKeys": ["Priority", "OwnerEmail"] } } });
+});

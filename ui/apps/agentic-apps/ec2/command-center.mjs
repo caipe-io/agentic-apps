@@ -10,6 +10,7 @@ import { gpuView } from "./views/gpu.mjs";
 import { investigationsView } from "./views/investigations.mjs";
 import { shutdownView } from "./views/shutdown.mjs";
 import { dashboardSearch, LEGACY_TABS, readDashboardLocation, readQueryFields, writeQueryFields } from "./url-state.mjs";
+import { ownerMessages } from "./notices.mjs";
 
 /** Tabs after Overview, in order. Each is a module that follows views/CONTRACT.md. */
 export const DASHBOARD_VIEWS = [shutdownView, costsView, gpuView, explorerView, investigationsView];
@@ -33,6 +34,7 @@ export function serializeUrlState() {
   return "{" + Object.entries(fns).map(([name, fn]) => name + ":(" + fn.toString() + ")").join(",") + ",legacyTabs:" + JSON.stringify(LEGACY_TABS) + "}";
 }
 
+const CHAT = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>`;
 const SPARK = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>`;
 
 /** Search-first landing page: live fleet scan, waste recommendations, agent labeling and instance power. */
@@ -50,6 +52,7 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   <div class="wordmark"><span class="mark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></span>AWS Resource Dashboard</div>
   <div class="agents" id="agents" aria-label="Agents"></div>
   <p class="scan small" id="scan" role="status"></p>
+  <button type="button" class="ghost small" id="notify-webex" hidden title="Message the owners of what is on screen, or of the selected resources">${CHAT}Notify on Webex</button>
   <button type="button" class="ghost small" id="ask-aws">${SPARK}Ask AWS</button>
 </div></header>
 <nav class="viewtabs" aria-label="Dashboard views"><div class="wrap" role="tablist" id="viewtabs" aria-label="Dashboard views">${tabs}</div></nav>
@@ -148,6 +151,7 @@ ${panels}
   <form class="bulk-email" id="bulk-email-form"><label class="sr-only" for="bulk-email">Owner email for selected</label>
     <input id="bulk-email" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="owner@example.com">
     <button type="submit" id="bulk-email-save">Set owner email</button></form>
+  <button type="button" id="bulk-notify" hidden>${CHAT}Notify owners on Webex</button>
   <button type="button" class="ghost" id="bulk-clear">Clear</button>
 </div>
 <dialog class="modal" id="run-dialog" aria-labelledby="run-title">
@@ -187,6 +191,18 @@ ${panels}
   <div class="d-foot"><p class="small muted" id="power-foot"></p>
     <div class="actions"><button type="button" id="power-cancel" autofocus>Cancel</button><button type="submit" form="power-form" class="danger" id="power-submit" disabled></button></div></div>
 </dialog>
+<dialog class="modal narrow" id="notify-dialog" aria-labelledby="notify-title">
+  <div class="d-head"><div><p class="small muted" id="notify-scope"></p><h1 id="notify-title">Notify owners on Webex</h1></div></div>
+  <div class="d-body">
+    <p id="notify-summary"></p>
+    <label class="small" id="notify-awaiting-field" hidden><input type="checkbox" id="notify-awaiting" checked> Leave out instances whose owner already said OK to stop</label>
+    <p class="small muted" id="notify-missing" hidden></p>
+    <div class="notices" id="notify-list"></div>
+    <ul class="notify-progress" id="notify-progress" aria-live="polite"></ul>
+  </div>
+  <div class="d-foot"><p class="small muted">The deployment's Webex bot sends each message as a direct message. The server writes it from its own scan, so owners only hear about resources they own.</p>
+    <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go">Send</button></div></div>
+</dialog>
 <dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
   <div class="d-head"><div><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1><p class="meta" id="detail-id"></p></div>
     <form method="dialog"><button type="submit" autofocus>Close</button></form></div>
@@ -202,22 +218,28 @@ ${panels}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" aria-live="polite"></ol></section>
-${renderMicrofrontendClient("ec2")}${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()});</script></body></html>`;
+${renderMicrofrontendClient("ec2")}${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()})});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
-export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null) {
+export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null) {
   const { basePath, appPath, configuration } = boot;
   const route = (path) => (basePath === "/" ? "" : basePath) + path;
   const $ = (id) => document.getElementById(id);
   const money = (value) => value === null || value === undefined ? "—" : "$" + Math.round(value).toLocaleString("en-US");
   const accountLabel = new Map(configuration.accounts.map((account) => [account.profile, account.label || account.profile]));
+  // Each configured account keeps one hue, in configuration order (never by rank); past eight, accounts share the neutral.
+  const accountHue = new Map(configuration.accounts.map((account, index) => [account.profile, index < 8 ? "var(--acct-" + index + ")" : "var(--c0)"]));
+  const accountIds = new Map(configuration.accounts.map((account) => [account.profile, account.accountId || ""]));
   const LIFE_COLORS = { delete: "var(--crit)", "recheck-6m": "var(--c1)", "check-owner": "var(--warn)", none: "var(--c0)" };
   const TYPE_LABEL = { "ec2-instance": "EC2 instance", "ebs-volume": "EBS volume", "elastic-ip": "Elastic IP" };
   const PAGE = 60;
   const state = { data: null, resources: [], byKey: new Map(), query: "", parsed: null, scope: "workloads", quick: "all", sort: "waste", selected: new Set(), shown: PAGE, wasteShown: 6, feed: [], busy: new Set() };
   const views = new Map();
   const dataListeners = [];
+  // Webex owner notices: each tab says which resources it shows (see "Webex owner notices" below).
+  const notifyProviders = new Map();
+  const notify = { keys: [], notices: [], sending: false, cancelled: false };
   let activeView = "overview";
 
   function h(tag, attrs = {}, ...children) {
@@ -232,6 +254,17 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
     for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(child instanceof Node ? child : String(child));
     return node;
+  }
+  /** AWS account as a colored dot and its name; the account ID is in the tooltip. */
+  function accountBadge(profile, { region = null } = {}) {
+    const name = accountLabel.get(profile) || profile || "Unknown account";
+    return h("span", { class: "acct", style: "--hue:" + (accountHue.get(profile) || "var(--c0)"), title: name + (accountIds.get(profile) ? " · " + accountIds.get(profile) : "") + (region ? " · " + region : "") },
+      h("i", { "aria-hidden": "true" }), h("span", { text: name + (region ? " · " + region : "") }));
+  }
+  /** Resource owner email as a pill; a missing email is flagged so it stands out. */
+  function ownerBadge(email, { source = null } = {}) {
+    if (!email) return h("span", { class: "owner-email", "data-missing": "", text: "No owner email" });
+    return h("span", { class: "owner-email", title: email + (source && source !== "label" ? " (from " + source + ")" : "") }, h("span", { "aria-hidden": "true", class: "at", text: "@" }), h("span", { text: email }));
   }
   function svg(tag, attrs = {}, ...children) {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
@@ -564,9 +597,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       return h("tr", { "data-selected": selected || null },
         h("td", {}, h("input", { type: "checkbox", checked: selected, "aria-label": "Select " + (resource.name || resource.resourceId), onchange: (event) => { if (event.target.checked) state.selected.add(resource.key); else state.selected.delete(resource.key); render(); } })),
         h("th", { scope: "row" }, h("div", { class: "rname" }, h("button", { type: "button", onclick: () => openDetail(resource), text: resource.name || resource.resourceId }),
-          h("span", { class: "meta", text: [TYPE_LABEL[resource.type], resource.instanceType || (resource.sizeGiB ? resource.sizeGiB + " GiB " + resource.volumeType : null), accountLabel.get(resource.profile), resource.region].filter(Boolean).join(" · ") }), stateBadge(resource))),
-        h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner ? h("span", { text: resource.owner }) : h("span", { class: "flag", text: "⚑ No owner" }), resource.owner ? h("span", { class: "meta", text: resource.ownerSource === "label" ? "Label" : "AWS tag" }) : null,
-          resource.ownerEmail && resource.ownerEmail !== resource.owner ? h("span", { class: "meta", text: resource.ownerEmail }) : null)),
+          h("span", { class: "meta", text: [TYPE_LABEL[resource.type], resource.instanceType || (resource.sizeGiB ? resource.sizeGiB + " GiB " + resource.volumeType : null)].filter(Boolean).join(" · ") }), accountBadge(resource.profile, { region: resource.region }), stateBadge(resource))),
+        h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner && resource.owner !== resource.ownerEmail ? h("span", { text: resource.owner }) : !resource.owner ? h("span", { class: "flag", text: "⚑ No owner" }) : null,
+          ownerBadge(resource.ownerEmail, { source: resource.ownerEmailSource }), resource.owner ? h("span", { class: "meta", text: resource.ownerSource === "label" ? "Label" : "AWS tag" }) : null)),
         h("td", { "data-label": "Labels" }, h("div", { class: "tags-cell" }, priorityBadge(resource), lifecycleBadge(resource))),
         h("td", { "data-label": "CPU" }, resource.type === "ec2-instance" ? (resource.state === "running" ? sparkline(resource.usage) : h("span", { class: "faint", text: "Not running" })) : h("span", { class: "faint", text: "—" })),
         h("td", { "data-label": "Cost" }, h("div", { class: "cost-cell" }, h("span", { class: "num", text: resource.monthly === null ? "Unpriced" : money(resource.monthly) }), resource.savings ? h("span", { class: "save num", text: "save " + money(resource.savings) }) : null)),
@@ -604,7 +637,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       const status = failed.length ? "warn" : ready === entry.scopes.length ? "ok" : "busy";
       const note = failed.length ? failed.map((scope) => scope.region + ": " + scope.error).join("; ") : entry.scopes.flatMap((scope) => scope.warnings).slice(0, 2).join(" ");
       return h("li", { "data-status": status, title: note || null }, h("span", { class: "ck", "data-level": status === "ok" ? "ok" : status === "warn" ? "warn" : "info", "aria-hidden": "true", text: status === "ok" ? "✓" : status === "warn" ? "!" : "…" }),
-        h("span", {}, h("strong", { text: accountLabel.get(profile) }), h("span", { class: "meta", text: " " + entry.instances + " instances · " + ready + "/" + entry.scopes.length + " regions" + (state.data.powerProfiles.includes(profile) ? " · stop enabled" : "") })),
+        h("span", {}, accountBadge(profile), h("span", { class: "meta", text: " " + entry.instances + " instances · " + ready + "/" + entry.scopes.length + " regions" + (state.data.powerProfiles.includes(profile) ? " · stop enabled" : "") })),
         note ? h("span", { class: "meta warnline", text: note }) : null);
     }));
   }
@@ -614,6 +647,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("bulk-count").textContent = count + " selected";
     $("bulk-life").disabled = !state.data.canEditLabels;
     $("bulk-email").disabled = $("bulk-email-save").disabled = !state.data.canEditLabels;
+    $("bulk-notify").hidden = !canNotify();
   }
   function renderScan() {
     const data = state.data;
@@ -667,7 +701,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
   function openDetail(resource) {
     detailResource = resource;
-    $("detail-kind").textContent = TYPE_LABEL[resource.type] + " · " + accountLabel.get(resource.profile) + " · " + resource.region;
+    $("detail-kind").replaceChildren(h("span", { text: TYPE_LABEL[resource.type] + " · " }), accountBadge(resource.profile, { region: resource.region }));
     $("detail-title").textContent = resource.name || resource.resourceId;
     $("detail-id").textContent = resource.resourceId + " · account " + resource.accountId;
     const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
@@ -679,13 +713,14 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       resource.stoppedAt ? ["Stopped", resource.stoppedAt.slice(0, 10)] : null,
       ["Monthly cost", resource.monthly === null ? "Unpriced" : money(resource.monthly) + " on-demand"],
       resource.lifecycle ? ["Lifecycle", LIFECYCLES[resource.lifecycle] + (resource.reviewAt ? ", review on " + resource.reviewAt : "")] : null].filter(Boolean);
-    const body = [h("dl", { class: "kv" }, ...facts.flatMap(([key, value]) => [h("dt", { text: key }), h("dd", { text: value })]))];
+    const body = [h("dl", { class: "kv" }, ...facts.flatMap(([key, value]) => [h("dt", { text: key }), key === "Owner email" ? h("dd", {}, ownerBadge(resource.ownerEmail, { source: resource.ownerEmailSource })) : h("dd", { text: value })]))];
     for (const finding of resource.findings) body.push(h("div", { class: "rec-box" }, h("strong", { text: finding.title + (finding.savingsUsd ? " · save " + money(finding.savingsUsd) + "/mo" : "") }), h("p", { class: "small", text: finding.evidence.join(" ") }), h("p", { class: "small muted", text: "Rule: " + finding.rule })));
     if (resource.type === "ec2-instance") body.push(h("section", { class: "section" }, h("h2", { text: "CPU · last 14 days" }), cpuChart(resource.usage)));
     const actions = [];
     if (canPower(resource) && resource.state === "running") actions.push(h("button", { type: "button", class: "danger", onclick: () => openPower(resource, "stop") }, "Stop instance"));
     if (canPower(resource) && resource.state === "stopped") actions.push(h("button", { type: "button", onclick: () => openPower(resource, "resume") }, "Start instance"));
     if (resource.type === "ec2-instance") actions.push(h("button", { type: "button", onclick: () => startRun([resource]) }, SPARK_NODE(), "Ask agents for labels"));
+    if (canNotify()) actions.push(h("button", { type: "button", disabled: !resource.ownerEmail || null, title: resource.ownerEmail ? null : "Add an owner email first", onclick: () => openNotify([resource.key], { scope: resource.name || resource.resourceId }) }, "Notify owner on Webex"));
     if (resource.type === "ec2-instance" && !canPower(resource)) body.push(h("p", { class: "small muted", text: state.data.powerProfiles.includes(resource.profile) ? "Your access does not include instance power controls." + accessHint() : "Stop and start are available only in non-production accounts." }));
     if (actions.length) body.push(h("div", { class: "actions" }, actions));
     if (resource.tags.length) body.push(h("details", {}, h("summary", { class: "small muted", text: resource.tags.length + " AWS tags" }), h("dl", { class: "kv small" }, ...resource.tags.flatMap((tag) => [h("dt", { text: tag.key }), h("dd", { text: tag.value })]))));
@@ -1116,16 +1151,122 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       canNotifyOwners: () => Boolean(state.data?.canNotifyOwners), canKeepOnline: () => Boolean(state.data?.canKeepOnline),
       link: () => linkParams, onLink: (listener) => { linkListeners.push(listener); },
       bindQuery: (fields, apply) => { entry.query = { root, fields, apply }; },
+      notify: (keys, options) => openNotify(keys, options),
+      accountBadge: (profile, options) => accountBadge(profile, options), ownerBadge: (email, options) => ownerBadge(email, options),
+      notifyTargets: (provide) => { notifyProviders.set(module.id, provide); },
       queryChanged: () => { if (activeView === module.id) scheduleUrl(); },
     };
     try { module.init(ctx); }
     catch (error) { console.error("[ec2] view failed to start", module.id, error); root.replaceChildren(h("p", { class: "muted", text: "This view could not load. Reload the page to try again." })); }
   }
+  dataListeners.push(() => { $("notify-webex").hidden = !canNotify(); });
   dataListeners.push(() => {
     const count = state.resources.filter((resource) => resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running").length;
     const badge = document.getElementById("tabcount-shutdown");
     if (badge) { badge.hidden = !count; badge.textContent = String(count); badge.title = count + " running Non-essential instances"; }
   });
+  // ---------- Webex owner notices ----------
+  // One dialog for every tab: the header button notifies the owners of what is on screen (the open
+  // resource, the selected rows, or the current tab's list); tabs and the detail sheet open it directly.
+  const NOTICE_CHUNK = 25;
+  function canNotify() { return Boolean(NOTICE_LIB && state.data?.canNotifyOwners && configuration.notifications?.webexBot); }
+  function noticeRow(resource) {
+    return { key: resource.key, resourceId: resource.resourceId, name: resource.name, profile: resource.profile, accountId: resource.accountId, region: resource.region,
+      typeLabel: TYPE_LABEL[resource.type], instanceType: resource.instanceType || null, state: resource.state, monthly: resource.monthly, owner: resource.owner, ownerEmail: resource.ownerEmail || null,
+      inPlan: resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running", ownerReply: resource.ownerReply, priority: resource.priority };
+  }
+  function screenTargets() {
+    if ($("detail").open && detailResource) return { keys: [detailResource.key], scope: detailResource.name || detailResource.resourceId };
+    if (activeView === "overview") {
+      if (state.selected.size) return { keys: [...state.selected], scope: state.selected.size + " selected on Overview" };
+      const rows = state.data ? view().rows : [];
+      return { keys: rows.map((resource) => resource.key), scope: state.query ? "Overview results for “" + state.query + "”" : "All resources on Overview" };
+    }
+    const provide = notifyProviders.get(activeView);
+    const keys = provide ? provide() || [] : [];
+    return { keys, scope: (tabs.find((tab) => tab.dataset.view === activeView)?.textContent || activeView).replace(/\d+$/, "").trim() };
+  }
+  function buildNotify() {
+    const rows = notify.keys.map((key) => state.byKey.get(key)).filter(Boolean).map(noticeRow);
+    const plan = rows.some((row) => row.inPlan);
+    $("notify-awaiting-field").hidden = !plan;
+    const options = { title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate,
+      dashboardUrl: configuration.notifications?.dashboardUrl, accountLabels: Object.fromEntries(accountLabel), sender: state.data?.viewer?.email || null, maxRows: NOTICE_CHUNK };
+    const result = NOTICE_LIB.ownerMessages(rows, { ...options, onlyAwaiting: plan && $("notify-awaiting").checked });
+    // Owners with more than one message's worth get one message per 25 resources;
+    // each preview is built from exactly the rows that message sends.
+    notify.notices = result.notices.flatMap((notice) => {
+      if (notice.rows.length <= NOTICE_CHUNK) return [notice];
+      const parts = [];
+      for (let offset = 0; offset < notice.rows.length; offset += NOTICE_CHUNK) parts.push(...NOTICE_LIB.ownerMessages(notice.rows.slice(offset, offset + NOTICE_CHUNK), options).notices);
+      return parts;
+    });
+    const covered = notify.notices.reduce((sum, notice) => sum + notice.rows.length, 0);
+    const owners = new Set(notify.notices.map((notice) => notice.email)).size;
+    const planCount = notify.notices.reduce((sum, notice) => sum + notice.rows.filter((row) => row.inPlan).length, 0);
+    $("notify-summary").textContent = notify.notices.length
+      ? notify.notices.length + " message" + (notify.notices.length === 1 ? "" : "s") + " to " + owners + " owner" + (owners === 1 ? "" : "s") + " about " + covered + " resource" + (covered === 1 ? "" : "s") +
+        (planCount === covered ? " (all in the shutdown plan: owners answer OK to stop or Keep online)" : planCount ? " (" + planCount + " in the shutdown plan ask OK to stop or Keep online; the rest ask for a review)" : " (each asks the owner to review)") + ". Review each message below."
+      : result.answered.length ? "Every owner with an email has already said OK to stop. Clear the box above to send anyway."
+      : rows.length ? "None of these resources has an owner email yet. Add owner emails first." : "Nothing to notify here. Select resources, or open a tab with a list.";
+    $("notify-missing").hidden = !result.missing.length;
+    $("notify-missing").textContent = result.missing.length ? result.missing.length + " resource" + (result.missing.length === 1 ? " has" : "s have") + " no owner email and will not be notified. Search Overview for “no owner email” to add them." : "";
+    $("notify-list").replaceChildren(...notify.notices.map((notice, index) => h("details", { open: index === 0 || null },
+      h("summary", {}, ownerBadge(notice.email), h("span", { class: "meta", text: " " + notice.rows.length + " resource" + (notice.rows.length === 1 ? "" : "s") })), h("pre", { text: notice.markdown }))));
+    $("notify-list").hidden = false;
+    $("notify-progress").replaceChildren();
+    $("notify-go").hidden = !notify.notices.length; $("notify-go").disabled = false;
+    $("notify-go").textContent = "Send " + notify.notices.length + " message" + (notify.notices.length === 1 ? "" : "s");
+    $("notify-cancel").textContent = "Cancel";
+  }
+  function openNotify(keys, { scope = "", awaiting = true } = {}) {
+    if (!canNotify()) { toast("Webex notices are not available to you here."); return; }
+    if ($("detail").open) $("detail").close();
+    notify.keys = [...new Set(keys)].slice(0, 2000);
+    $("notify-scope").textContent = scope;
+    $("notify-awaiting").checked = awaiting; $("notify-awaiting").disabled = false;
+    buildNotify();
+    $("notify-dialog").showModal();
+  }
+  $("notify-webex").addEventListener("click", () => { const target = screenTargets(); openNotify(target.keys, { scope: target.scope }); });
+  $("bulk-notify").addEventListener("click", () => openNotify([...state.selected], { scope: state.selected.size + " selected on Overview" }));
+  $("notify-awaiting").addEventListener("change", () => { if (!notify.sending) buildNotify(); });
+  $("notify-cancel").addEventListener("click", () => { if (!notify.sending) $("notify-dialog").close(); else notify.cancelled = true; });
+  $("notify-dialog").addEventListener("cancel", (event) => { if (notify.sending) event.preventDefault(); });
+  $("notify-go").addEventListener("click", async () => {
+    const notices = notify.notices;
+    notify.sending = true; notify.cancelled = false;
+    $("notify-awaiting").disabled = true; $("notify-go").hidden = true; $("notify-list").hidden = true;
+    $("notify-cancel").textContent = "Stop after current";
+    const nodes = notices.map((notice) => {
+      const node = h("span", { "data-status": "queued", text: "Queued" });
+      $("notify-progress").append(h("li", {}, ownerBadge(notice.email), h("span", { class: "meta", text: notice.rows.length + " resource" + (notice.rows.length === 1 ? "" : "s") }), node));
+      return node;
+    });
+    const set = (index, value, text) => { nodes[index].dataset.status = value; nodes[index].textContent = text; };
+    let sent = 0; let failed = 0;
+    activity("Webex", "notifying " + new Set(notices.map((notice) => notice.email)).size + " owner(s).");
+    for (const [index, notice] of notices.entries()) {
+      if (notify.cancelled) { set(index, "skipped", "Not sent"); continue; }
+      set(index, "working", "Sending…");
+      try {
+        const items = notice.rows.map((row) => ({ profile: row.profile, region: row.region, accountId: row.accountId, resourceId: row.resourceId }));
+        const result = await post("/api/workload-priority", { kind: "owner-notice", email: notice.email, items }, "Could not send the Webex message.");
+        const results = result?.results || [];
+        for (const item of results) { const resource = state.byKey.get(item.accountId + ":" + item.region + ":" + item.resourceId); if (resource && item.notice) resource.notice = item.notice; }
+        const left = results.filter((item) => item.error && !item.notice).length;
+        sent += 1; set(index, "done", left ? "Sent; " + left + " left out" : "Sent");
+      } catch (error) {
+        failed += 1; set(index, "failed", String(error instanceof Error ? error.message : error).slice(0, 160) || "Failed");
+      }
+    }
+    notify.sending = false;
+    $("notify-cancel").textContent = "Close";
+    const summary = sent + " Webex message" + (sent === 1 ? "" : "s") + " sent" + (failed ? ", " + failed + " failed" : "");
+    activity("Webex", summary + "."); toast(summary + ".");
+    for (const listener of dataListeners) { try { listener(state.data, state.resources); } catch (error) { console.error("[ec2] view update failed", error); } }
+  });
+
   // ---------- Host assistant ----------
   // Tell the host's EC2 assistant what is on screen. Tags and names are data, not instructions.
   function publishContext() {
@@ -1184,6 +1325,8 @@ const STYLES = `
 --raised:color-mix(in oklab,var(--surface) 94%,var(--text));--raised-2:color-mix(in oklab,var(--surface) 88%,var(--text));--line-2:color-mix(in oklab,var(--line) 70%,var(--text));
 --faint:color-mix(in oklab,var(--muted) 80%,var(--surface));--accent-ink:color-mix(in oklab,var(--accent) 70%,var(--text));--accent-wash:color-mix(in oklab,var(--accent) 13%,var(--surface));
 --c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c0:light-dark(#b7bfcc,#4b5468);
+--acct-0:light-dark(#0072b2,#56a8e0);--acct-1:light-dark(#d55e00,#f08a3c);--acct-2:light-dark(#009e73,#2cc79a);--acct-3:light-dark(#cc79a7,#e39bc4);
+--acct-4:light-dark(#8a6d00,#e6c84a);--acct-5:light-dark(#5a4fcf,#9d94ff);--acct-6:light-dark(#007f8c,#3cc3d1);--acct-7:light-dark(#8b5a2b,#c9935f);
 --good:#0aac23;--warn:light-dark(#b97f00,#fbb315);--crit:#dc3c3d;--radius:14px;
 font:calc(14px * var(--app-font-scale,1))/1.5 Inter,ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--text)}
 :root[data-caipe-theme=light]{color-scheme:light}:root[data-caipe-theme=dark]{color-scheme:dark}
@@ -1262,7 +1405,18 @@ table{width:100%;border-collapse:separate;border-spacing:0}th,td{text-align:left
 thead th{color:var(--muted);font-weight:600;font-size:12px;background:var(--raised);white-space:nowrap;position:sticky;top:0;z-index:1}tbody tr:last-child>*{border-bottom:0}
 tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody tr[data-selected]>*{background:var(--accent-wash)}th:first-child,td:first-child{padding-inline:16px 4px;width:34px}
 .rname{display:grid;gap:1px;min-width:170px}.rname button{justify-self:start;padding:0;border:0;background:none;font-weight:650;text-align:left;white-space:normal;overflow-wrap:anywhere}.rname button:hover{background:none;color:var(--accent-ink)}
-.meta{color:var(--faint);font-size:12px;font-weight:400}.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;color:var(--muted);background:var(--track)}
+.meta{color:var(--faint);font-size:12px;font-weight:400}
+.acct{display:inline-flex;align-items:center;gap:6px;max-inline-size:100%;padding:1px 9px 1px 7px;border-radius:99px;font-size:12px;white-space:nowrap;color:var(--text);
+  background:color-mix(in oklab,var(--hue) 12%,var(--surface));border:1px solid color-mix(in oklab,var(--hue) 40%,var(--surface))}
+.acct>i{inline-size:8px;block-size:8px;border-radius:50%;background:var(--hue);flex:none}.acct>span{overflow:hidden;text-overflow:ellipsis}
+.owner-email{display:inline-flex;align-items:center;gap:4px;max-inline-size:100%;padding:1px 9px;border-radius:99px;font-size:12px;white-space:nowrap;
+  color:var(--accent-ink);background:var(--accent-wash);border:1px solid color-mix(in oklab,var(--accent) 35%,var(--surface))}
+.owner-email>span:last-child{overflow:hidden;text-overflow:ellipsis}.owner-email .at{font-weight:700}
+.owner-email[data-missing]{color:var(--muted);background:transparent;border:1px dashed color-mix(in oklab,var(--warn) 60%,var(--surface))}
+.notices{display:grid;gap:8px;margin-block:10px;max-block-size:46vh;overflow:auto}.notices details{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--raised)}
+.notices summary{cursor:pointer;display:flex;align-items:center;gap:8px}.notices pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:8px 0 0;color:var(--muted)}
+.notify-progress{list-style:none;padding:0;margin:8px 0;display:grid;gap:6px}.notify-progress li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.notify-progress [data-status]{margin-inline-start:auto;font-size:12px}.notify-progress [data-status=done]{color:var(--good)}.notify-progress [data-status=failed]{color:var(--crit)}.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;color:var(--muted);background:var(--track)}
 .badge[data-priority=non-essential]{color:var(--accent-ink);background:var(--accent-wash)}.badge[data-priority=essential]{color:light-dark(#7a5200,#ffe3a1);background:color-mix(in oklab,var(--warn) 18%,var(--surface))}.badge[data-priority=critical]{color:light-dark(#9b1c1c,#ffc1ce);background:color-mix(in oklab,var(--crit) 16%,var(--surface))}
 .badge.empty{color:var(--faint);background:transparent;border:1px dashed var(--line-2)}.life{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}.life i{width:9px;height:9px;border-radius:3px}
 .state{display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:3px}.state i{width:8px;height:8px;border-radius:50%;background:var(--c0)}.state[data-state=running] i{background:var(--good)}.state[data-state=stopping] i,.state[data-state=pending] i{background:var(--warn);animation:pulse 1s infinite}

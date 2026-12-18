@@ -528,6 +528,8 @@ function initInvestigationsView(ctx) {
     state.shown = PAGE; render();
   });
   $("investigations-rule").addEventListener("change", () => { state.shown = PAGE; render(); ctx.queryChanged?.(); });
+  // The header's Notify on Webex covers the selected candidates, or every listed candidate when none is selected.
+  ctx.notifyTargets?.(() => state.selected.size ? [...state.selected] : (state.view ? state.view.candidates.map((candidate) => candidate.key) : []));
   ctx.bindQuery?.({ rule: "investigations-rule" }, () => { state.shown = PAGE; render(); });
   $("investigations-select-top").addEventListener("click", () => {
     if (!state.view) return;

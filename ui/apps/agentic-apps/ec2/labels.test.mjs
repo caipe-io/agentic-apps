@@ -170,11 +170,13 @@ test("owner replies take instances only, once each, OK to stop or keep online, w
   const notice = parseOwnerNotice({ email: " Jane@Example.com ", items: [item] }, configuration, ["example.com"]);
   assert.equal(notice.email, "jane@example.com");
   assert.equal(notice.targets[0].resourceId, "i-0123456789abcdef0");
+  // Notices may cover any scanned resource; the server decides which message each one gets.
+  assert.equal(parseOwnerNotice({ email: "jane@example.com", items: [{ ...item, resourceId: "vol-0123456789abcdef0" }] }, configuration, ["example.com"]).targets[0].resourceId, "vol-0123456789abcdef0");
   for (const input of [
     { email: "jane@other.com", items: [item] },
     { email: "not an email", items: [item] },
     { email: "jane@example.com", items: [] },
-    { email: "jane@example.com", items: [{ ...item, resourceId: "vol-0123456789abcdef0" }] },
+    { email: "jane@example.com", items: [{ ...item, resourceId: "sg-0123456789abcdef0" }] },
     { email: "jane@example.com", items: [item, item] },
     { email: "jane@example.com", items: Array.from({ length: 26 }, (_, index) => ({ ...item, resourceId: "i-" + index.toString(16).padStart(17, "0") })) },
   ]) assert.throws(() => parseOwnerNotice(input, configuration, ["example.com"]));
