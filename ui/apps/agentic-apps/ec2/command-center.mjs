@@ -146,6 +146,8 @@ ${panels}
 <div class="bulkbar" id="bulkbar" role="region" aria-label="Bulk actions" hidden>
   <strong id="bulk-count"></strong>
   <button type="button" class="primary" id="bulk-agents">${SPARK}Label with agents</button>
+  <label class="sr-only" for="bulk-priority">Set priority on selected EC2 instances</label>
+  <select id="bulk-priority"><option value="">Set priority…</option>${priorityOptions}</select>
   <label class="sr-only" for="bulk-life">Set lifecycle on selected</label>
   <select id="bulk-life"><option value="">Set lifecycle…</option>${lifecycleOptions}</select>
   <form class="bulk-email" id="bulk-email-form"><label class="sr-only" for="bulk-email">Owner email for selected</label>
@@ -646,6 +648,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("bulkbar").hidden = count === 0;
     $("bulk-count").textContent = count + " selected";
     $("bulk-life").disabled = !state.data.canEditLabels;
+    $("bulk-priority").disabled = !state.data.canEditLabels || ![...state.selected].some((key) => state.byKey.get(key)?.type === "ec2-instance");
     $("bulk-email").disabled = $("bulk-email-save").disabled = !state.data.canEditLabels;
     $("bulk-notify").hidden = !canNotify();
   }
@@ -795,6 +798,22 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
     return results;
   }
+  // Priority applies to EC2 instances only; other selected resources are left as they are.
+  $("bulk-priority").addEventListener("change", async () => {
+    const value = $("bulk-priority").value; if (!value) return;
+    const selected = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean);
+    const items = selected.filter((resource) => resource.type === "ec2-instance" && resource.priority !== value)
+      .map((resource) => ({ ...itemFor(resource), priority: value, priorityRevision: resource.priorityRevision }));
+    const skipped = selected.filter((resource) => resource.type !== "ec2-instance").length;
+    $("bulk-priority").disabled = true;
+    const results = items.length ? await saveLabels(items) : [];
+    $("bulk-priority").value = "";
+    const failed = results.filter((result) => result.error);
+    const done = results.length - failed.length;
+    toast("Set priority " + PRIORITIES[value] + " on " + done + " instance" + (done === 1 ? "" : "s") + (skipped ? "; " + skipped + " non-instance resource" + (skipped === 1 ? "" : "s") + " skipped" : "") + (failed.length ? "; " + failed.length + " failed: " + failed[0].error : "."));
+    if (done) activity("You", "set priority " + PRIORITIES[value] + " on " + done + " instances.");
+    render();
+  });
   $("bulk-life").addEventListener("change", async () => {
     const value = $("bulk-life").value; if (!value) return;
     const items = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean).map((resource) => ({ ...itemFor(resource), lifecycle: value }));
@@ -1190,7 +1209,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const rows = notify.keys.map((key) => state.byKey.get(key)).filter(Boolean).map(noticeRow);
     const plan = rows.some((row) => row.inPlan);
     $("notify-awaiting-field").hidden = !plan;
-    const options = { title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate,
+    const options = { title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate, intro: configuration.shutdown?.noticeText,
       dashboardUrl: configuration.notifications?.dashboardUrl, accountLabels: Object.fromEntries(accountLabel), sender: state.data?.viewer?.email || null, maxRows: NOTICE_CHUNK };
     const result = NOTICE_LIB.ownerMessages(rows, { ...options, onlyAwaiting: plan && $("notify-awaiting").checked });
     // Owners with more than one message's worth get one message per 25 resources;

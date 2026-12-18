@@ -57,3 +57,27 @@ test("names stay on one line without Markdown, and long lists are cut", () => {
   const many = ownerMessages(Array.from({ length: 30 }, (_, index) => row("i-1" + String(index).padStart(7, "0"), { ownerEmail: "jane@example.com" })), { maxRows: 25 });
   assert.match(many.notices[0].markdown, /…and 5 more in the dashboard/);
 });
+
+test("operator intro replaces the built-in explanation, as plain text", () => {
+  const intro = "We are stopping non-essential resources for the break. To keep yours online, use Keep online and add a reason. See [x](https://evil) *now*\n<b>.";
+  const [notice] = ownerMessages([row("i-0000000a", { ownerEmail: "jane@example.com" })], { ...options, intro }).notices;
+  assert.match(notice.markdown, /\n\nWe are stopping non-essential resources for the break\. To keep yours online, use Keep online and add a reason\. See x https:\/\/evil now b \.\n\n- i-0000000a/);
+  assert.doesNotMatch(notice.markdown, /You are listed as the owner of these running instances|Please answer for each one/);
+  assert.match(notice.markdown, /\[Keep online\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=keep\)/);
+  const review = ownerMessages([row("i-0000000b", { ownerEmail: "jane@example.com", inPlan: false })], { ...options, intro }).notices[0].markdown;
+  assert.doesNotMatch(review, /We are stopping/, "review-only notices keep their own wording");
+});
+
+test("during a shutdown, running instances outside the plan say why they stay online", () => {
+  const rows = [
+    row("i-0000000a", { ownerEmail: "jane@example.com", name: "ci", inPlan: false, priority: "essential", ownerReply: { decision: "keep", reason: "CI" } }),
+    row("i-0000000b", { ownerEmail: "jane@example.com", inPlan: false, priority: null }),
+  ];
+  const md = ownerMessages(rows, options).notices[0].markdown;
+  assert.match(md, /only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve\. If one can be stopped, or is no longer needed, reply to lead@example\.com/);
+  assert.match(md, /- ci \(i-0000000a\) · Dev · us-east-2 · t3\.large · running · Essential · you chose Keep online · stays online · \$73\/mo · \[Open\]/);
+  assert.match(md, /- i-0000000b · .* · running · no priority · stays online · /);
+  const noShutdown = ownerMessages(rows, { ...options, stopDate: null }).notices[0].markdown;
+  assert.match(noShutdown, /Please check that each one is still needed/);
+  assert.doesNotMatch(noShutdown, /stays online/);
+});

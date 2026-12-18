@@ -172,6 +172,7 @@ configured account in configuration order, with the account ID in the tooltip.
 | Variable | Default | Purpose |
 |---|---|---|
 | `EC2_SHUTDOWN_TITLE` | `Shutdown plan` | Tab heading, also used in the copied list |
+| `EC2_SHUTDOWN_NOTICE_TEXT` | built-in explanation | Owner notice wording above the plan rows (plain sentences, up to 600 characters); tell owners to use **Keep online** and give a reason. Replaces the built-in "Please answer…" line |
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
 | `EC2_OWNER_ALIAS_TAG_KEYS` | Unset (off) | Comma-separated tag keys holding the owner's mail alias, for example `MailAlias`; a bare alias such as `jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`. Up to eight keys |
 | `EC2_WEBEX_BOT_TOKEN` | Unset (hidden) | Webex bot access token used to send owner notices as direct messages. A secret: load it from a Kubernetes Secret, never a values file |
