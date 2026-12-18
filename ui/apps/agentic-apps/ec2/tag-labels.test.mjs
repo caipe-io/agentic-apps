@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { StaleLabelError } from "./labels.mjs";
 import { StalePriorityError } from "./priority-store.mjs";
-import { createEc2TagLabelStores, ec2LabelTagConfiguration, EC2_LABEL_TAG_DEFAULTS, labelResourceArn, labelsFromTags, labelTagChanges, labelTagKeys, labelTagSessionPolicy, tagRevision, tagValue } from "./tag-labels.mjs";
+import { createEc2TagLabelStores, ec2LabelTagConfiguration, EC2_LABEL_TAG_DEFAULTS, labelResourceArn, labelsFromTags, labelTagChanges, labelTagKeys, labelTagSessionPolicy, tagRevision, tagValue, labelAccountWritable, labelWriteError } from "./tag-labels.mjs";
 
 const configuration = { partition: "aws", crossAccountRoleName: "read-only", ownerTagKeys: ["ResourceOwner"] };
 const target = { profile: "dev", accountId: "111122223333", region: "us-east-2", resourceId: "i-0123456789abcdef0" };
@@ -109,4 +109,20 @@ test("each write session is narrowed to one resource and the label tag keys", ()
   assert.equal(labelResourceArn("aws", { ...target, resourceId: "eipalloc-0123456789abcdef0" }), "arn:aws:ec2:us-east-2:111122223333:elastic-ip/eipalloc-0123456789abcdef0");
   const policy = labelTagSessionPolicy("aws", target, ["Priority", "OwnerEmail"]);
   assert.deepEqual(policy.Statement[1], { Effect: "Allow", Action: ["ec2:CreateTags", "ec2:DeleteTags"], Resource: "arn:aws:ec2:us-east-2:111122223333:instance/i-0123456789abcdef0", Condition: { "ForAllValues:StringEquals": { "aws:TagKeys": ["Priority", "OwnerEmail"] } } });
+});
+
+test("EC2_LABEL_TAG_ACCOUNTS limits label writes to accounts that have the tag role", () => {
+  const configuration = { accounts: [{ profile: "dev", accountId: "111122223333" }, { profile: "demo", accountId: "444455556666" }], ownerTagKeys: ["Owner"] };
+  const all = ec2LabelTagConfiguration({ EC2_LABEL_STORE: "tags" }, configuration);
+  assert.equal(all.accounts, null);
+  assert.equal(labelAccountWritable(all, { profile: "demo", accountId: "444455556666" }), true);
+  const some = ec2LabelTagConfiguration({ EC2_LABEL_STORE: "tags", EC2_LABEL_TAG_ACCOUNTS: "dev, 111122223333" }, configuration);
+  assert.equal(labelAccountWritable(some, { profile: "dev", accountId: "111122223333" }), true);
+  assert.equal(labelAccountWritable(some, { profile: "demo", accountId: "444455556666" }), false);
+  assert.throws(() => ec2LabelTagConfiguration({ EC2_LABEL_STORE: "tags", EC2_LABEL_TAG_ACCOUNTS: "nope" }, configuration), /unknown account: nope/);
+});
+
+test("label write errors name AWS refusals without AWS detail", () => {
+  assert.match(labelWriteError(Object.assign(new Error("not authorized on arn:aws:iam::1:role/x"), { name: "AccessDenied" })), /AWS did not allow a label write in this account/);
+  assert.equal(labelWriteError(new Error("boom")), "Could not save these labels. Try again.");
 });

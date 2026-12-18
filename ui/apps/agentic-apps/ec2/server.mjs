@@ -22,7 +22,7 @@ import { createEc2RebootRequests, ec2RebootCaller, ec2RebootConfiguration, ec2Re
 import { buildEc2PriorityReview, EC2_PRIORITY_WRITE_SCOPE, parseEc2PriorityChange } from "./priority.mjs";
 import { createEc2PriorityStore, StalePriorityError } from "./priority-store.mjs";
 import { createResourceExplorerInventory, readResourceFilters, resourceExplorerScope } from "./resource-explorer.mjs";
-import { createEc2TagLabelStores, createEc2TagWriter, ec2LabelTagConfiguration, labelTagKeys } from "./tag-labels.mjs";
+import { createEc2TagLabelStores, createEc2TagWriter, ec2LabelTagConfiguration, labelAccountWritable, labelTagKeys, labelWriteError } from "./tag-labels.mjs";
 import { ownerMessages } from "./notices.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
@@ -38,6 +38,10 @@ const fleet = createFleetScan(configuration, { inventory, clientsForScope: creat
 // same accounts shows the same labels. Otherwise labels live in this deployment's database.
 const labelTags = ec2LabelTagConfiguration(process.env, configuration);
 const tagWriter = labelTags.enabled && labelTags.roleName ? createEc2TagWriter(configuration, labelTags) : null;
+// With EC2_LABEL_TAG_ACCOUNTS, accounts without the tag-only role are read-only for labels.
+const labelAccountError = (target) => labelTags.enabled && !labelAccountWritable(labelTags, target)
+  ? "Labels can't be saved in " + (target.profile || target.accountId) + " yet: the account has no label role." : null;
+const labelAccounts = labelTags.enabled && labelTags.accounts ? configuration.accounts.filter((account) => labelAccountWritable(labelTags, account)).map((account) => account.profile) : null;
 const tagStores = labelTags.enabled ? createEc2TagLabelStores({ keys: labelTags.keys, ownerKey: labelTags.ownerKey, writer: tagWriter, fleet }) : null;
 const priorities = tagStores ? tagStores.priorities : labelDatabase && createEc2PriorityStore(labelDatabase.collection("workload_priorities"), configuration.partition);
 const labels = tagStores ? tagStores.labels : labelDatabase && createEc2LabelStore(labelDatabase.collection("workload_labels"), configuration.partition);
@@ -298,6 +302,7 @@ async function handlePriorityRequest(request, response) {
     sendJson(response, 400, { success: false, error: error instanceof SyntaxError ? "Invalid JSON priority request." : error.message });
     return;
   }
+  if (labelAccountError(change.target)) { sendJson(response, 403, { success: false, error: labelAccountError(change.target) }); return; }
   try {
     const { target } = change;
     const scope = resolveEc2Scope(target, configuration);
@@ -318,7 +323,7 @@ async function handlePriorityRequest(request, response) {
       return;
     }
     console.warn("[ec2-priority] Label save failed", { error: error?.name || "Error" });
-    sendJson(response, 503, { success: false, error: "Could not verify the instance or save its priority. Try again." });
+    sendJson(response, 503, { success: false, error: labelWriteError(error) === "Could not save these labels. Try again." ? "Could not verify the instance or save its priority. Try again." : labelWriteError(error) });
   }
 }
 
@@ -340,6 +345,7 @@ async function ownerReply(input, identity, editor, response) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId, decision };
     const row = fleet.findInstance(target);
     if (!row) { results.push({ ...result, error: "The instance is not in the latest scan of this account and region." }); continue; }
+    if (labelAccountError(target)) { results.push({ ...result, error: labelAccountError(target) }); continue; }
     try {
       const [withPriority] = await priorities.list([row]);
       const [withLabels] = await labels.list([{ ...row, resourceId: target.resourceId }]);
@@ -351,7 +357,7 @@ async function ownerReply(input, identity, editor, response) {
       result.ownerReply = await labels.recordReply({ target, decision, by: email || identity.subject, reason: request.reason, subject: identity.subject });
     } catch (error) {
       if (!(error instanceof StalePriorityError)) console.warn("[ec2-owner-reply] Save failed", { error: error?.name || "Error" });
-      result.error = error instanceof StalePriorityError ? "Someone else changed this instance. Reload and try again." : "Could not save this answer. Try again.";
+      result.error = error instanceof StalePriorityError ? "Someone else changed this instance. Reload and try again." : labelWriteError(error).replace("Could not save these labels.", "Could not save this answer.");
     }
     results.push(result);
   }
@@ -379,6 +385,7 @@ async function sendOwnerNotice(input, identity, response) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
     const row = fleet.findResource(target);
     if (!row) { results.push({ ...result, error: "It is not in the latest scan of this account and region." }); continue; }
+    if (labelAccountError(target)) { results.push({ ...result, error: labelAccountError(target) }); continue; }
     try {
       const kind = resourceKind(target.resourceId);
       const [withPriority] = kind === "instance" ? await priorities.list([row]) : [row];
@@ -432,6 +439,7 @@ async function saveLabelBatch(input, identity, response) {
     const { target } = change;
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
     if (!fleet.hasResource(target)) { results.push({ ...result, error: "The resource is not in the latest scan of this account and region." }); continue; }
+    if (labelAccountError(target)) { results.push({ ...result, error: labelAccountError(target) }); continue; }
     try {
       if (["owner", "ownerEmail", "lifecycle"].some((field) => Object.hasOwn(change, field))) {
         result.labels = await labels.save({ target, owner: change.owner, ownerEmail: change.ownerEmail, lifecycle: change.lifecycle, revision: change.revision, subject: identity.subject });
@@ -441,7 +449,7 @@ async function saveLabelBatch(input, identity, response) {
       }
     } catch (error) {
       if (!(error instanceof StaleLabelError || error instanceof StalePriorityError)) console.warn("[ec2-labels] Label save failed", { error: error?.name || "Error" });
-      result.error = error instanceof StaleLabelError || error instanceof StalePriorityError ? "Someone else changed these labels. Reload and try again." : "Could not save these labels. Try again.";
+      result.error = error instanceof StaleLabelError || error instanceof StalePriorityError ? "Someone else changed these labels. Reload and try again." : labelWriteError(error);
     }
     results.push(result);
   }
@@ -477,6 +485,7 @@ async function handleOverview(request, response, url) {
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
     labelsWritable: Boolean(labels && labelWritesEnabled),
+    labelAccounts,
     // Label editors (admins, listed editors, editor teams), where the bot is set up and notices can be recorded.
     canNotifyOwners: Boolean(webexBot && labels && priorities && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canKeepOnline: Boolean(labels && priorities && labelWritesEnabled),

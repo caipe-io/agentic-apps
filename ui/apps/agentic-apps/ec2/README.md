@@ -75,6 +75,7 @@ Without them the page still loads and lists the missing data per account.
 | `EC2_LABEL_TAG_ROLE_NAME` | Unset (read-only) | With `EC2_LABEL_STORE=tags`: a dedicated role in each account that may only create and delete the label tags. Unset leaves labels read-only, even with `EC2_LABEL_WRITES_ENABLED=true` |
 | `EC2_LABEL_TAG_BASE_ROLE_ARN` | Unset (pod identity) | Optional web-identity role that only this dashboard's service account can assume; tag writes start from it instead of the shared pod identity, so other workloads using that identity cannot reach the tag role |
 | `EC2_LABEL_TAG_KEYS` | See below | Override tag keys, for example `ownerEmail=owner-email,priority=Priority` |
+| `EC2_LABEL_TAG_ACCOUNTS` | Every account | Comma list of profiles or account IDs that have the tag-only role. Others show labels read-only, and saves there say the account has no label role instead of failing on AWS |
 | `EC2_LABEL_TAG_REFRESH_SECONDS` | `300` | How often label tags are re-read in every scanned scope (one read-only `DescribeTags` call per scope), so labels another deployment saved appear without a full rescan; 60–86400 |
 | `EC2_GRID_MONGODB_DATABASE` | `caipe` | Grid database that holds `teams` and `team_membership_sources`, on the same connection as `EC2_PRIORITY_MONGODB_URI` |
 
