@@ -197,8 +197,8 @@ inferred from a webhook or from the repositories a user can see.
    reviewer with a narrow GitHub tool allowlist, and a user-owned native webhook
    task. Future non-draft `pull_request.opened`, `pull_request.synchronize` and
    `pull_request.ready_for_review` events can post a concise **COMMENT** review
-   only for new logic or security findings, with up to five inline findings, using the
-   enabling user's connected GitHub credentials. Contents/PR/check/status read
+   with up to five new inline findings using the enabling user's connected
+   GitHub credentials. Contents/PR/check/status read
    and PR review write permissions must be available. There is no retroactive
    agent review during registration, refresh or synchronization.
 6. Turn future reviews off in **Connection & agent**. This stops app dispatch
@@ -213,10 +213,13 @@ deploy. Native runtime permissions remain authoritative at every run. Team
 members able to edit the agent can change its behavior through normal host
 permissions; operators should restrict that access appropriately.
 
-Drafts are skipped. Clean/incomplete outcomes remain in task history; public
-reviews are reserved for new logic or security defects, deduplicated by root
-cause across heads and prior human/bot feedback. Each finding must identify the
-trigger, changed-code cause, impact and minimal fix. Style/compliance checklists,
+Drafts are skipped. After the verdict headline, each published review explains
+what changed and who or what is affected in one or two sentences. Include any
+material fallback or rollout dependency verified at the reviewed commit.
+This context counts toward the summary limit. Inline findings require a new,
+verified logic or security defect or a material repository-rule violation.
+Deduplicate by root cause across heads and prior feedback. Each finding identifies
+the trigger, changed-code cause, impact and minimal fix. Style/compliance checklists,
 generic test requests and CI transcripts are omitted. A pending CI job alone
 does not make source inspection incomplete. Summaries stay under 120 words;
 inline findings under 150 words plus a small suggested patch. Five inline
@@ -224,9 +227,9 @@ comments is a ceiling, not a target; related symptoms share one comment.
 
 Published findings use labeled Unicode severity cues: 🔴 Critical, 🟠 Major,
 🟡 Minor, and 🔵 Review info for relevant context. Minor still means an evidenced
-logic defect; optional test/style suggestions stay suppressed. A summary starts
-with `🔎 Agentic SDLC review · N new findings` and includes one workspace footer
-when `AGENTIC_SDLC_REVIEW_WORKSPACE_URL` is configured. The link is deployment-owned
+logic defect; optional test/style suggestions stay suppressed. A summary includes
+one workspace footer when `AGENTIC_SDLC_REVIEW_WORKSPACE_URL` is configured.
+The link is deployment-owned
 and never derived from webhook/PR content. No external badge images are needed.
 Dashboard status badges use the same semantic color families with text labels
 and readable light/dark variants; a generic findings status does not infer severity.
@@ -260,9 +263,10 @@ Existing reviewers retain their saved policy after an app update. Adopting the
 new defaults involves the private skill's `skill_content` and task `llm_prompt`
 (followed by a passing security rescan), the autonomous task's `prompt` and
 `trigger.filter`, and the agent's `system_prompt` and `updated_at` cache version.
-The templates are in `review-policy.ts` and `review-eligibility.ts`; the policy
-marker is `caipe-pr-publication-policy:v4`. Apply these through the owner's
-authorized host APIs/UI, preserving resource IDs, ownership, model, tool
+The templates are in `review-policy.ts` and `review-eligibility.ts`; the summary
+uses `caipe-pr-presentation-policy:v6` and `caipe-pr-publication-policy:v9`.
+Apply these through the owner's authorized host APIs/UI, preserving resource
+IDs, ownership, model, tool
 allowlist (with only the start-reaction `add_issue_comment` addition), enabled
 state and webhook signing key. An app image update or
 disable/re-enable alone does not replace a saved skill. Running reviews retain

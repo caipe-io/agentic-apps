@@ -97,6 +97,18 @@ test("a completed source review with missing current-head verification is incomp
   }
 });
 
+test("every reviewer explains verified changes up front and reserves inline comments for defects", async () => {
+  const { CONFORMANCE_SKILL } = await import("./src/lib/agentic-sdlc/review-policy.ts");
+  for (const prompt of [CONFORMANCE_SKILL, reviewSystem("example/repository"), reviewPrompt("example/repository", "task")]) {
+    assert.match(prompt, /Immediately after the verdict headline.*one or two sentences.*what changed/);
+    assert.match(prompt, /fallback behavior or rollout dependency and when it applies/);
+    assert.match(prompt, /diff and source at the reviewed SHA/);
+    assert.match(prompt, /Omit unsupported details.*PR description/);
+    assert.match(prompt, /Keep the summary under 120 words/);
+    assert.match(prompt, /Each finding needs a concrete trigger, changed code that causes the problem, observable impact and a minimal fix/);
+  }
+});
+
 test("open findings remain prominent and cannot use a clean headline", async () => {
   const { CONFORMANCE_SKILL } = await import("./src/lib/agentic-sdlc/review-policy.ts");
   for (const prompt of [CONFORMANCE_SKILL, reviewSystem("example/repository"), reviewPrompt("example/repository", "task")]) {
