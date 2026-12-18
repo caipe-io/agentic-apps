@@ -6,17 +6,26 @@
  * Each row: { resourceId, name, profile, region, typeLabel, instanceType, state, monthly, ownerEmail,
  *             inPlan (running Non-essential instance), ownerReply, priority }.
  * A row in the shutdown plan asks OK to stop / Keep online; any other row asks the owner to review it.
+ * options.intro, when set, replaces the default explanation above the plan rows (operator wording,
+ * e.g. why and when instances stop); it should tell owners to use Keep online and give a reason.
  */
 export function ownerMessages(rows, options) {
-  const { title, stopDate, resumeDate, dashboardUrl, accountLabels, sender, maxRows = 25, onlyAwaiting = false } = options || {};
+  const { title, stopDate, resumeDate, intro, dashboardUrl, accountLabels, maxRows = 25, onlyAwaiting = false } = options || {};
   const text = (value, max) => {
     const clean = String(value ?? "").normalize("NFKC").replace(/[^\p{L}\p{N} ._:/()@+-]/gu, " ").replace(/\s+/g, " ").trim();
     return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
   };
+  // Operator wording: plain sentences only, so it cannot add links, emphasis or mentions.
+  const introText = String(intro ?? "").normalize("NFKC").replace(/[\u0000-\u001f\u007f[\]()<>*_`#|\\~]/g, " ").replace(/\s+/g, " ").trim().slice(0, 600);
   const base = dashboardUrl ? String(dashboardUrl).replace(/[?#].*$/, "") : "";
   const replyUrl = (ids, choice) => base + "#view=shutdown&respond=" + ids.join(",") + (choice ? "&choice=" + choice : "");
   const openUrl = (id) => base + "?q=" + encodeURIComponent(id);
   const date = (iso) => new Date(iso + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  const PRIORITY = { critical: "Critical", essential: "Essential", "non-essential": "Non-essential" };
+  // During a shutdown, a running instance outside the plan says why it stays online.
+  const shutdownNote = (row) => !stopDate || !/^i-/.test(row.resourceId) || row.state !== "running" ? ""
+    : (row.priority ? " · " + (PRIORITY[row.priority] || text(row.priority, 20)) : " · no priority") +
+      (row.ownerReply && row.ownerReply.decision === "keep" ? " · you chose Keep online" : "") + " · stays online";
   const money = (value) => typeof value === "number" && value > 0 ? "$" + Math.round(value).toLocaleString("en-US") + "/mo" : "";
   const describe = (row) => (row.name ? text(row.name, 60) + " (" + row.resourceId + ")" : row.resourceId) +
     " · " + text((accountLabels && accountLabels[row.profile]) || row.profile, 40) + " · " + row.region +
@@ -38,10 +47,10 @@ export function ownerMessages(rows, options) {
       lines.push(
         "**" + label + ": please confirm " + plan.length + " EC2 instance" + (plan.length === 1 ? "" : "s") + " slated to stop" + (stopDate ? " by " + date(stopDate) : "") + "**",
         "",
-        "You are listed as the owner of these running instances labeled Non-essential. To cut security alert noise and cost while they are not in use, we plan to stop them" + (stopDate ? " by " + date(stopDate) : "") + ". Disks are kept, and they can be started again" + (resumeDate ? " after " + date(resumeDate) : " later") + ".",
+        introText || "You are listed as the owner of these running instances labeled Non-essential. To cut security alert noise and cost while they are not in use, we plan to stop them" + (stopDate ? " by " + date(stopDate) : "") + ". Disks are kept, and they can be started again" + (resumeDate ? " after " + date(resumeDate) : " later") + ".",
         "",
       );
-      if (base) lines.push("Please answer for each one: **OK to stop**, or **Keep online** if you would like to keep it online during the break.", "");
+      if (base && !introText) lines.push("Please answer for each one: **OK to stop**, or **Keep online** if you would like to keep it online during the break.", "");
       for (const row of shown) lines.push("- " + describe(row) + (base ? " · [OK to stop](" + replyUrl([row.resourceId], "stop") + ") · [Keep online](" + replyUrl([row.resourceId], "keep") + ")" : ""));
       if (plan.length > maxRows) lines.push("- …and " + (plan.length - maxRows) + " more in the dashboard");
       if (base && shown.length > 1) lines.push("", "[Review and answer all " + shown.length + "](" + replyUrl(shown.map((row) => row.resourceId)) + ")");
@@ -52,13 +61,14 @@ export function ownerMessages(rows, options) {
       lines.push(
         "**Please review " + review.length + " AWS resource" + (review.length === 1 ? "" : "s") + " you own**",
         "",
-        "You are listed as the owner. Please check that each one is still needed and that its priority is right" + (base ? "; open it in the AWS Resource Dashboard to change it." : "."),
+        (stopDate && review.some((row) => shutdownNote(row))
+          ? "You are listed as the owner. For the " + label + (stopDate ? " (by " + date(stopDate) + ")" : "") + ", only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve. If one can be stopped, or is no longer needed, ask a dashboard admin to relabel it Non-essential."
+          : "You are listed as the owner. Please check that each one is still needed and that its priority is right" + (base ? "; open it in the AWS Resource Dashboard to change it." : ".")),
         "",
       );
-      for (const row of shown) lines.push("- " + describe(row) + (row.state ? " · " + text(row.state, 20) : "") + (money(row.monthly) ? " · " + money(row.monthly) : "") + (base ? " · [Open](" + openUrl(row.resourceId) + ")" : ""));
+      for (const row of shown) lines.push("- " + describe(row) + (row.state ? " · " + text(row.state, 20) : "") + shutdownNote(row) + (money(row.monthly) ? " · " + money(row.monthly) : "") + (base ? " · [Open](" + openUrl(row.resourceId) + ")" : ""));
       if (review.length > maxRows) lines.push("- …and " + (review.length - maxRows) + " more in the dashboard");
     }
-    lines.push("", sender ? "Questions? Reply to " + sender + "." : base ? "Questions? Open the AWS Resource Dashboard." : "");
     return { email, owner: owned.find((row) => row.owner)?.owner || null, rows: owned, plan, review, markdown: lines.filter((line, index, all) => !(line === "" && all[index - 1] === "")).join("\n").trim() };
   });
   return { notices, missing, answered };

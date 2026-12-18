@@ -399,8 +399,8 @@ async function sendOwnerNotice(input, identity, response) {
   if (!rows.length) { sendJson(response, 400, { success: false, error: "None of these resources can go in a notice to " + request.email + ".", data: { results } }); return; }
   const accountLabels = Object.fromEntries(configuration.accounts.map((account) => [account.profile, account.label || account.profile]));
   const [notice] = ownerMessages(rows, {
-    title: shutdownSettings.title, stopDate: shutdownSettings.stopDate, resumeDate: shutdownSettings.resumeDate,
-    dashboardUrl, accountLabels, sender: normalizeOwnerEmail(identity?.email),
+    title: shutdownSettings.title, stopDate: shutdownSettings.stopDate, resumeDate: shutdownSettings.resumeDate, intro: shutdownSettings.noticeText,
+    dashboardUrl, accountLabels,
   }).notices;
   try {
     await sendWebexDirectMessage(webexBot, { toPersonEmail: request.email, markdown: notice.markdown });

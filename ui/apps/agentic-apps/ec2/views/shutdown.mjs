@@ -153,7 +153,9 @@ export function ec2ShutdownConfiguration(env) {
   const resumeDate = date("EC2_SHUTDOWN_RESUME_DATE");
   if (stopDate && resumeDate && resumeDate <= stopDate) throw new Error("EC2_SHUTDOWN_RESUME_DATE must be after EC2_SHUTDOWN_STOP_DATE.");
   const title = String(env.EC2_SHUTDOWN_TITLE || "").trim().slice(0, 60) || "Shutdown plan";
-  return { title, stopDate, resumeDate };
+  // Owner notice wording above the plan rows; empty keeps the built-in explanation.
+  const noticeText = String(env.EC2_SHUTDOWN_NOTICE_TEXT || "").replace(/\s+/g, " ").trim().slice(0, 600) || null;
+  return { title, stopDate, resumeDate, noticeText };
 }
 
 export const shutdownView = {
