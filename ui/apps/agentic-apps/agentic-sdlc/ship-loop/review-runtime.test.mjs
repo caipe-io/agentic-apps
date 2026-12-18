@@ -391,3 +391,168 @@ test("keeps a supplied behavior table and rollout alert once, with concise incre
   assert.equal(f.comments.length, 1);
   assert.equal(f.reviews[1].comments.length, 1);
 });
+
+function docsFixture() {
+  const f = fixture();
+  f.files.splice(0, f.files.length, {
+    ...file("docs/example.md", "1"), additions: 1, deletions: 1,
+  });
+  f.pr.base.ref = f.pr.base.repo.default_branch = "main";
+  f.pr.head.repo = { id: 10 };
+  f.pr.user = { id: 40 };
+  f.ctx.approvalPilot = { checks: [{ name: "Docs build", appId: 14 }] };
+  const protection = {
+    required_pull_request_reviews: { dismiss_stale_reviews: true },
+    required_status_checks: {
+      contexts: ["Link check"],
+      checks: [{ context: "Link check", app_id: 14 }],
+    },
+  };
+  const rules = [{
+    type: "required_status_checks",
+    parameters: { required_status_checks: [{ context: "Runbook check", integration_id: 22 }] },
+  }];
+  const check = (name, app) => ({
+    name, app: { id: app }, head_sha: f.scope.head, status: "completed", conclusion: "success",
+  });
+  const checks = [check("Docs build", 14), check("Link check", 14), check("Runbook check", 22)];
+  const statuses = [];
+  f.client.repos.getBranchProtection = async () => ({ data: protection });
+  f.client.repos.getBranchRules = rules;
+  f.client.repos.getCombinedStatusForRef = async () => ({
+    data: { sha: f.scope.head, total_count: statuses.length, statuses },
+  });
+  f.client.checks = { listForRef: async ({ ref }) => {
+    assert.equal(ref, f.scope.head);
+    return { data: { total_count: checks.length, check_runs: checks } };
+  } };
+  const entry = { path: "docs/example.md", mode: "100644", type: "blob", sha: "1" };
+  const before = { truncated: false, tree: [{ ...entry, sha: "previous" }] };
+  const after = { truncated: false, tree: [{ ...entry }] };
+  const comparison = {
+    merge_base_commit: { commit: { tree: { sha: "before" } } },
+    files: structuredClone(f.files),
+  };
+  f.client.repos.compareCommitsWithBasehead = async ({ basehead }) => {
+    assert.equal(basehead, f.pr.base.sha + "..." + f.scope.head);
+    return { data: comparison };
+  };
+  f.client.git = {
+    getCommit: async ({ commit_sha }) => ({ data: { sha: commit_sha, tree: { sha: "after" } } }),
+    getTree: async ({ tree_sha }) => ({ data: tree_sha === "before" ? before : after }),
+  };
+  const create = f.client.pulls.createReview;
+  const events = [];
+  f.client.pulls.createReview = async input => {
+    events.push(input.event);
+    const result = await create({ ...input, event: "COMMENT" });
+    if (input.event === "APPROVE") result.data.state = "APPROVED";
+    return result;
+  };
+  return { ...f, protection, rules, checks, statuses, events, before, after, comparison };
+}
+
+test("an opted-in docs review approves only after GitHub confirms the checks on the reviewed commit", async () => {
+  const f = docsFixture();
+  await f.submit();
+  assert.deepEqual(f.events, ["APPROVE"]);
+  assert.equal(f.reviews[0].commit_id, f.scope.head);
+  assert.match(f.reviews[0].body, /Approved · docs-only pilot/);
+  assert.equal((await f.submit()).status, "quiet");
+  assert.deepEqual(f.events, ["APPROVE"]);
+  f.reviews[0].state = "DISMISSED";
+  assert.equal((await f.submit()).status, "quiet");
+});
+
+test("a current-head re-review may approve when the checks later succeed", async () => {
+  const f = docsFixture();
+  f.checks[0].status = "in_progress";
+  await f.submit({ verification: "incomplete" });
+  f.checks[0].status = "completed";
+  await f.submit();
+  assert.deepEqual(f.events, ["COMMENT", "APPROVE"]);
+  assert.equal(f.comments.length, 1);
+});
+
+test("approval remains off without complete evidence or when any boundary fails", async t => {
+  for (const [name, vary, report] of [
+    ["missing opt-in", f => delete f.ctx.approvalPilot],
+    ["missing stale dismissal", f => { f.protection.required_pull_request_reviews.dismiss_stale_reviews = false; }],
+    ["missing ruleset check", f => f.checks.pop()],
+    ["unsupported required security scan rule", f => f.rules.push({ type: "code_scanning" })],
+    ["wrong check publisher", f => { f.checks[0].app.id = 55; }],
+    ["wrong check SHA", f => { f.checks[0].head_sha = "c".repeat(40); }],
+    ["skipped check", f => { f.checks[0].conclusion = "skipped"; }],
+    ["failed legacy status with the same name", f => f.statuses.push({ context: "Link check", state: "failure" })],
+    ["incomplete evidence", () => {}, { verification: "incomplete" }],
+    ["finding", () => {}, { findings: [{ ...finding, anchor: undefined }] }],
+    ["latest reviewer requested changes", f => f.reviews.push({
+      user: { id: 22 }, state: "CHANGES_REQUESTED", commit_id: f.scope.head,
+    })],
+    ["fork", f => { f.pr.head.repo.id = 22; }],
+    ["non-default base", f => { f.pr.base.ref = "preview"; }],
+    ["own PR", f => { f.pr.user.id = f.ctx.userId; }],
+    ["mixed files", f => f.files.push(file("src/example.ts", "2"))],
+    ["renamed docs", f => { f.files[0].previous_filename = "src/example.ts"; }],
+    ["tool instructions", f => { f.files[0].filename = "docs/AGENTS.md"; }],
+    ["truncated patch", f => { f.files[0].additions = 2; }],
+    ["Markdown symlink at the head", f => { f.after.tree[0].mode = "120000"; }],
+    ["Markdown symlink at the merge base", f => { f.before.tree[0].mode = "120000"; }],
+    ["executable Markdown", f => { f.after.tree[0].mode = "100755"; }],
+    ["truncated Git tree", f => { f.after.truncated = true; }],
+    ["file comparison differs from the reviewed patch", f => { f.comparison.files[0].patch += "\n+unexpected"; }],
+    ["rules lookup fails", f => { f.client.paginate = async method => {
+      if (method === f.rules) throw new Error("Permission denied");
+      return structuredClone(method);
+    }; }],
+  ]) {
+    await t.test(name, async () => {
+      const f = docsFixture();
+      vary(f);
+      await f.submit(report);
+      assert.deepEqual(f.events, ["COMMENT"]);
+    });
+  }
+});
+
+test("a required check regression between planning publication and submitting blocks approval", async () => {
+  const f = docsFixture();
+  const original = f.client.checks.listForRef;
+  let calls = 0;
+  f.client.checks.listForRef = async input => {
+    if (++calls === 2) f.checks[0].conclusion = "failure";
+    return original(input);
+  };
+  await assert.rejects(f.submit(), /Required checks or approval protection changed/);
+  assert.deepEqual(f.events, []);
+  await f.submit();
+  assert.deepEqual(f.events, ["COMMENT"]);
+});
+
+test("a head change during approval verification prevents a stale approval", async () => {
+  const f = docsFixture();
+  const original = f.client.checks.listForRef;
+  let calls = 0;
+  f.client.checks.listForRef = async input => {
+    const result = await original(input);
+    if (++calls === 2) f.pr.head.sha = "c".repeat(40);
+    return result;
+  };
+  await assert.rejects(f.submit(), /Pull request changed/);
+  assert.deepEqual(f.events, []);
+});
+
+test("an uncertain approval write is recovered without submitting a duplicate", async () => {
+  const f = docsFixture();
+  const post = f.client.pulls.createReview;
+  f.client.pulls.createReview = async input => {
+    await post(input);
+    throw new Error("Lost response");
+  };
+  await assert.rejects(f.submit(), /Lost response/);
+  const recoveredPlan = await f.plan();
+  assert.equal(recoveredPlan.recover, true);
+  await runReview(f.ctx, reviewSubmission.parse({ ...f.scope, plan: recoveredPlan.plan }));
+  assert.deepEqual(f.events, ["APPROVE"]);
+  assert.equal(f.comments.length, 1);
+});

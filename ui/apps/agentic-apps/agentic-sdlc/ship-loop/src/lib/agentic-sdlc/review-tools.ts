@@ -4,6 +4,7 @@ import { getCollection } from "@/lib/mongodb";
 import { reviewBindings } from "./review-bindings";
 import { getAgenticSdlcReposCollection } from "./mongo-collections";
 import { repositoryContext } from "./review-setup";
+import { docsApprovalPilot } from "./review-approval.mjs";
 import { reviewWorkspaceLink } from "./review-policy";
 import {
   ReviewConflict, reviewScope, reviewSubmission, runReview, type ReviewState,
@@ -38,6 +39,7 @@ async function invoke(req: Request, input: z.infer<typeof reviewScope> | z.infer
       states: await getCollection<ReviewState>("sdlc_pr_review_state"),
       bindingKey: binding.binding_key, repoId: filter.repo_id, userId: user.id,
       checkBinding,
+      approvalPilot: docsApprovalPilot(meta.full_name, user.login, process.env.AGENTIC_SDLC_DOCS_APPROVAL_PILOT),
       footer: (reviewKey) => reviewWorkspaceLink(
         process.env.AGENTIC_SDLC_REVIEW_WORKSPACE_URL, meta.full_name, { number, reviewKey },
       ),
@@ -56,7 +58,7 @@ export function registerReviewTools(server: McpServer, req: Request) {
     inputSchema: reviewScope, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   }, input => invoke(req, input));
   server.registerTool("sdlc_submit_review", {
-    description: "Record completed inspection, submit qualifying COMMENT feedback and maintain the owned walkthrough. Omit report only to reconcile a pending write.",
+    description: "Record completed inspection and submit qualifying feedback. A deployment-approved docs pilot may approve when the runtime verifies current checks. Omit report only to reconcile a pending write.",
     inputSchema: reviewSubmission, annotations: { readOnlyHint: false, destructiveHint: true },
   }, input => invoke(req, input));
 }

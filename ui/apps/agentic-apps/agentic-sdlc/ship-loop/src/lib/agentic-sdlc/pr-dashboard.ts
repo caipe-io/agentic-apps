@@ -3,6 +3,7 @@ import {
   findingSkillReport,
   stripSkillMetadata,
 } from "./review-skills.mjs";
+import { docsApprovalMarker } from "./review-approval.mjs";
 import { reviewWriteKey } from "./review-target.mjs";
 import { reviewBindings } from "./review-bindings";
 import { Octokit } from "@octokit/rest";
@@ -186,11 +187,16 @@ export async function getPrDashboard(
                 trustedTasks.has(marker[1]),
             );
           };
+          const isPilotApproval = (r: (typeof reviews)[number]) => {
+            const marker = taskMarker(r);
+            return Boolean(marker && ["APPROVED", "DISMISSED"].includes(r.state) &&
+              r.body?.includes(docsApprovalMarker(marker[1], marker[2])));
+          };
           const skillContext = (r: (typeof reviews)[number] | undefined) => ({
             trusted: Boolean(
               r &&
                 isTrustedAgent(r) &&
-                r.state === "COMMENTED" &&
+                (r.state === "COMMENTED" || (r.state === "APPROVED" && isPilotApproval(r))) &&
                 ((r.body || "").match(/<!-- caipe-pr-review:task=/g) || [])
                   .length === 1,
             ),
@@ -371,6 +377,7 @@ export async function getPrDashboard(
                 const marker = taskMarker(r);
                 const visibleBody = stripSkillMetadata(r.body || "")
                     .replace(/<!-- sdlc-write:[a-f0-9-]+ -->/g, "")
+                    .replace(/<!-- caipe-pr-approval:v1;task=[a-zA-Z0-9_-]+;head=[a-f0-9]{40} -->/g, "")
                     .replace(/^🔎 \[Open in Agentic SDLC\]\(<https:\/\/[^>\n]+>\)$/gm, "")
                     .replace(
                       /<!-- caipe-pr-(?:review:task=[a-zA-Z0-9_-]+;head=[a-f0-9]{40}|verdict:v1;task=[a-zA-Z0-9_-]+;head=[a-f0-9]{40};result=(?:no_findings|findings|incomplete)) -->/g,
@@ -385,7 +392,9 @@ export async function getPrDashboard(
                   state: r.state,
                   head_sha: r.commit_id || "",
                   current_head: r.commit_id === pr.head.sha,
-                  review_key: skillContext(r).trusted ? reviewWriteKey(r.body || "") : null,
+                  review_key: skillContext(r).trusted ||
+                    (r.state === "DISMISSED" && isTrustedAgent(r) && isPilotApproval(r))
+                    ? reviewWriteKey(r.body || "") : null,
                   url: r.html_url,
                   task_id: marker?.[1] || null,
                   body: visibleBody.slice(0, 6000),

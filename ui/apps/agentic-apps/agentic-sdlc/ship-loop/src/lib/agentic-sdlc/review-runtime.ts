@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Octokit } from "@octokit/rest";
 import type { Collection } from "mongodb";
 import { z } from "zod";
+import { docsApprovalChecks, docsApprovalFiles, docsApprovalMarker, docsOnly, type ApprovalPilot } from "./review-approval.mjs";
 import { REVIEW_SKILL_CATALOG } from "./review-skills.mjs";
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
@@ -59,6 +60,7 @@ type Pending = {
   next: Completed;
   walkthrough: string;
   reviewDigest: string;
+  event?: "COMMENT" | "APPROVE";
 };
 export type ReviewState = {
   _id: string;
@@ -77,6 +79,7 @@ export type ReviewContext = {
   userId: number;
   checkBinding: () => Promise<void>;
   footer: (reviewKey: string) => string;
+  approvalPilot?: ApprovalPilot;
 };
 
 export class ReviewConflict extends Error {}
@@ -153,7 +156,10 @@ function walkthroughBody(marker: string, summary: string, files: File[]) {
   ].filter(Boolean).join("\n\n");
 }
 
-function reviewBody(scope: Scope, report: Report, next: Completed, fresh: Report["findings"], footer: string) {
+function reviewBody(
+  scope: Scope, report: Report, next: Completed,
+  fresh: Report["findings"], footer: string, approved: boolean,
+) {
   const { head, task } = scope;
   const open = next.open.length - fresh.length;
   const headline = [
@@ -172,7 +178,8 @@ function reviewBody(scope: Scope, report: Report, next: Completed, fresh: Report
     methods.length && "### 🧠 Review methods\n\n" + methods.join("\n"),
   ].filter(Boolean).join("\n\n");
   return [
-    `## ${status} ${headline}`,
+    approved ? "## ✅ Approved · docs-only pilot" : `## ${status} ${headline}`,
+    approved && "The required checks passed on the reviewed commit.",
     next.verdict === "findings" && report.verification === "incomplete" && "> 🟡 Verification incomplete",
     report.change && "### 🔄 What changed\n\n" + report.change,
     ...fresh.filter(f => !f.anchor).map(f => "### 🆕 " + f.title + "\n\n" + f.body),
@@ -181,6 +188,7 @@ function reviewBody(scope: Scope, report: Report, next: Completed, fresh: Report
     `<!-- caipe-pr-review:task=${task};head=${head} -->`,
     `<!-- caipe-pr-verdict:v1;task=${task};head=${head};result=${next.verdict} -->`,
     `<!-- caipe-pr-skills:v1 ${JSON.stringify({ task, head, used: report.used })} -->`,
+    approved && docsApprovalMarker(task, head),
     footer,
   ].filter(Boolean).join("\n\n");
 }
@@ -260,7 +268,10 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
   const pr = await currentPull();
   const reviews = await client.paginate(client.pulls.listReviews, { ...pull, per_page: 100 });
   const own = reviews.filter(r => r.user?.id === userId);
-  const trusted = own.filter(r => r.state === "COMMENTED" && r.commit_id &&
+  const trusted = own.filter(r => r.commit_id &&
+    (r.state === "COMMENTED" ||
+      (["APPROVED", "DISMISSED"].includes(r.state) &&
+        r.body?.includes(docsApprovalMarker(task, r.commit_id)))) &&
     (r.body?.match(/<!-- caipe-pr-review:task=/g) ?? []).length === 1 &&
     r.body?.includes(`<!-- caipe-pr-review:task=${task};head=${r.commit_id} -->`));
   const latest = trusted.at(-1);
@@ -277,8 +288,16 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
       digest: digest([f.sha, f.status, f.previous_filename, f.patch]),
     })).sort((a, b) => a.path.localeCompare(b.path)),
   };
-  const delta = selectReviewFiles(previous?.snapshot, snapshot);
-  const plan = digest([id, state.revision, snapshot, latest?.id, ctx.userId]);
+  const incremental = selectReviewFiles(previous?.snapshot, snapshot);
+  const pilot = ctx.approvalPilot;
+  const eligibleDocs = pilot && pr.base.ref === pr.base.repo.default_branch &&
+    pr.head.repo?.id === pr.base.repo.id && !!pr.user?.id && pr.user.id !== userId && docsOnly(files);
+  // An approval requires current inspection of every changed document, even
+  // when this repository already has an incremental review baseline.
+  const delta = eligibleDocs
+    ? { mode: "full", paths: snapshot.files.map(f => f.path), removed: incremental.removed }
+    : incremental;
+  const plan = digest([id, state.revision, snapshot, latest?.id, ctx.userId, !!eligibleDocs]);
   await currentPull(snapshot.base);
   if (!submission) {
     const patches = [];
@@ -374,6 +393,7 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
   if (state.pending) {
     const pending = state.pending;
     const found = trusted.filter(r => r.commit_id === pending.next.snapshot.head &&
+      (pending.event === "APPROVE" ? ["APPROVED", "DISMISSED"].includes(r.state) : r.state === "COMMENTED") &&
       digest(r.body) === pending.reviewDigest);
     requireReview(found.length === 1, "Review write uncertain. Inspect GitHub before retrying.");
     const review = found[0];
@@ -405,13 +425,24 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
     lastChangeDigest: previous?.lastChangeDigest,
   };
   const sameHead = latest?.commit_id === head;
-  const changed = delta.paths.length + delta.removed.length > 0;
+  const changed = incremental.paths.length + incremental.removed.length > 0;
   const first = !latest && !previous?.published;
   const change = !first && !sameHead && changed && report.change &&
     digest(report.change) !== previous?.lastChangeDigest ? report.change : undefined;
   if (change) next.lastChangeDigest = digest(change);
   requireReview(!fixed.size || (changed && !sameHead), "A fix requires a new source delta.");
-  if (!first && !fresh.length && !change && !fixed.size) {
+  const approvalWasPosted = trusted.some(r => r.commit_id === head &&
+    r.body?.includes(docsApprovalMarker(task, head)));
+  const decisions = new Map<number, string>();
+  for (const review of reviews) {
+    if (review.user && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state))
+      decisions.set(review.user.id, review.state);
+  }
+  const approval = Boolean(pilot && eligibleDocs && next.verdict === "no_findings" &&
+    !report.findings.length && !approvalWasPosted && ![...decisions.values()].includes("CHANGES_REQUESTED") &&
+    await docsApprovalChecks(client, { owner, repo, branch: pr.base.ref, head, pilot }) &&
+    await docsApprovalFiles(client, { owner, repo, base: snapshot.base, head, files }));
+  if (!first && !fresh.length && !change && !fixed.size && !approval) {
     await save({ completed: next });
     return { status: "quiet", verdict: next.verdict };
   }
@@ -429,17 +460,29 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
       return { key: f.key, evidence: "[Verified fix](" + prior.url + ") " + f.evidence };
     }),
   };
-  const body = reviewBody(scope, publicReport, next, fresh, ctx.footer(nonce)) + "\n<!-- sdlc-write:" + nonce + " -->";
+  const body = reviewBody(scope, publicReport, next, fresh, ctx.footer(nonce), approval) + "\n<!-- sdlc-write:" + nonce + " -->";
   const comments = inlineComments(scope, report, fresh, files);
   requireReview(Buffer.byteLength(body) < 65000, "Review summary is too large.");
   const pending: Pending = {
     stage: "review", next, reviewDigest: digest(body),
+    event: approval ? "APPROVE" : "COMMENT",
     walkthrough: existing?.body && !publicReport.change && !fixed.size ? existing.body : walkthroughBody(marker, report.walkthrough, files),
   };
   await currentPull(snapshot.base);
   await save({ pending });
+  if (approval && pilot) {
+    try {
+      requireReview(await docsApprovalChecks(client, { owner, repo, branch: pr.base.ref, head, pilot }),
+        "Required checks or approval protection changed. Refresh the plan.");
+      await currentPull(snapshot.base);
+    } catch (error) {
+      // There has been no GitHub write yet.
+      await save({ pending: undefined });
+      throw error;
+    }
+  }
   const { data: review } = await client.pulls.createReview({
-    ...pull, commit_id: head, event: "COMMENT", body, comments,
+    ...pull, commit_id: head, event: pending.event, body, comments,
   }).catch(async error => {
     // A definitive validation rejection created no review. A lost response
     // or server error must retain the fence until positive readback.
@@ -447,7 +490,7 @@ export async function runReview(ctx: ReviewContext, submission?: z.infer<typeof 
       await save({ pending: undefined });
     throw error;
   });
-  requireReview(review.user?.id === userId && review.state === "COMMENTED" &&
+  requireReview(review.user?.id === userId && review.state === (approval ? "APPROVED" : "COMMENTED") &&
     review.commit_id === head && digest(review.body) === pending.reviewDigest, "Review readback failed.");
   next.published = { head, id: review.id, url: review.html_url };
   for (const f of next.open) if (!f.url) f.url = review.html_url;
