@@ -10,7 +10,7 @@ import { gpuView } from "./views/gpu.mjs";
 import { investigationsView } from "./views/investigations.mjs";
 import { shutdownView } from "./views/shutdown.mjs";
 import { dashboardSearch, LEGACY_TABS, readDashboardLocation, readQueryFields, writeQueryFields } from "./url-state.mjs";
-import { workspaceView } from "./views/workspace.mjs";
+import { resourceScopes, workspaceView } from "./views/workspace.mjs";
 import { ownerMessages, reviewNotices } from "./notices.mjs";
 
 /** Dashboard modules, in order. Each is a module that follows views/CONTRACT.md. */
@@ -41,10 +41,18 @@ const SPARK = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M1
 /** Search-first landing page: live fleet scan, waste recommendations, agent labeling and instance power. */
 export function renderCommandCenter({ basePath, appPath, compact, configuration }) {
   const views = DASHBOARD_VIEWS.filter((view) => view.id !== "explorer" || configuration.resourceExplorer);
-  const tabs = [`<button type="button" role="tab" id="tab-workspace" data-view="workspace" aria-controls="view-workspace" aria-selected="true">${workspaceView.label}</button>`,
-    `<button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="false" tabindex="-1">Overview</button>`,
-    ...views.filter((view) => view !== workspaceView).map((view) => `<button type="button" role="tab" id="tab-${view.id}" data-view="${view.id}" aria-controls="view-${view.id}" aria-selected="false" tabindex="-1">${view.label}<span class="tabcount" id="tabcount-${view.id}" hidden></span></button>`)].join("");
-  const panels = views.map((view) => `<section class="viewpanel" id="view-${view.id}" role="tabpanel" aria-labelledby="tab-${view.id}" tabindex="0"${view === workspaceView ? "" : " hidden"}>${view.markup}</section>`).join("");
+  const item = (view, label, scope, layout) => {
+    const href = scope && scope !== "mine" ? "?view=workspace&amp;scope=" + scope + (layout ? "&amp;layout=" + layout : "") : "?view=" + view;
+    const id = layout ? "nav-shutdown-board" : scope && scope !== "mine" ? "nav-" + scope : "tab-" + view;
+    return `<li><a id="${id}" href="${href}" data-view="${view}"${scope ? ` data-scope="${scope}"` : ""}${layout ? ` data-workspace-layout="${layout}"` : ""}
+      ${scope === "mine" ? 'aria-current="page"' : ""}><span class="nav-label">${label}</span>${view === "shutdown" ? '<span class="tabcount" id="tabcount-shutdown" hidden></span>' : ""}</a></li>`;
+  };
+  const group = (title, items) => `<div class="nav-group"><p>${title}</p><ul>${items.join("")}</ul></div>`;
+  const sidebar = group("Resources", resourceScopes.map(([id, label]) => item("workspace", label, id))) +
+    group("Operations", [item("workspace", "Shutdown board", "non-essential", "board"), item("shutdown", "Shutdown plan"), item("investigations", "Investigations")]) +
+    group("Insights", [item("overview", "Fleet overview"), item("costs", "Costs &amp; analytics"), item("gpu", "GPU"),
+      ...(configuration.resourceExplorer ? [item("explorer", "Resource Explorer")] : [])]);
+  const panels = views.map((view) => `<section class="viewpanel" id="view-${view.id}" data-view-panel aria-labelledby="${view.id === "workspace" ? "workspace-title" : "tab-" + view.id}" tabindex="-1"${view === workspaceView ? "" : " hidden"}>${view.markup}</section>`).join("");
   const viewStyles = views.map((view) => view.styles).join("\n");
   const config = JSON.stringify({ basePath, appPath, compact, configuration }).replaceAll("<", "\\u003c");
   const lifecycleOptions = Object.entries(EC2_LIFECYCLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
@@ -57,10 +65,16 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   <p class="scan small" id="scan" role="status"></p>
   <button type="button" class="ghost small" id="notify-webex" hidden title="Message the owners of what is on screen, or of the selected resources">${CHAT}Notify on Webex</button>
 </div></header>
-<nav class="viewtabs" aria-label="Dashboard views"><div class="wrap" role="tablist" id="viewtabs" aria-label="Dashboard views">${tabs}</div></nav>
-<main class="wrap">
+<div class="dashboard-layout">
+<nav class="dashboard-nav" id="dashboard-nav" aria-label="Dashboard">
+  <button type="button" id="dashboard-nav-toggle" aria-expanded="false" aria-controls="dashboard-nav-links">
+    <span>Navigate</span><strong id="dashboard-nav-location">My Resources</strong>
+  </button>
+  <div id="dashboard-nav-links">${sidebar}</div>
+</nav>
+<main class="dashboard-main">
 <p class="banner" id="banner" role="alert" hidden></p>
-<section id="view-overview" role="tabpanel" aria-labelledby="tab-overview" hidden>
+<section id="view-overview" data-view-panel aria-labelledby="tab-overview" tabindex="-1" hidden>
   <section class="hero" aria-labelledby="hero-title">
     <h1 id="hero-title">Find any AWS resource. <span>Let agents do the labeling and cleanup.</span></h1>
     <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
@@ -145,7 +159,7 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   </div>
 </section>
 ${panels}
-</main>
+</main></div>
 ${renderMicrofrontendClient("ec2")}
 </div>
 <footer id="dashboard-status" hidden></footer>
@@ -937,7 +951,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function preserveEditor(renderChanges) {
     const active = document.activeElement;
     const key = active?.dataset.editKey;
-    const panel = active?.closest("[role=tabpanel]");
+    const panel = active?.closest("[data-view-panel]");
     const region = active?.closest("[data-editor-region]") || panel;
     renderChanges();
     if (key && !active.isConnected && region && !panel?.hidden) {
@@ -1242,7 +1256,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       const result = await post("/api/power-request", { kind: "confirm", requestId: approval.requestId, confirmation: $("power-confirm").value.trim() }, "AWS did not accept the request.");
       activity("You", (action === "stop" ? "stopped " : "started ") + (resource.name || resource.resourceId) + " (" + result.status + ").");
       resource.state = action === "stop" ? "stopping" : "pending";
-      render();
+      refreshLabels();
       $("power-status").textContent = "AWS accepted the request. Waiting for the instance to reach " + result.targetState + "…";
       if (lifecycle) await saveLabels([{ ...itemFor(resource), lifecycle }]);
       const deadline = Date.now() + 180_000;
@@ -1251,7 +1265,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         await new Promise((resolve) => setTimeout(resolve, 5000));
         try {
           live = await post("/api/power-request", { kind: "status", profile: resource.profile, accountId: resource.accountId, region: resource.region, instanceId: resource.resourceId }, "Live status is unavailable.");
-          resource.state = live.state; render();
+          if (resource.state !== live.state) { resource.state = live.state; refreshLabels(); }
           $("power-status").textContent = "Live state: " + live.state + ".";
           if (live.state === result.targetState) break;
         } catch (error) { $("power-status").textContent = error.message; }
@@ -1261,7 +1275,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         $("power-dialog").close();
         toast((resource.name || resource.resourceId) + " is " + live.state + ".", action === "stop" ? { label: "Start again", run: () => openPower(resource, "resume") } : null);
         if (action === "stop") { resource.findings = resource.findings.filter((finding) => finding.kind !== "idle" && finding.kind !== "oversized"); resource.savings = resource.findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0); resource.monthly = 0; }
-        render();
+        refreshLabels();
       } else $("power-status").textContent = "The instance has not reached " + result.targetState + " yet. Check again from the table in a minute.";
     } catch (error) {
       power.working = false; $("power-cancel").disabled = false;
@@ -1296,7 +1310,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     clearTimeout(urlTimer);
     if (!restoring && navigation) navigation.commit(currentSearch(), mode);
   }
-  function scheduleUrl() { clearTimeout(urlTimer); urlTimer = setTimeout(() => commitUrl("replace"), 300); }
+  function scheduleUrl() { syncNavigation(); clearTimeout(urlTimer); urlTimer = setTimeout(() => commitUrl("replace"), 300); }
   function restoreLocation() {
     if (!URL_STATE) return;
     const parsed = URL_STATE.readLocation(location.search, location.hash, URL_STATE.legacyTabs);
@@ -1304,16 +1318,18 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     try {
       if (parsed.overviewQuery !== null && parsed.overviewQuery !== state.query) applyQuery(parsed.overviewQuery.slice(0, 200));
       // Filters go in before the tab shows, so a tab that loads on show loads them once.
-      const binding = views.get(parsed.view)?.query;
-      if (binding) {
-        URL_STATE.writeFields((id) => binding.root.querySelector("#" + id), binding.fields, parsed.params, (select, value) => select.append(h("option", { value, text: value })));
-        try { binding.apply(); } catch (error) { console.error("[ec2] view failed to restore its filters", error); }
-      }
+      restoreViewFilters(parsed.view, parsed.params);
       showView(parsed.view);
     } finally { restoring = false; }
     // Older #view= and #q= links move to the query; other fragments, such as owner reply links, stay.
     if (location.hash !== parsed.hash) history.replaceState(null, "", location.pathname + location.search + parsed.hash);
     commitUrl("replace");
+  }
+  function restoreViewFilters(id, params) {
+    const binding = views.get(id)?.query;
+    if (!binding) return;
+    URL_STATE.writeFields((field) => binding.root.querySelector("#" + field), binding.fields, params, (select, value) => select.append(h("option", { value, text: value })));
+    try { binding.apply(); } catch (error) { console.error("[ec2] view failed to restore its filters", error); }
   }
   $("search-form").addEventListener("submit", (event) => { event.preventDefault(); setQuery($("q").value); });
   let inputTimer;
@@ -1339,33 +1355,77 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   if (!("closedBy" in HTMLDialogElement.prototype)) $("detail").addEventListener("click", (event) => { if (event.target === $("detail")) $("detail").close(); });
 
   // ---------- Views ----------
-  const tabs = [...$("viewtabs").querySelectorAll("[role=tab]")];
+  const nav = $("dashboard-nav");
+  const destinations = [...nav.querySelectorAll("a[data-view]")];
+  const toggleNav = $("dashboard-nav-toggle");
+  function syncNavigation() {
+    const scope = $("workspace-scope").value;
+    const layout = $("workspace-layout").value;
+    const isShutdownBoard = activeView === "workspace" && scope === "non-essential" && layout === "board";
+    const active = isShutdownBoard ? $("nav-shutdown-board") : destinations.find((link) => link.dataset.view === activeView &&
+      !link.dataset.workspaceLayout && (!link.dataset.scope || link.dataset.scope === scope));
+    for (const link of destinations) {
+      if (link === active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+      if (link.dataset.scope) {
+        const params = new URLSearchParams({ view: "workspace" });
+        if (link.dataset.scope !== "mine") params.set("scope", link.dataset.scope);
+        if (link.dataset.workspaceLayout) params.set("layout", link.dataset.workspaceLayout);
+        link.setAttribute("href", "?" + params);
+      }
+    }
+    if (active) $("dashboard-nav-location").textContent = active.querySelector(".nav-label").textContent;
+  }
   function showView(id, { focus = false } = {}) {
     if (id !== "overview" && !views.has(id)) id = "overview";
     const changed = activeView !== id;
     activeView = id;
     document.body.dataset.view = id;
-    for (const tab of tabs) {
-      const selected = tab.dataset.view === id;
-      tab.setAttribute("aria-selected", String(selected)); tab.tabIndex = selected ? 0 : -1;
-      if (selected && focus) tab.focus();
-    }
     $("view-overview").hidden = id !== "overview";
     for (const [viewId, view] of views) view.root.hidden = viewId !== id;
-    if (changed) { document.querySelector(".dashboard-scroll").scrollTop = 0; commitUrl("push"); }
-    if (changed) publishContext();
-    if (changed) for (const listener of views.get(id)?.show || []) { try { listener(); } catch (error) { console.error("[ec2] view failed to show", error); } }
+    syncNavigation();
+    if (changed) {
+      commitUrl("push");
+      publishContext();
+      for (const listener of views.get(id)?.show || []) {
+        try { listener(); } catch (error) { console.error("[ec2] view failed to show", error); }
+      }
+    }
+    if (changed || focus) {
+      document.querySelector(".dashboard-scroll").scrollTop = 0;
+      if (!document.body.classList.contains("embedded")) window.scrollTo(0, 0);
+    }
+    if (focus) $("view-" + id).focus({ preventScroll: true });
   }
-  for (const tab of tabs) {
-    tab.addEventListener("click", () => showView(tab.dataset.view));
-    tab.addEventListener("keydown", (event) => {
-      const index = tabs.indexOf(tab);
-      const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
-      if (next === undefined) return;
-      event.preventDefault();
-      showView(tabs[(next + tabs.length) % tabs.length].dataset.view, { focus: true });
-    });
+  function openResourceScope(scope, layout = "table") {
+    commitUrl("replace");
+    const params = new URLSearchParams({ scope, layout });
+    restoreViewFilters("workspace", params);
+    const changingView = activeView !== "workspace";
+    showView("workspace", { focus: true });
+    if (!changingView) commitUrl("push");
   }
+  toggleNav.addEventListener("click", () => {
+    toggleNav.setAttribute("aria-expanded", String(toggleNav.getAttribute("aria-expanded") !== "true"));
+  });
+  nav.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !toggleNav.getClientRects().length || toggleNav.getAttribute("aria-expanded") !== "true") return;
+    event.preventDefault();
+    toggleNav.setAttribute("aria-expanded", "false");
+    toggleNav.focus();
+  });
+  for (const link of destinations) link.addEventListener("click", (event) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !URL_STATE) return;
+    event.preventDefault();
+    toggleNav.setAttribute("aria-expanded", "false");
+    if (link.dataset.scope) {
+      if (link.getAttribute("aria-current") === "page") showView("workspace", { focus: true });
+      else openResourceScope(link.dataset.scope, link.dataset.workspaceLayout);
+    } else {
+      commitUrl("replace");
+      showView(link.dataset.view, { focus: true });
+    }
+  });
   const getJson = async (path) => readJson(await fetch(route(path), { credentials: "same-origin", headers: { accept: "application/json" } }), "The request failed.");
   const postJson = async (path, body) => readJson(await fetch(route(path), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), "The request failed.");
   // Deep links such as #view=shutdown&keep=i-… are read before views start and on every hash change.
@@ -1380,6 +1440,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       root, boot, lib: module.lib, route, h, svg, money, getJson, postJson,
       data: () => state.data, resources: () => state.resources,
       onData: (listener) => { dataListeners.push(listener); }, onShow: (listener) => { entry.show.push(listener); },
+      openResourceScope,
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
@@ -1434,7 +1495,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
     const provide = notifyProviders.get(activeView);
     const keys = provide ? provide() || [] : [];
-    return { keys, scope: (tabs.find((tab) => tab.dataset.view === activeView)?.textContent || activeView).replace(/\d+$/, "").trim() };
+    return { keys, scope: $("dashboard-nav-location").textContent || activeView };
   }
   // Format only the emphasis and link labels produced by ownerMessages. Preview
   // links are inert so a reviewer cannot accidentally answer for an owner.
@@ -1646,12 +1707,34 @@ a{color:var(--accent-ink)}svg.i{width:16px;height:16px;flex:none;fill:none;strok
 .agents{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}.agent-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:3px 9px;border:1px solid var(--line);border-radius:99px;background:var(--surface)}
 .agent-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--good)}.agent-chip[data-busy]{color:var(--accent-ink);border-color:var(--accent)}.agent-chip[data-busy] .dot{background:var(--accent);animation:pulse 1s ease-in-out infinite}
 .scan{display:flex;align-items:center;gap:6px;color:var(--muted)}.scan .pulse{width:8px;height:8px;border-radius:50%;background:var(--accent);animation:pulse 1s infinite}.scan button{padding:2px 8px}
-.viewtabs{position:sticky;top:57px;z-index:4;border-bottom:1px solid var(--line);background:color-mix(in oklab,var(--bg) 88%,transparent);backdrop-filter:blur(10px)}
-.viewtabs [role=tablist]{display:flex;gap:2px;overflow-x:auto;scrollbar-width:thin}
-.viewtabs [role=tab]{display:inline-flex;align-items:center;gap:6px;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:12px 14px;color:var(--muted);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
-.viewtabs [role=tab]:hover{color:var(--text)}
-.viewtabs [role=tab][aria-selected=true]{color:var(--text);border-bottom-color:var(--accent)}
-.viewtabs [role=tab]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.dashboard-layout{display:grid;grid-template-columns:216px minmax(0,1fr);align-items:start;max-width:1720px;margin-inline:auto}
+.dashboard-nav{position:sticky;top:57px;max-height:calc(100dvh - 57px - var(--assistant-space));overflow:auto;scrollbar-width:thin;padding:18px 12px;border-inline-end:1px solid var(--line);background:var(--surface)}
+#dashboard-nav-toggle{display:none}
+.dashboard-nav .nav-group+.nav-group{border-top:1px solid var(--line);margin-top:13px;padding-top:12px}
+.nav-group p{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:0 12px 6px}
+.nav-group ul{display:grid;gap:2px}
+.nav-group a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:33px;padding:5px 10px;border-radius:7px;border-inline-start:2px solid transparent;color:var(--text);font-size:13px;text-decoration:none}
+.nav-group a:hover{background:var(--raised)}
+.nav-group a[aria-current=page]{font-weight:700;border-inline-start-color:var(--accent);background:var(--accent-wash);color:var(--accent-ink)}
+.dashboard-main{min-width:0;padding-inline:clamp(14px,2.2vw,32px)}
+.dashboard-main [data-view-panel]:focus{outline:none}
+@media(max-width:1050px){
+  .dashboard-layout{display:block}
+  .dashboard-nav{position:static;max-height:none;overflow:visible;padding:0;border:0;border-bottom:1px solid var(--line)}
+  #dashboard-nav-toggle{display:flex;justify-content:flex-start;gap:12px;width:100%;min-height:48px;border:0;border-radius:0;padding:9px 16px;background:var(--surface);text-align:start;white-space:normal}
+  #dashboard-nav-toggle span{color:var(--muted);font-size:12px}
+  #dashboard-nav-toggle strong{color:var(--accent-ink)}
+  #dashboard-nav-toggle::after{content:"";inline-size:7px;block-size:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin-inline-start:auto;margin-inline-end:2px}
+  #dashboard-nav-toggle[aria-expanded=true]::after{transform:rotate(225deg)}
+  #dashboard-nav-toggle[aria-expanded=false]+div{display:none}
+  #dashboard-nav-links{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:12px;padding:10px 12px 14px}
+  .dashboard-nav .nav-group+.nav-group{border:0;margin-top:0;padding-top:0}
+  .nav-group a{min-height:38px}
+}
+@media(max-width:550px){
+  #dashboard-nav-links{grid-template-columns:1fr 1fr;gap:12px}
+  .nav-group:first-child{grid-row:span 2}
+}
 .tabcount{min-inline-size:1.5em;padding:0 6px;border-radius:999px;background:var(--accent-wash);color:var(--text);font-size:.75rem;font-variant-numeric:tabular-nums;text-align:center}
 .viewpanel{padding-block:18px 48px}
 .viewpanel:focus-visible{outline:none}
@@ -1709,7 +1792,7 @@ tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody
 .owner-email>span:last-child{overflow:hidden;text-overflow:ellipsis}.owner-email .at{font-weight:700}
 .owner-email[data-missing]{color:var(--muted);background:transparent;border:1px dashed color-mix(in oklab,var(--warn) 60%,var(--surface))}
 body[data-view=workspace] #notify-webex{display:none}
-body[data-view=workspace] .wrap{max-width:1680px;padding-inline:clamp(12px,2vw,30px)}
+
 #notify-list{display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,1.55fr);gap:18px;align-items:start}
 #notify-list h2{font-size:16px}
 #notify-list>div,#notify-list>section{border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
@@ -1759,7 +1842,7 @@ dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh
 .email-edit input[aria-invalid]{border-color:var(--crit)}.email-edit button{justify-self:start;padding:4px 10px}
 .email-edit [role=status]{white-space:normal;overflow-wrap:anywhere;color:var(--text)}.email-edit [role=status]:empty{display:none}
 .owner-cell{min-width:155px;gap:5px}.life{flex-wrap:wrap}select.badge.badge-select{min-height:32px}select[aria-busy=true]{opacity:.65;cursor:progress}
-@media(max-width:760px){.top{position:static}.viewtabs{top:0}.top-inner{gap:6px;padding-block:8px}.agents{display:none}.scan{margin-inline-start:auto}.email-edit input[type=email],#label-form input{font-size:16px}}
+@media(max-width:760px){.top{position:static}.top-inner{gap:6px;padding-block:8px}.agents{display:none}.scan{margin-inline-start:auto}.email-edit input[type=email],#label-form input{font-size:16px}}
 @media(prefers-reduced-motion:no-preference){.sheet[open]{animation:slide-in .22s ease-out}.modal[open]{animation:rise .18s ease-out}}
 @keyframes slide-in{from{translate:40px 0;opacity:.4}}@keyframes rise{from{translate:0 10px;opacity:.6}}@keyframes pulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 .pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.step{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--raised);display:grid;gap:3px}

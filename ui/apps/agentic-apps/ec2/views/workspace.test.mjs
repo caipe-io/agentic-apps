@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { workspaceChanges, workspaceRows, workspaceStatus } from "./workspace.mjs";
+import { shutdownStage, workspaceChanges, workspaceRows, workspaceStatus, workspaceTeams } from "./workspace.mjs";
 
 const ownerEmail = "owner@example.org";
 const primary = { profile: "primary", type: "ec2-instance", ownerEmail, state: "running", priority: "critical" };
@@ -35,4 +35,33 @@ test("bulk classification skips protected instances, read-only resources, non-in
   assert.equal(workspaceStatus({ ...secondary, notice: {} }), "Awaiting reply");
   assert.equal(workspaceStatus({ ...secondary, ownerReply: { decision: "stop" } }), "OK to stop");
   assert.equal(workspaceStatus({ ...secondary, state: "stopped" }), "stopped");
+});
+
+test("shutdown stages follow recorded notice, owner reply and EC2 state", () => {
+  const notified = { ...secondary, notice: { at: "2026-12-19T00:00:00Z" } };
+  const confirmed = { ...notified, ownerReply: { decision: "stop" } };
+  assert.equal(shutdownStage(secondary), "tagged");
+  assert.equal(shutdownStage(notified), "notified");
+  assert.equal(shutdownStage(confirmed), "confirmed");
+  assert.equal(shutdownStage({ ...confirmed, state: "stopping" }), "confirmed");
+  assert.equal(shutdownStage({ ...confirmed, state: "stopped" }), "stopped");
+  assert.equal(shutdownStage({ ...notified, ownerReply: { decision: "keep" } }), null);
+  for (const row of [primary, volume, unknown]) assert.equal(shutdownStage(row), null);
+});
+
+test("Team tag filters match exact normalized values and combine with workspace search", () => {
+  const platform = { ...primary, name: "gateway", tags: [{ key: "Team", value: "Platform" }] };
+  const platformVolume = { ...volume, name: "data", tags: [{ key: "team", value: " platform " }] };
+  const application = { ...secondary, name: "runner", tags: [{ key: "TEAM", value: "Application Engineering" }] };
+  const blank = { ...unknown, tags: [{ key: "Team", value: "  " }, { key: "Owner", value: "Platform" }] };
+  const rows = [platform, platformVolume, application, blank];
+  assert.deepEqual(workspaceTeams(rows), [
+    { key: "application engineering", name: "Application Engineering", count: 1 },
+    { key: "platform", name: "Platform", count: 2 },
+  ]);
+  assert.deepEqual(workspaceRows(rows, { scope: "teams" }), [platform, platformVolume, application]);
+  assert.deepEqual(workspaceRows(rows, { scope: "mine", viewer: ownerEmail, team: "PLATFORM", query: "platform data" }), [platformVolume]);
+  assert.deepEqual(workspaceRows(rows, { scope: "all", query: "application engineering" }), [application]);
+  assert.deepEqual(workspaceRows(rows, { scope: "all", team: "plat" }), []);
+  assert.deepEqual(workspaceRows(rows, { scope: "critical", team: "platform", account: "secondary" }), []);
 });
