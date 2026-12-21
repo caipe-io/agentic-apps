@@ -57,3 +57,11 @@ test("proposes owners, priorities and lifecycles without overwriting stored labe
   assert.equal(proposals.has("i-00000000000000004"), false);
   assert.equal(proposals.get("i-00000000000000002").priority.value, null);
 });
+
+test("owner suggestions never assign EKS nodes from a shared prefix", () => {
+  const instances = [1, 2, 3].map((id) => instance("i-0000000" + id, {
+    name: "example-" + id, ownerExclusion: id === 3 ? "EKS node" : null, tags: id === 3 ? [] : [{ key: "Owner", value: "owner@example.org" }],
+  }));
+  const proposals = proposeLabels({ instances }, ["Owner"]);
+  assert.equal(proposals.find((item) => item.resourceId === instances[2].instanceId).owner, undefined);
+});

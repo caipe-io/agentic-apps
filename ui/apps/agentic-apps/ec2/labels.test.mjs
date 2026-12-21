@@ -124,14 +124,14 @@ test("the owner email comes from the saved email, an owner label, a mail-alias t
   const alias = ["MailAlias"];
   const tags = [{ key: "OWNER-EMAIL", value: "Tag.Owner@Example.com" }];
   const withAlias = [...tags, { key: "MailAlias", value: " JDoe " }];
-  assert.equal(resourceOwnerEmail({ ownerEmail: "saved@example.com", owner: "label@example.com" }, withAlias, keys, [], alias), "saved@example.com");
-  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Label@Example.com" }, withAlias, keys, ["example.com"], alias), "label@example.com");
-  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, withAlias, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag names a person even when the owner label is a team");
-  assert.equal(resourceOwnerEmail(null, withAlias, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag wins over an owner tag");
-  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, tags, keys, [], alias), null, "an owner label that is not an address hides the owner tag");
-  assert.equal(resourceOwnerEmail(null, tags, keys), "tag.owner@example.com");
-  assert.equal(resourceOwnerEmail(null, tags, keys, ["corp.example.com"]), null);
-  assert.equal(resourceOwnerEmail(null, [], keys), null);
+  assert.equal(resourceOwnerEmail({ ownerEmail: "saved@example.com", owner: "label@example.com" }, { tags: withAlias }, keys, [], alias), "saved@example.com");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Label@Example.com" }, { tags: withAlias }, keys, ["example.com"], alias), "label@example.com");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, { tags: withAlias }, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag names a person even when the owner label is a team");
+  assert.equal(resourceOwnerEmail(null, { tags: withAlias }, keys, ["example.com"], alias), "jdoe@example.com", "the alias tag wins over an owner tag");
+  assert.equal(resourceOwnerEmail({ ownerEmail: null, owner: "Platform team" }, { tags }, keys, [], alias), null, "an owner label that is not an address hides the owner tag");
+  assert.equal(resourceOwnerEmail(null, { tags }, keys), "tag.owner@example.com");
+  assert.equal(resourceOwnerEmail(null, { tags }, keys, ["corp.example.com"]), null);
+  assert.equal(resourceOwnerEmail(null, { tags: [] }, keys), null);
 });
 
 test("mail-alias tags become addresses at the first allowed domain", () => {
@@ -216,4 +216,20 @@ test("replies and notices are recorded without touching other labels", async () 
   docs.set("aws:111111111111:us-east-1:i-0123456789abcdef2", { _id: "aws:111111111111:us-east-1:i-0123456789abcdef2", revision: "r", keptOnline: { by: "jane@example.com", reason: null, at: "2026-12-17T00:00:00.000Z" } });
   const [old] = await store.list([legacy]);
   assert.deepEqual(old.workloadLabels.ownerReply, { decision: "keep", by: "jane@example.com", reason: null, at: "2026-12-17T00:00:00.000Z" }, "answers saved by the first keep-online release still count");
+});
+
+test("EKS instance membership overrides saved and inferred owners only on nodes", () => {
+  const alias = { key: "MailAlias", value: "owner@example.org" };
+  const resolve = (row, labels = null) => resourceOwnerEmail(labels, row, ["Owner"], [], ["MailAlias"]);
+  const instanceId = "i-0123456789abcdef0";
+  for (const key of ["aws:eks:cluster-name", "eks:cluster-name", "eks:eks-cluster-name", "eks:nodegroup-name"]) {
+    const tags = [alias, { key, value: "primary" }];
+    const node = { instanceId, tags };
+    assert.equal(resolve(node), null);
+    assert.equal(resolve(node, { ownerEmail: "saved@example.org" }), null);
+    assert.equal(resolve(node, { owner: "label@example.org" }), null);
+    assert.equal(resolve({ volumeId: "vol-0123456789abcdef0", tags }), alias.value);
+  }
+  assert.equal(resolve({ instanceId, tags: [alias, { key: "aws:eks:cluster-name", value: " " }] }), alias.value);
+  assert.equal(resolve({ instanceId, name: "eks-example", tags: [alias] }), alias.value);
 });

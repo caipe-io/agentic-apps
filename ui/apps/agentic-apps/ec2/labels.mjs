@@ -1,3 +1,4 @@
+import { matchesInstanceName } from "./instance-globs.mjs";
 import { randomUUID } from "node:crypto";
 import { resolveEc2Scope } from "./inventory.mjs";
 import { EC2_PRIORITIES } from "./priority.mjs";
@@ -51,12 +52,22 @@ export function aliasTagEmail(tags, aliasTagKeys, domains = []) {
   return domains.length && /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(value) ? normalizeOwnerEmail(value + "@" + domains[0], domains) : null;
 }
 
+/** Use cluster membership tags on instances only. Names and generic Karpenter tags are ambiguous. */
+export function ownerExclusion(row, patterns) {
+  if (!row?.instanceId) return null;
+  const keys = ["aws:eks:cluster-name", "eks:cluster-name", "eks:eks-cluster-name", "eks:nodegroup-name"];
+  if (row.tags?.some(({ key, value }) => keys.includes(key) && typeof value === "string" && value.trim())) return "EKS node";
+  return matchesInstanceName(row.name, patterns) ? "Name exclusion" : null;
+}
+
 /**
  * The owner email the dashboard uses for a resource, in order: a saved owner email; an owner label
  * that is an allowed address; a mail-alias tag (EC2_OWNER_ALIAS_TAG_KEYS); and, with no owner label, an owner
  * tag that is an allowed address.
  */
-export function resourceOwnerEmail(labels, tags, ownerTagKeys, domains = [], aliasTagKeys = []) {
+export function resourceOwnerEmail(labels, row, ownerTagKeys, domains = [], aliasTagKeys = [], patterns = []) {
+  if (ownerExclusion(row, patterns)) return null;
+  const { tags } = row;
   if (labels?.ownerEmail) return normalizeOwnerEmail(labels.ownerEmail, domains);
   const labelEmail = normalizeOwnerEmail(labels?.owner || null, domains);
   if (labelEmail) return labelEmail;

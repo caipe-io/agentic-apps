@@ -13,6 +13,17 @@ resolved owner email, including configured tag aliases. A missing viewer email
 never expands the view to the whole fleet. Use **All Resources** for instances,
 volumes and unassociated Elastic IPs. These filters do not change permissions.
 
+- EKS worker instances remain in **All Resources** without an individual owner.
+  A nonempty `aws:eks:cluster-name`, `eks:cluster-name`, `eks:eks-cluster-name`
+  or `eks:nodegroup-name` tag identifies a node. The dashboard ignores saved
+  owners and mail aliases for these instances, skips owner Webex notices and
+  excludes them from **My Resources** and **Missing email**. AWS tags stay intact.
+- Open **Filters → Exclude instance names**, enter comma-separated globs like
+  `*-bastion, example-?`, and select **Apply exclusions**. Matches use the full
+  EC2 Name tag, ignoring case. `*` matches any text and `?` one character.
+  The filter hides instances from workspace tables, boards and their Webex
+  batches for your account in this browser. Remove a chip or reset filters to undo.
+  Other users and views keep their existing inventory and notice targets.
 - Use **Critical Resources**, **Non-essential**, **Unclassified** or **Missing email**
   to review the inventory by priority or ownership. **Table** and **Board** share
   the same filters, selection and inline editors. Select a name for details.
@@ -204,6 +215,7 @@ configured account in configuration order, with the account ID in the tooltip.
 | `EC2_SHUTDOWN_TITLE` | `Shutdown plan` | Tab heading, also used in the copied list |
 | `EC2_SHUTDOWN_NOTICE_TEXT` | built-in explanation | Owner notice wording above the plan rows (plain sentences, up to 600 characters); tell owners to use **Keep online** and give a reason. Replaces the built-in "Please answer…" line |
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
+| `EC2_OWNER_EXCLUDE_GLOBS` | Unset (off) | Comma-separated EC2 name globs, e.g. `*-bastion`. Applies the same owner and notification exclusions as EKS nodes for everyone. Instances remain in inventory. Both workspace and deployment lists allow 20 patterns of up to 256 characters each. |
 | `EC2_OWNER_ALIAS_TAG_KEYS` | Unset (off) | Comma-separated tag keys holding the owner's mail alias, for example `MailAlias`; a bare alias such as `jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`. Up to eight keys |
 | `EC2_WEBEX_BOT_TOKEN` | Unset (preview only) | Webex bot access token used to send owner notices as direct messages. A secret: load it from a Kubernetes Secret, never a values file |
 | `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard; owner notices build their OK to stop, Keep online and Open links from it, so point it at the environment where labels are writable |

@@ -1,3 +1,4 @@
+import { parseInstanceGlobs } from "./instance-globs.mjs";
 import { parseAwsAccountList } from "../../_lib/aws-account-config.mjs";
 
 export function ec2Configuration(env = process.env) {
@@ -13,7 +14,8 @@ export function ec2Configuration(env = process.env) {
   if (!ownerTagKeys.length || ownerTagKeys.length > 16 || ownerTagKeys.some((key) => key.length > 128)) throw new Error("Configure one to sixteen ownership tag keys, each at most 128 characters.");
   const cacheSeconds = Number(env.EC2_CACHE_TTL_SECONDS || 28800);
   if (!Number.isFinite(cacheSeconds) || cacheSeconds < 60 || cacheSeconds > 86400) throw new Error("EC2 cache lifetime must be between 60 seconds and one day.");
-  return { ownerTagKeys, accounts: accounts.length ? accounts : [{ profile: "", accountId: "", label: "Default AWS credentials" }], regions, agentId: env.EC2_AGENT_ID || "agent-ec2", crossAccountRoleName, partition, cacheTtlMs: cacheSeconds * 1000, cacheMaxStaleMs: cacheSeconds * 1000 * 3, backgroundRefreshEnabled: env.EC2_BACKGROUND_REFRESH_ENABLED !== "false", cacheMaxBytes: 64 * 1024 * 1024 };
+  const ownerExcludeGlobs = parseInstanceGlobs(env.EC2_OWNER_EXCLUDE_GLOBS || "");
+  return { ownerTagKeys, ownerExcludeGlobs, accounts: accounts.length ? accounts : [{ profile: "", accountId: "", label: "Default AWS credentials" }], regions, agentId: env.EC2_AGENT_ID || "agent-ec2", crossAccountRoleName, partition, cacheTtlMs: cacheSeconds * 1000, cacheMaxStaleMs: cacheSeconds * 1000 * 3, backgroundRefreshEnabled: env.EC2_BACKGROUND_REFRESH_ENABLED !== "false", cacheMaxBytes: 64 * 1024 * 1024 };
 }
 
 export function resolveEc2Scope(input, configuration) {

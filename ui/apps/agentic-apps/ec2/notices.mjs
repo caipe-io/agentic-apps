@@ -80,11 +80,11 @@ export function reviewNotices(rows, options, compose) {
   const { includeNotified, maxRows = 25 } = options;
   const skipped = [], groups = new Map();
   for (const row of rows) {
-    const reason = row.readOnly ? "Read-only account" :
+    const reason = row.ownerExclusion || (row.readOnly ? "Read-only account" :
       !row.ownerEmail ? "Missing email" :
       row.ownerReply?.decision === "keep" ? "Keep online" :
       row.ownerReply?.decision === "stop" ? "OK to stop" :
-      row.notice && !includeNotified ? "Already notified" : null;
+      row.notice && !includeNotified ? "Already notified" : null);
     if (reason) { skipped.push({ row, reason }); continue; }
     const email = row.ownerEmail.trim().toLowerCase();
     if (!groups.has(email)) groups.set(email, []);

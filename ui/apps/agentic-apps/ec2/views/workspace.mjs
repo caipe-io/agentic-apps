@@ -1,3 +1,5 @@
+import { matchesInstanceName, parseInstanceGlobs } from "../instance-globs.mjs";
+
 // These helpers are serialized together with the view.
 export function teamKey(value) {
   return String(value ?? "").trim().normalize("NFC").toLowerCase();
@@ -25,16 +27,17 @@ export function workspaceTeams(resources) {
   return [...teams.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function workspaceRows(resources, { scope, viewer, account, priority, team, query, accounts = [] }) {
+export function workspaceRows(resources, { scope, viewer, account, priority, team, query, excludeNames = [], accounts = [] }) {
   const email = String(viewer || "").trim().toLowerCase();
   const names = new Map(accounts.map((item) => [item.profile, item.label]));
   const teamFilter = teamKey(team);
   const terms = teamKey(query).split(/\s+/).filter(Boolean);
   return resources.filter((row) => {
     const instance = row.type === "ec2-instance";
+    if (instance && matchesInstanceName(row.name, excludeNames)) return false;
     const group = instance ? row.priority || "unclassified" : "other";
-    if (scope === "mine" && (!email || row.ownerEmail?.trim().toLowerCase() !== email)) return false;
-    if (scope === "missing" && row.ownerEmail) return false;
+    if (scope === "mine" && (row.ownerExclusion || !email || row.ownerEmail?.trim().toLowerCase() !== email)) return false;
+    if (scope === "missing" && (row.ownerExclusion || row.ownerEmail)) return false;
     if (["critical", "non-essential", "unclassified"].includes(scope) && group !== scope) return false;
     if (priority && group !== priority) return false;
     if (account && row.profile !== account) return false;
@@ -54,6 +57,7 @@ export function workspaceStatus(row) {
   if (row.ownerReply?.decision === "keep") return "Keep online requested";
   if (row.type !== "ec2-instance" || row.priority !== "non-essential" || row.state !== "running") return row.state;
   if (row.ownerReply?.decision === "stop") return "OK to stop";
+  if (row.ownerExclusion) return row.ownerExclusion;
   if (!row.ownerEmail) return "Missing email";
   return row.notice ? "Awaiting reply" : "To notify";
 }
@@ -86,7 +90,7 @@ const icon = (path) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><p
 export const workspaceView = {
   id: "workspace",
   label: "Workspace",
-  lib: { workspaceRows, workspaceStatus, workspaceChanges, shutdownStage, resourceTeams, workspaceTeams, teamKey },
+  lib: { matchesInstanceName, parseInstanceGlobs, workspaceRows, workspaceStatus, workspaceChanges, shutdownStage, resourceTeams, workspaceTeams, teamKey },
   markup: `
   <select id="workspace-scope" aria-label="Resource view" hidden>
     ${resourceScopes.map(([id, title]) => `<option value="${id}">${title}</option>`).join("")}
@@ -113,6 +117,15 @@ export const workspaceView = {
     <div class="ws-row" id="workspace-active-filters" aria-label="Applied filters" hidden></div>
     <div id="workspace-filters" class="ws-filters" hidden>
       <div id="workspace-filter-options"></div>
+      <form id="workspace-exclusions">
+        <label for="workspace-globs">Exclude instance names</label>
+        <div class="ws-row">
+          <input id="workspace-globs" type="text" placeholder="*-bastion, example-?" aria-describedby="workspace-glob-help" autocomplete="off">
+          <button type="submit">Apply exclusions</button>
+        </div>
+        <p id="workspace-glob-help" class="small muted">Separate patterns with commas. * matches any text and ? matches one character. Hides matching VMs from this browser’s workspace and its Webex batches only.</p>
+        <span id="workspace-glob-status" class="small" role="status"></span>
+      </form>
       <button class="ghost" id="workspace-reset" hidden>Reset filters</button>
     </div>
     <div class="ws-row ws-team-links" id="workspace-team-links" role="group" aria-label="Browse teams" hidden></div>
@@ -140,6 +153,44 @@ export const workspaceView = {
     const account = el("account"), priority = el("priority"), assign = el("assign"), team = el("team");
     let teams = [];
     let filterText = "";
+    let excludeNames = [], storageKey;
+    const globs = el("globs"), globStatus = el("glob-status");
+    function loadExclusions() {
+      const viewer = ctx.data()?.viewer;
+      const identity = viewer?.subject || viewer?.email;
+      const key = identity ? JSON.stringify(["ec2-exclusions", ctx.boot.basePath, identity]) : null;
+      if (storageKey === key) return;
+      storageKey = key;
+      excludeNames = [];
+      try {
+        if (key) excludeNames = lib.parseInstanceGlobs(localStorage.getItem(key) || "");
+      } catch {
+        globStatus.textContent = "Could not load saved exclusions in this browser.";
+      }
+      globs.value = excludeNames.join(", ");
+    }
+    function saveExclusions(patterns) {
+      excludeNames = patterns;
+      globs.value = patterns.join(", ");
+      globStatus.textContent = "";
+      try {
+        if (!storageKey) globStatus.textContent = "Exclusions apply to this tab until reload.";
+        else if (patterns.length) localStorage.setItem(storageKey, globs.value);
+        else localStorage.removeItem(storageKey);
+      } catch {
+        globStatus.textContent = "Browser storage unavailable. Changes apply until reload.";
+      }
+    }
+    el("exclusions").onsubmit = (event) => {
+      event.preventDefault();
+      try {
+        saveExclusions(lib.parseInstanceGlobs(globs.value));
+      } catch (error) {
+        globStatus.textContent = error.message;
+        return;
+      }
+      update();
+    };
     const selected = new Set();
     const groups = new Map([["unclassified", "Unclassified"], ["critical", "Critical"], ["essential", "Essential"],
       ["non-essential", "Non-essential"], ["other", "Volumes & IPs"]]);
@@ -174,13 +225,20 @@ export const workspaceView = {
       const visible = filterFields.filter(([, input]) => input !== priority || layout.value !== "board");
       const current = visible.filter(([, input]) => input.value);
       const filters = el("active-filters");
-      filters.hidden = !current.length;
+      const count = current.length + excludeNames.length;
+      filters.hidden = !count;
       filters.replaceChildren(...current.map(([label, input]) => h("button", {
         type: "button", class: "ws-filter-pill", "aria-label": "Remove " + label.toLowerCase() + " filter " + input.selectedOptions[0].textContent,
         onclick: () => { input.value = ""; update(); filterToggle.focus(); },
       }, input.selectedOptions[0].textContent, h("span", { "aria-hidden": "true", text: "×" }))));
-      filterToggle.textContent = current.length ? "Filters (" + current.length + ")" : "Filters";
-      el("reset").hidden = !current.length && !search.value;
+      for (const pattern of excludeNames) {
+        filters.append(h("button", {
+          type: "button", class: "ws-filter-pill", "aria-label": "Remove exclusion " + pattern,
+          onclick: () => { saveExclusions(excludeNames.filter((value) => value !== pattern)); update(); filterToggle.focus(); },
+        }, "Exclude " + pattern, h("span", { "aria-hidden": "true", text: "×" })));
+      }
+      filterToggle.textContent = count ? "Filters (" + count + ")" : "Filters";
+      el("reset").hidden = !count && !search.value;
       if (el("filters").hidden) return;
 
       const options = el("filter-options");
@@ -394,7 +452,8 @@ export const workspaceView = {
         all: "EC2 instances, EBS volumes and unassociated Elastic IPs.",
         teams: "Browse resources by their AWS Team tag.",
       }[scope.value];
-      rows = lib.workspaceRows(resources, { viewer, accounts, scope: scope.value, account: account.value, priority: cards ? "" : priority.value, team: team.value, query: search.value });
+      loadExclusions();
+      rows = lib.workspaceRows(resources, { viewer, accounts, excludeNames, scope: scope.value, account: account.value, priority: cards ? "" : priority.value, team: team.value, query: search.value });
       const lanes = new Map(stages.map(({ id }) => [id, []]));
       if (cards) rows = rows.filter((row) => {
         const stage = lib.shutdownStage(row);
@@ -452,7 +511,7 @@ export const workspaceView = {
     };
 
     search.oninput = account.onchange = priority.onchange = team.onchange = update;
-    el("reset").onclick = () => { switchScope(scope.value); filterToggle.focus(); };
+    el("reset").onclick = () => { saveExclusions([]); switchScope(scope.value); filterToggle.focus(); };
     el("all").onchange = () => {
       selected.clear();
       if (el("all").checked) for (const r of rows) selected.add(r.key);
@@ -506,6 +565,8 @@ export const workspaceView = {
 #view-workspace .ws-switch{display:flex;padding:3px;background:var(--surface);border:1px solid var(--line);border-radius:11px}
 #view-workspace .ws-switch button{padding:6px 10px}
 #view-workspace :is(select,input){max-width:100%;min-width:0;font-size:13px}
+#view-workspace #workspace-exclusions{display:grid;gap:6px}
+#view-workspace #workspace-globs{flex:1 1 240px;min-width:0}
 #view-workspace #workspace-search{flex:1 1 210px;max-width:350px}
 #view-workspace .ws-filters{display:grid;gap:12px;padding:16px;border:1px solid var(--line);background:var(--surface);border-radius:12px}
 #view-workspace #workspace-filter-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px 16px;align-items:start}
@@ -596,7 +657,9 @@ export const workspaceView = {
  #view-workspace tbody tr{grid-template-columns:1fr}
  #view-workspace .ws-fill{flex-basis:100%}
  #view-workspace .ws-all{margin:0}
- #view-workspace #workspace-search{flex-basis:100%}
+ #view-workspace #workspace-exclusions{display:grid;gap:6px}
+#view-workspace #workspace-globs{flex:1 1 240px;min-width:0}
+#view-workspace #workspace-search{flex-basis:100%}
  #view-workspace .ws-main input:not([type=checkbox]),#view-workspace select{font-size:16px}
 }
 `,
