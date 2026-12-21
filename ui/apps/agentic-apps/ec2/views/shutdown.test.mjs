@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gpuView } from "./gpu.mjs";
-import { shutdownView } from "./shutdown.mjs";
+import { ec2ShutdownConfiguration, shutdownView } from "./shutdown.mjs";
 
 const { shutdownPlan, daysUntil, shutdownCsv, shutdownText, parseKeepIds, replyUrl, ownerStatus, replyChoices, keptOnlineRows, overrideBy } = shutdownView.lib;
 const { gpuModel, gpuFleet } = gpuView.lib;
@@ -202,4 +202,15 @@ test("read-only search shows the owner’s protected instances without offering 
   });
   assert.deepEqual(shutdownCandidates([row], "testing", "mine", "owner@example.org", {}), [row]);
   assert.equal(shutdownEligibility(row, false), "Keep online requested");
+});
+
+test("shutdown review configuration preserves formatting and restricts space links and placeholders", () => {
+  const parse = (value) => ec2ShutdownConfiguration({ EC2_SHUTDOWN_REVIEW_TEXT: value }).reviewText;
+  const message = "**{heading}**\n\n{resources}\n\n[Join](https://eurl.io/#example)";
+  assert.equal(parse("  " + message + "  "), message);
+  assert.equal(parse(""), null);
+  for (const invalid of ["{resources}{resources}", "{heading}{heading}{resources}", "{resources}{heading}",
+    "[Join](https://example.org/)", "<@all>", "x".repeat(601)]) {
+    assert.throws(() => parse(invalid), /EC2_SHUTDOWN_REVIEW_TEXT/);
+  }
 });
