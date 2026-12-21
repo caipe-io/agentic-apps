@@ -367,11 +367,8 @@ async function ownerReply(input, identity, editor, response) {
 }
 
 /**
- * Sends one owner notice as the Webex bot. The server writes the message from its own scan and
- * labels, so the bot only ever tells an owner about resources they own: running Non-essential
- * instances get the shutdown questions (OK to stop / Keep online), and any other resource a request
- * to review it. Resources the recipient does not own are left out and reported. Instances in the
- * shutdown plan are recorded as notified.
+ * Recheck ownership against the scan before sending a single review per owner.
+ * Plan membership affects notice tracking only. Sending never records an owner decision.
  */
 async function sendOwnerNotice(input, identity, response) {
   if (!labels || !webexBot) { sendJson(response, 503, { success: false, error: "Owner notices are not configured here." }); return; }
@@ -402,7 +399,7 @@ async function sendOwnerNotice(input, identity, response) {
       const name = kind === "instance" ? row.name : row.name || row.publicIp || null;
       const state = kind === "instance" ? row.state : kind === "volume" ? row.state : row.associated ? "associated" : "unassociated";
       rows.push({ resourceId: target.resourceId, name, profile: row.profile, region: row.region, typeLabel: TYPE_LABEL[kind], instanceType: row.instanceType || null,
-        state, monthly: null, ownerEmail: request.email, inPlan, priority, ownerReply: withLabels.workloadLabels?.ownerReply || null, target, result: { ...result, inPlan } });
+        state, monthly: null, ownerEmail: request.email, target, result: { ...result, inPlan } });
     } catch (error) {
       console.warn("[ec2-owner-notice] Label read failed", { error: error?.name || "Error" });
       results.push({ ...result, error: "Could not check this resource. Try again." });
@@ -411,7 +408,7 @@ async function sendOwnerNotice(input, identity, response) {
   if (!rows.length) { sendJson(response, 400, { success: false, error: "None of these resources can go in a notice to " + request.email + ".", data: { results } }); return; }
   const accountLabels = Object.fromEntries(configuration.accounts.map((account) => [account.profile, account.label || account.profile]));
   const [notice] = ownerMessages(rows, {
-    title: shutdownSettings.title, stopDate: shutdownSettings.stopDate, resumeDate: shutdownSettings.resumeDate, intro: shutdownSettings.noticeText, reviewText: shutdownSettings.reviewText,
+    title: shutdownSettings.title, reviewText: shutdownSettings.reviewText,
     dashboardUrl, accountLabels,
   }).notices;
   try {
@@ -422,14 +419,14 @@ async function sendOwnerNotice(input, identity, response) {
     return;
   }
   const by = normalizeOwnerEmail(identity?.email) || identity.subject;
-  for (const { target, result, inPlan } of rows) {
-    if (inPlan) {
+  for (const { target, result } of rows) {
+    if (result.inPlan) {
       try { result.notice = await labels.recordNotice({ target, by, subject: identity.subject }); }
       catch (error) { console.warn("[ec2-owner-notice] Record failed", { error: error?.name || "Error" }); result.error = "Sent, but the notice could not be recorded."; }
     }
     results.push(result);
   }
-  console.info("[ec2-owner-notice] Owner notice sent", { subject: identity.subject, decisionId: identity.decisionId, plan: rows.filter((row) => row.inPlan).length, review: rows.filter((row) => !row.inPlan).length, skipped: request.targets.length - rows.length });
+  console.info("[ec2-owner-notice] Owner notice sent", { subject: identity.subject, decisionId: identity.decisionId, review: rows.length, skipped: request.targets.length - rows.length });
   sendJson(response, 200, { success: true, data: { sent: true, instances: rows.length, results } });
 }
 

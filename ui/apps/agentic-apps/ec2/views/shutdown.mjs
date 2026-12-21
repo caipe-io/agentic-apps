@@ -185,8 +185,6 @@ export function ec2ShutdownConfiguration(env) {
   const resumeDate = date("EC2_SHUTDOWN_RESUME_DATE");
   if (stopDate && resumeDate && resumeDate <= stopDate) throw new Error("EC2_SHUTDOWN_RESUME_DATE must be after EC2_SHUTDOWN_STOP_DATE.");
   const title = String(env.EC2_SHUTDOWN_TITLE || "").trim().slice(0, 60) || "Shutdown plan";
-  // Owner notice wording above the plan rows; empty keeps the built-in explanation.
-  const noticeText = String(env.EC2_SHUTDOWN_NOTICE_TEXT || "").replace(/\s+/g, " ").trim().slice(0, 600) || null;
   const reviewText = String(env.EC2_SHUTDOWN_REVIEW_TEXT || "").replace(/\r\n?/g, "\n").trim() || null;
   if (reviewText) {
     if (reviewText.split("{resources}").length > 2 || reviewText.split("{heading}").length > 2 ||
@@ -199,7 +197,7 @@ export function ec2ShutdownConfiguration(env) {
       throw new Error("EC2_SHUTDOWN_REVIEW_TEXT accepts up to 600 characters and Markdown links to https://eurl.io/#… only.");
     }
   }
-  return { title, stopDate, resumeDate, noticeText, reviewText };
+  return { title, stopDate, resumeDate, reviewText };
 }
 
 export const shutdownView = {
