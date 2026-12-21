@@ -213,6 +213,7 @@ configured account in configuration order, with the account ID in the tooltip.
 | Variable | Default | Purpose |
 |---|---|---|
 | `EC2_SHUTDOWN_TITLE` | `Shutdown plan` | Tab heading, also used in the copied list |
+| `EC2_SHUTDOWN_REVIEW_TEXT` | Unset | Multiline review message for VMs outside the shutdown plan when a stop date is set. Use `{heading}` for the title and count before `{resources}` for the list. Without placeholders, instructions follow the list. Up to 600 characters. Supports Webex space links in the form `[Join the space](https://eurl.io/#…)`. Replies in the space do not update labels. |
 | `EC2_SHUTDOWN_NOTICE_TEXT` | built-in explanation | Owner notice wording above the plan rows (plain sentences, up to 600 characters); tell owners to use **Keep online** and give a reason. Replaces the built-in "Please answer…" line |
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
 | `EC2_OWNER_EXCLUDE_GLOBS` | Unset (off) | Comma-separated EC2 name globs, e.g. `*-bastion`. Applies the same owner and notification exclusions as EKS nodes for everyone. Instances remain in inventory. Both workspace and deployment lists allow 20 patterns of up to 256 characters each. |

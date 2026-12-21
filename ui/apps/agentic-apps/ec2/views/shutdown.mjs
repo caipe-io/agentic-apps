@@ -187,7 +187,19 @@ export function ec2ShutdownConfiguration(env) {
   const title = String(env.EC2_SHUTDOWN_TITLE || "").trim().slice(0, 60) || "Shutdown plan";
   // Owner notice wording above the plan rows; empty keeps the built-in explanation.
   const noticeText = String(env.EC2_SHUTDOWN_NOTICE_TEXT || "").replace(/\s+/g, " ").trim().slice(0, 600) || null;
-  return { title, stopDate, resumeDate, noticeText };
+  const reviewText = String(env.EC2_SHUTDOWN_REVIEW_TEXT || "").replace(/\r\n?/g, "\n").trim() || null;
+  if (reviewText) {
+    if (reviewText.split("{resources}").length > 2 || reviewText.split("{heading}").length > 2 ||
+        (reviewText.includes("{heading}") && reviewText.indexOf("{heading}") > reviewText.indexOf("{resources}"))) {
+      throw new Error("Use {heading} once before {resources} in EC2_SHUTDOWN_REVIEW_TEXT.");
+    }
+    // Preserve paragraphs and Webex space links without accepting mentions or arbitrary link targets.
+    const plain = reviewText.replace(/\[[^\[\]<>\n]+\]\(https:\/\/eurl\.io\/#[A-Za-z0-9_-]+\)/g, "");
+    if (reviewText.length > 600 || /[\[\]<>]|https?:\/\//i.test(plain)) {
+      throw new Error("EC2_SHUTDOWN_REVIEW_TEXT accepts up to 600 characters and Markdown links to https://eurl.io/#… only.");
+    }
+  }
+  return { title, stopDate, resumeDate, noticeText, reviewText };
 }
 
 export const shutdownView = {

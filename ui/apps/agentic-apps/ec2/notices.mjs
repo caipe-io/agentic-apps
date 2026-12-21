@@ -10,7 +10,7 @@
  * e.g. why and when instances stop); it should tell owners to use Keep online and give a reason.
  */
 export function ownerMessages(rows, options) {
-  const { title, stopDate, resumeDate, intro, dashboardUrl, accountLabels, maxRows = 25, onlyAwaiting = false } = options || {};
+  const { title, stopDate, resumeDate, intro, reviewText, dashboardUrl, accountLabels, maxRows = 25, onlyAwaiting = false } = options || {};
   const text = (value, max) => {
     const clean = String(value ?? "").normalize("NFKC").replace(/[^\p{L}\p{N} ._:/()@+-]/gu, " ").replace(/\s+/g, " ").trim();
     return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
@@ -27,9 +27,9 @@ export function ownerMessages(rows, options) {
     : (row.priority ? " · " + (PRIORITY[row.priority] || text(row.priority, 20)) : " · no priority") +
       (row.ownerReply && row.ownerReply.decision === "keep" ? " · you chose Keep online" : "") + " · stays online";
   const money = (value) => typeof value === "number" && value > 0 ? "$" + Math.round(value).toLocaleString("en-US") + "/mo" : "";
-  const describe = (row) => (row.name ? text(row.name, 60) + " (" + row.resourceId + ")" : row.resourceId) +
-    " · " + text((accountLabels && accountLabels[row.profile]) || row.profile, 40) + " · " + row.region +
+  const details = (row) => text((accountLabels && accountLabels[row.profile]) || row.profile, 40) + " · " + row.region +
     (row.instanceType ? " · " + text(row.instanceType, 24) : row.typeLabel ? " · " + text(row.typeLabel, 24) : "");
+  const describe = (row) => (row.name ? text(row.name, 60) + " (" + row.resourceId + ")" : row.resourceId) + " · " + details(row);
   const byEmail = new Map(); const missing = []; const answered = [];
   for (const row of rows) {
     if (onlyAwaiting && row.inPlan && row.ownerReply && row.ownerReply.decision === "stop") { answered.push(row); continue; }
@@ -58,16 +58,38 @@ export function ownerMessages(rows, options) {
     if (review.length) {
       const shown = review.slice(0, maxRows);
       if (lines.length) lines.push("");
-      lines.push(
-        "**Please review " + review.length + " AWS resource" + (review.length === 1 ? "" : "s") + " you own**",
-        "",
-        (stopDate && review.some((row) => shutdownNote(row))
-          ? "You are listed as the owner. For the " + label + (stopDate ? " (by " + date(stopDate) + ")" : "") + ", only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve. If one can be stopped, or is no longer needed, ask a dashboard admin to relabel it Non-essential."
-          : "You are listed as the owner. Please check that each one is still needed and that its priority is right" + (base ? "; open it in the AWS Resource Dashboard to change it." : ".")),
-        "",
-      );
-      for (const row of shown) lines.push("- " + describe(row) + (row.state ? " · " + text(row.state, 20) : "") + shutdownNote(row) + (money(row.monthly) ? " · " + money(row.monthly) : "") + (base ? " · [Open](" + openUrl(row.resourceId) + ")" : ""));
+      const spaceReview = stopDate && reviewText && shown.some((row) => /^i-/.test(row.resourceId));
+      const [beforeList, afterList] = spaceReview && reviewText.includes("{resources}")
+        ? reviewText.split("{resources}") : ["", reviewText];
+      const shutdownReview = spaceReview || (stopDate && review.some((row) => shutdownNote(row)));
+      const count = review.length + " AWS resource" + (review.length === 1 ? "" : "s");
+      if (shutdownReview) {
+        const heading = shown.every((row) => /^i-/.test(row.resourceId)) ? review.length + (review.length === 1 ? " VM" : " VMs") : count;
+        const titleLine = label + " · " + heading;
+        if (!beforeList.includes("{heading}")) lines.push("**" + titleLine + "**", "");
+        if (beforeList.trim()) lines.push(beforeList.trim().replace("{heading}", titleLine), "");
+      } else {
+        lines.push("**Please review " + count + " you own**", "",
+          "You are listed as the owner. Please check that each one is still needed and that its priority is right" + (base ? "; open it in the AWS Resource Dashboard to change it." : "."), "");
+      }
+      for (const row of shown) {
+        const cost = money(row.monthly);
+        const link = base ? " · [Open](" + openUrl(row.resourceId) + ")" : "";
+        const status = (row.state ? " · " + text(row.state, 20) : "") + (spaceReview ? "" : shutdownNote(row));
+        if (shutdownReview) {
+          const name = text(row.name, 60);
+          lines.push("- **" + (name || row.resourceId) + "**" + status + link +
+            "  \n  " + (name ? row.resourceId + " · " : "") + details(row) + (cost ? " · " + cost : ""));
+        } else {
+          lines.push("- " + describe(row) + status + (cost ? " · " + cost : "") + link);
+        }
+      }
       if (review.length > maxRows) lines.push("- …and " + (review.length - maxRows) + " more in the dashboard");
+      if (spaceReview) {
+        if (afterList?.trim()) lines.push("", afterList.trim());
+      } else if (shutdownReview) {
+        lines.push("", "If a running instance can be stopped by " + date(stopDate) + ", ask a dashboard admin to mark it **Non-essential**.");
+      }
     }
     return { email, owner: owned.find((row) => row.owner)?.owner || null, rows: owned, plan, review, markdown: lines.filter((line, index, all) => !(line === "" && all[index - 1] === "")).join("\n").trim() };
   });

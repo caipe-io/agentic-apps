@@ -68,15 +68,17 @@ test("operator intro replaces the built-in explanation, as plain text", () => {
   assert.doesNotMatch(review, /We are stopping/, "review-only notices keep their own wording");
 });
 
-test("during a shutdown, running instances outside the plan say why they stay online", () => {
+test("shutdown reviews show the current state and priority before instance details", () => {
   const rows = [
     row("i-0000000a", { ownerEmail: "jane@example.com", name: "ci", inPlan: false, priority: "essential", ownerReply: { decision: "keep", reason: "CI" } }),
     row("i-0000000b", { ownerEmail: "jane@example.com", inPlan: false, priority: null }),
   ];
   const md = ownerMessages(rows, options).notices[0].markdown;
-  assert.match(md, /only running instances labeled Non-essential are stopped, so the instances below stay online and there is nothing to approve\. If one can be stopped, or is no longer needed, ask a dashboard admin to relabel it Non-essential\./);
-  assert.match(md, /- ci \(i-0000000a\) · Dev · us-east-2 · t3\.large · running · Essential · you chose Keep online · stays online · \$73\/mo · \[Open\]/);
-  assert.match(md, /- i-0000000b · .* · running · no priority · stays online · /);
+  assert.ok(md.startsWith("**Holiday shutdown · 2 VMs**"));
+  assert.ok(md.includes("- **ci** · running · Essential · you chose Keep online · stays online · [Open]"));
+  assert.ok(md.includes("i-0000000a · Dev · us-east-2 · t3.large · $73/mo"));
+  assert.ok(md.includes("- **i-0000000b** · running · no priority · stays online · [Open]"));
+  assert.ok(md.endsWith("If a running instance can be stopped by Wed, Dec 23, 2026, ask a dashboard admin to mark it **Non-essential**."));
   const noShutdown = ownerMessages(rows, { ...options, stopDate: null }).notices[0].markdown;
   assert.match(noShutdown, /Please check that each one is still needed/);
   assert.doesNotMatch(noShutdown, /stays online/);
@@ -111,4 +113,32 @@ test("EKS nodes with stale email addresses are skipped even for reminders", () =
   const result = reviewNotices([node, other], { ...options, includeNotified: true }, ownerMessages);
   assert.deepEqual(result.skipped, [{ row: node, reason: "EKS node" }]);
   assert.deepEqual(result.notices[0].rows, [other]);
+});
+
+test("a mixed review keeps the stopped VM separate from the one staying online", () => {
+  const common = { ownerEmail: "owner@example.org", inPlan: false, priority: null, monthly: null };
+  const rows = [
+    row("i-00000001", { ...common, name: "primary", state: "stopped" }),
+    row("i-00000002", { ...common, name: "secondary", state: "running" }),
+  ];
+  const md = ownerMessages(rows, options).notices[0].markdown;
+  assert.ok(md.includes("- **primary** · stopped · [Open](https://grid.example.com/apps/ec2?q=i-00000001)"));
+  assert.ok(md.includes("- **secondary** · running · no priority · stays online · [Open](https://grid.example.com/apps/ec2?q=i-00000002)"));
+  assert.equal(md.match(/stays online/g).length, 1);
+  assert.doesNotMatch(md, /approv|choice=(stop|keep)/i);
+});
+
+test("the deployment can place the heading and review list before the response instructions", () => {
+  const reviewText = "**{heading} - Action required**\n\nReview these instances.\n\n{resources}\n\nReply with priority and availability.";
+  const rows = ["stopped", "running"].map((state, index) => row("i-0000000" + index, {
+    state, ownerEmail: "owner@example.org", inPlan: false, priority: null,
+  }));
+  const render = (items) => ownerMessages(items, { ...options, reviewText }).notices[0].markdown;
+  const md = render(rows);
+  assert.ok(md.startsWith("**Holiday shutdown · 2 VMs - Action required**\n\nReview these instances.\n\n- "));
+  assert.ok(md.endsWith("Reply with priority and availability."));
+  assert.equal(md.match(/\[Open\]/g).length, 2);
+  assert.doesNotMatch(md, /approv|stays online|\{resources\}|\{heading\}/i);
+  assert.ok(render(rows.slice(0, 1)).startsWith("**Holiday shutdown · 1 VM - Action required**"));
+  assert.doesNotMatch(render([{ ...rows[1], inPlan: true }]), /Action required/);
 });

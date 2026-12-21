@@ -1508,15 +1508,15 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const keys = provide ? provide() || [] : [];
     return { keys, scope: $("dashboard-nav-location").textContent || activeView };
   }
-  // Format only the emphasis and link labels produced by ownerMessages. Preview
+  // Format only the emphasis, inline code and link labels produced by ownerMessages. Preview
   // links are inert so a reviewer cannot accidentally answer for an owner.
   function noticePreview(markdown) {
     const body = h("div", { class: "notice-copy" });
-    const tokens = /\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(https:\/\/[^)\n]+\)/g;
+    const tokens = /\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(https:\/\/[^)\n]+\)|`([^`\n]+)`/g;
     let offset = 0;
     for (const match of markdown.matchAll(tokens)) {
       body.append(markdown.slice(offset, match.index), match[1] ? h("strong", { text: match[1] }) :
-        h("span", { class: "preview-link", text: match[2] }));
+        match[3] ? h("code", { text: match[3] }) : h("span", { class: "preview-link", text: match[2] }));
       offset = match.index + match[0].length;
     }
     body.append(markdown.slice(offset));
@@ -1526,7 +1526,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const rows = notify.keys.map((key) => state.byKey.get(key)).filter(Boolean).map(noticeRow);
     const { notices, skipped } = NOTICE_LIB.reviewNotices(rows, {
       title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate,
-      intro: configuration.shutdown?.noticeText, dashboardUrl: configuration.notifications?.dashboardUrl,
+      intro: configuration.shutdown?.noticeText, reviewText: configuration.shutdown?.reviewText, dashboardUrl: configuration.notifications?.dashboardUrl,
       accountLabels: Object.fromEntries(accountLabel), maxRows: NOTICE_CHUNK, includeNotified: $("notify-remind").checked,
     }, NOTICE_LIB.ownerMessages);
     const groups = new Map();
