@@ -10,10 +10,11 @@ import { gpuView } from "./views/gpu.mjs";
 import { investigationsView } from "./views/investigations.mjs";
 import { shutdownView } from "./views/shutdown.mjs";
 import { dashboardSearch, LEGACY_TABS, readDashboardLocation, readQueryFields, writeQueryFields } from "./url-state.mjs";
-import { ownerMessages } from "./notices.mjs";
+import { resourceScopes, workspaceView } from "./views/workspace.mjs";
+import { ownerMessages, reviewNotices } from "./notices.mjs";
 
-/** Tabs after Overview, in order. Each is a module that follows views/CONTRACT.md. */
-export const DASHBOARD_VIEWS = [shutdownView, costsView, gpuView, explorerView, investigationsView];
+/** Dashboard modules, in order. Each is a module that follows views/CONTRACT.md. */
+export const DASHBOARD_VIEWS = [workspaceView, shutdownView, costsView, gpuView, explorerView, investigationsView];
 
 /** Browser source for the view modules: their init and lib functions, by toString(). */
 export function serializeViews(views) {
@@ -40,14 +41,23 @@ const SPARK = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M1
 /** Search-first landing page: live fleet scan, waste recommendations, agent labeling and instance power. */
 export function renderCommandCenter({ basePath, appPath, compact, configuration }) {
   const views = DASHBOARD_VIEWS.filter((view) => view.id !== "explorer" || configuration.resourceExplorer);
-  const tabs = [`<button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="true">Overview</button>`,
-    ...views.map((view) => `<button type="button" role="tab" id="tab-${view.id}" data-view="${view.id}" aria-controls="view-${view.id}" aria-selected="false" tabindex="-1">${view.label}<span class="tabcount" id="tabcount-${view.id}" hidden></span></button>`)].join("");
-  const panels = views.map((view) => `<section class="viewpanel" id="view-${view.id}" role="tabpanel" aria-labelledby="tab-${view.id}" tabindex="0" hidden>${view.markup}</section>`).join("");
+  const item = (view, label, scope, layout) => {
+    const href = scope && scope !== "mine" ? "?view=workspace&amp;scope=" + scope + (layout ? "&amp;layout=" + layout : "") : "?view=" + view;
+    const id = layout ? "nav-shutdown-board" : scope && scope !== "mine" ? "nav-" + scope : "tab-" + view;
+    return `<li><a id="${id}" href="${href}" data-view="${view}"${scope ? ` data-scope="${scope}"` : ""}${layout ? ` data-workspace-layout="${layout}"` : ""}
+      ${scope === "mine" ? 'aria-current="page"' : ""}><span class="nav-label">${label}</span>${view === "shutdown" ? '<span class="tabcount" id="tabcount-shutdown" hidden></span>' : ""}</a></li>`;
+  };
+  const group = (title, items) => `<div class="nav-group"><p>${title}</p><ul>${items.join("")}</ul></div>`;
+  const sidebar = group("Resources", resourceScopes.map(([id, label]) => item("workspace", label, id))) +
+    group("Operations", [item("workspace", "Shutdown board", "non-essential", "board"), item("shutdown", "Shutdown plan"), item("investigations", "Investigations")]) +
+    group("Insights", [item("overview", "Fleet overview"), item("costs", "Costs &amp; analytics"), item("gpu", "GPU"),
+      ...(configuration.resourceExplorer ? [item("explorer", "Resource Explorer")] : [])]);
+  const panels = views.map((view) => `<section class="viewpanel" id="view-${view.id}" data-view-panel aria-labelledby="${view.id === "workspace" ? "workspace-title" : "tab-" + view.id}" tabindex="-1"${view === workspaceView ? "" : " hidden"}>${view.markup}</section>`).join("");
   const viewStyles = views.map((view) => view.styles).join("\n");
   const config = JSON.stringify({ basePath, appPath, compact, configuration }).replaceAll("<", "\\u003c");
   const lifecycleOptions = Object.entries(EC2_LIFECYCLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
   const priorityOptions = Object.entries(EC2_PRIORITIES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}${viewStyles}</style></head><body${compact ? ' class="compact"' : ""} data-view="overview">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}${viewStyles}</style></head><body${compact ? ' class="compact"' : ""} data-view="workspace">
 <div class="dashboard-scroll">
 <header class="top"><div class="wrap top-inner">
   <div class="wordmark"><span class="mark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></span>AWS Resource Dashboard</div>
@@ -55,9 +65,16 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   <p class="scan small" id="scan" role="status"></p>
   <button type="button" class="ghost small" id="notify-webex" hidden title="Message the owners of what is on screen, or of the selected resources">${CHAT}Notify on Webex</button>
 </div></header>
-<nav class="viewtabs" aria-label="Dashboard views"><div class="wrap" role="tablist" id="viewtabs" aria-label="Dashboard views">${tabs}</div></nav>
-<main class="wrap">
-<section id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
+<div class="dashboard-layout">
+<nav class="dashboard-nav" id="dashboard-nav" aria-label="Dashboard">
+  <button type="button" id="dashboard-nav-toggle" aria-expanded="false" aria-controls="dashboard-nav-links">
+    <span>Navigate</span><strong id="dashboard-nav-location">My Resources</strong>
+  </button>
+  <div id="dashboard-nav-links">${sidebar}</div>
+</nav>
+<main class="dashboard-main">
+<p class="banner" id="banner" role="alert" hidden></p>
+<section id="view-overview" data-view-panel aria-labelledby="tab-overview" tabindex="-1" hidden>
   <section class="hero" aria-labelledby="hero-title">
     <h1 id="hero-title">Find any AWS resource. <span>Let agents do the labeling and cleanup.</span></h1>
     <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
@@ -77,7 +94,7 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
     </div>
     <p class="interpret" id="interpret" role="status"></p>
   </section>
-  <p class="banner" id="banner" role="alert" hidden></p>
+
   <section class="kpis" id="kpis" aria-label="Summary"></section>
   <section class="card waste" aria-labelledby="waste-title">
     <div class="waste-top">
@@ -142,7 +159,7 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   </div>
 </section>
 ${panels}
-</main>
+</main></div>
 ${renderMicrofrontendClient("ec2")}
 </div>
 <footer id="dashboard-status" hidden></footer>
@@ -196,17 +213,23 @@ ${renderMicrofrontendClient("ec2")}
   <div class="d-foot"><p class="small muted" id="power-foot"></p>
     <div class="actions"><button type="button" id="power-cancel" autofocus>Cancel</button><button type="submit" form="power-form" class="danger" id="power-submit" disabled></button></div></div>
 </dialog>
-<dialog class="modal narrow" id="notify-dialog" aria-labelledby="notify-title">
-  <div class="d-head"><div><p class="small muted" id="notify-scope"></p><h1 id="notify-title">Notify owners on Webex</h1></div></div>
+<dialog class="modal" id="notify-dialog" aria-labelledby="notify-title">
+  <div class="d-head"><div><p class="small muted" id="notify-scope"></p><h1 id="notify-title">Notify owners on Webex</h1></div>
+    <p id="notify-summary" role="status"></p></div>
   <div class="d-body">
-    <p id="notify-summary"></p>
-    <label class="small" id="notify-awaiting-field" hidden><input type="checkbox" id="notify-awaiting" checked> Leave out instances whose owner already said OK to stop</label>
-    <p class="small muted" id="notify-missing" hidden></p>
-    <div class="notices" id="notify-list"></div>
+    <div id="notify-list">
+      <div class="recipients">
+        <div class="actions"><h2>Recipients</h2><button class="small ghost" id="notify-toggle">Clear all</button></div>
+        <div id="notify-owners"></div>
+        <label class="small"><input type="checkbox" id="notify-remind"> Include previously notified resources</label>
+        <details id="notify-skipped"><summary></summary><ul></ul></details>
+      </div>
+      <section class="message-preview"><h2>Webex preview</h2><div id="notify-preview"></div></section>
+    </div>
     <ul class="notify-progress" id="notify-progress" aria-live="polite"></ul>
   </div>
-  <div class="d-foot"><p class="small muted">The deployment's Webex bot sends each message as a direct message. The server writes it from its own scan, so owners only hear about resources they own.</p>
-    <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go">Send</button></div></div>
+  <div class="d-foot"><p class="small muted" id="notify-explanation"></p>
+    <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go" hidden>Send</button></div></div>
 </dialog>
 <dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
   <div class="d-head"><div><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1><p class="meta" id="detail-id"></p></div>
@@ -227,7 +250,7 @@ ${renderMicrofrontendClient("ec2")}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" popover="manual" aria-live="polite" aria-relevant="additions"></ol></section>
-${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()})});</script></body></html>`;
+${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
@@ -252,8 +275,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   let labelVersion = 0;
   // Webex owner notices: each tab says which resources it shows (see "Webex owner notices" below).
   const notifyProviders = new Map();
-  const notify = { keys: [], notices: [], sending: false, cancelled: false };
-  let activeView = "overview";
+  const notify = { keys: [], notices: [], excluded: new Set(), sending: false, cancelled: false };
+  let activeView = "workspace";
 
   function h(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
@@ -928,7 +951,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function preserveEditor(renderChanges) {
     const active = document.activeElement;
     const key = active?.dataset.editKey;
-    const panel = active?.closest("[role=tabpanel]");
+    const panel = active?.closest("[data-view-panel]");
     const region = active?.closest("[data-editor-region]") || panel;
     renderChanges();
     if (key && !active.isConnected && region && !panel?.hidden) {
@@ -1233,7 +1256,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       const result = await post("/api/power-request", { kind: "confirm", requestId: approval.requestId, confirmation: $("power-confirm").value.trim() }, "AWS did not accept the request.");
       activity("You", (action === "stop" ? "stopped " : "started ") + (resource.name || resource.resourceId) + " (" + result.status + ").");
       resource.state = action === "stop" ? "stopping" : "pending";
-      render();
+      refreshLabels();
       $("power-status").textContent = "AWS accepted the request. Waiting for the instance to reach " + result.targetState + "…";
       if (lifecycle) await saveLabels([{ ...itemFor(resource), lifecycle }]);
       const deadline = Date.now() + 180_000;
@@ -1242,7 +1265,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         await new Promise((resolve) => setTimeout(resolve, 5000));
         try {
           live = await post("/api/power-request", { kind: "status", profile: resource.profile, accountId: resource.accountId, region: resource.region, instanceId: resource.resourceId }, "Live status is unavailable.");
-          resource.state = live.state; render();
+          if (resource.state !== live.state) { resource.state = live.state; refreshLabels(); }
           $("power-status").textContent = "Live state: " + live.state + ".";
           if (live.state === result.targetState) break;
         } catch (error) { $("power-status").textContent = error.message; }
@@ -1252,7 +1275,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         $("power-dialog").close();
         toast((resource.name || resource.resourceId) + " is " + live.state + ".", action === "stop" ? { label: "Start again", run: () => openPower(resource, "resume") } : null);
         if (action === "stop") { resource.findings = resource.findings.filter((finding) => finding.kind !== "idle" && finding.kind !== "oversized"); resource.savings = resource.findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0); resource.monthly = 0; }
-        render();
+        refreshLabels();
       } else $("power-status").textContent = "The instance has not reached " + result.targetState + " yet. Check again from the table in a minute.";
     } catch (error) {
       power.working = false; $("power-cancel").disabled = false;
@@ -1287,7 +1310,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     clearTimeout(urlTimer);
     if (!restoring && navigation) navigation.commit(currentSearch(), mode);
   }
-  function scheduleUrl() { clearTimeout(urlTimer); urlTimer = setTimeout(() => commitUrl("replace"), 300); }
+  function scheduleUrl() { syncNavigation(); clearTimeout(urlTimer); urlTimer = setTimeout(() => commitUrl("replace"), 300); }
   function restoreLocation() {
     if (!URL_STATE) return;
     const parsed = URL_STATE.readLocation(location.search, location.hash, URL_STATE.legacyTabs);
@@ -1295,23 +1318,25 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     try {
       if (parsed.overviewQuery !== null && parsed.overviewQuery !== state.query) applyQuery(parsed.overviewQuery.slice(0, 200));
       // Filters go in before the tab shows, so a tab that loads on show loads them once.
-      const binding = views.get(parsed.view)?.query;
-      if (binding) {
-        URL_STATE.writeFields((id) => binding.root.querySelector("#" + id), binding.fields, parsed.params, (select, value) => select.append(h("option", { value, text: value })));
-        try { binding.apply(); } catch (error) { console.error("[ec2] view failed to restore its filters", error); }
-      }
+      restoreViewFilters(parsed.view, parsed.params);
       showView(parsed.view);
     } finally { restoring = false; }
     // Older #view= and #q= links move to the query; other fragments, such as owner reply links, stay.
     if (location.hash !== parsed.hash) history.replaceState(null, "", location.pathname + location.search + parsed.hash);
     commitUrl("replace");
   }
+  function restoreViewFilters(id, params) {
+    const binding = views.get(id)?.query;
+    if (!binding) return;
+    URL_STATE.writeFields((field) => binding.root.querySelector("#" + field), binding.fields, params, (select, value) => select.append(h("option", { value, text: value })));
+    try { binding.apply(); } catch (error) { console.error("[ec2] view failed to restore its filters", error); }
+  }
   $("search-form").addEventListener("submit", (event) => { event.preventDefault(); setQuery($("q").value); });
   let inputTimer;
   $("q").addEventListener("input", () => { clearTimeout(inputTimer); inputTimer = setTimeout(() => setQuery($("q").value), 250); });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "/" || event.metaKey || event.ctrlKey || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) || document.querySelector("dialog[open]")) return;
-    const search = activeView === "overview" ? $("q") : activeView === "shutdown" ? $("shutdown-find") : null;
+    const search = activeView === "workspace" ? $("workspace-search") : activeView === "overview" ? $("q") : activeView === "shutdown" ? $("shutdown-find") : null;
     if (search) { event.preventDefault(); search.focus(); }
   });
   $("suggestions").append(...SUGGESTIONS.map((text) => h("button", { type: "button", onclick: () => setQuery(text), text })));
@@ -1330,33 +1355,77 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   if (!("closedBy" in HTMLDialogElement.prototype)) $("detail").addEventListener("click", (event) => { if (event.target === $("detail")) $("detail").close(); });
 
   // ---------- Views ----------
-  const tabs = [...$("viewtabs").querySelectorAll("[role=tab]")];
+  const nav = $("dashboard-nav");
+  const destinations = [...nav.querySelectorAll("a[data-view]")];
+  const toggleNav = $("dashboard-nav-toggle");
+  function syncNavigation() {
+    const scope = $("workspace-scope").value;
+    const layout = $("workspace-layout").value;
+    const isShutdownBoard = activeView === "workspace" && scope === "non-essential" && layout === "board";
+    const active = isShutdownBoard ? $("nav-shutdown-board") : destinations.find((link) => link.dataset.view === activeView &&
+      !link.dataset.workspaceLayout && (!link.dataset.scope || link.dataset.scope === scope));
+    for (const link of destinations) {
+      if (link === active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+      if (link.dataset.scope) {
+        const params = new URLSearchParams({ view: "workspace" });
+        if (link.dataset.scope !== "mine") params.set("scope", link.dataset.scope);
+        if (link.dataset.workspaceLayout) params.set("layout", link.dataset.workspaceLayout);
+        link.setAttribute("href", "?" + params);
+      }
+    }
+    if (active) $("dashboard-nav-location").textContent = active.querySelector(".nav-label").textContent;
+  }
   function showView(id, { focus = false } = {}) {
     if (id !== "overview" && !views.has(id)) id = "overview";
     const changed = activeView !== id;
     activeView = id;
     document.body.dataset.view = id;
-    for (const tab of tabs) {
-      const selected = tab.dataset.view === id;
-      tab.setAttribute("aria-selected", String(selected)); tab.tabIndex = selected ? 0 : -1;
-      if (selected && focus) tab.focus();
-    }
     $("view-overview").hidden = id !== "overview";
     for (const [viewId, view] of views) view.root.hidden = viewId !== id;
-    if (changed) { document.querySelector(".dashboard-scroll").scrollTop = 0; commitUrl("push"); }
-    if (changed) publishContext();
-    if (changed) for (const listener of views.get(id)?.show || []) { try { listener(); } catch (error) { console.error("[ec2] view failed to show", error); } }
+    syncNavigation();
+    if (changed) {
+      commitUrl("push");
+      publishContext();
+      for (const listener of views.get(id)?.show || []) {
+        try { listener(); } catch (error) { console.error("[ec2] view failed to show", error); }
+      }
+    }
+    if (changed || focus) {
+      document.querySelector(".dashboard-scroll").scrollTop = 0;
+      if (!document.body.classList.contains("embedded")) window.scrollTo(0, 0);
+    }
+    if (focus) $("view-" + id).focus({ preventScroll: true });
   }
-  for (const tab of tabs) {
-    tab.addEventListener("click", () => showView(tab.dataset.view));
-    tab.addEventListener("keydown", (event) => {
-      const index = tabs.indexOf(tab);
-      const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
-      if (next === undefined) return;
-      event.preventDefault();
-      showView(tabs[(next + tabs.length) % tabs.length].dataset.view, { focus: true });
-    });
+  function openResourceScope(scope, layout = "table") {
+    commitUrl("replace");
+    const params = new URLSearchParams({ scope, layout });
+    restoreViewFilters("workspace", params);
+    const changingView = activeView !== "workspace";
+    showView("workspace", { focus: true });
+    if (!changingView) commitUrl("push");
   }
+  toggleNav.addEventListener("click", () => {
+    toggleNav.setAttribute("aria-expanded", String(toggleNav.getAttribute("aria-expanded") !== "true"));
+  });
+  nav.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !toggleNav.getClientRects().length || toggleNav.getAttribute("aria-expanded") !== "true") return;
+    event.preventDefault();
+    toggleNav.setAttribute("aria-expanded", "false");
+    toggleNav.focus();
+  });
+  for (const link of destinations) link.addEventListener("click", (event) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !URL_STATE) return;
+    event.preventDefault();
+    toggleNav.setAttribute("aria-expanded", "false");
+    if (link.dataset.scope) {
+      if (link.getAttribute("aria-current") === "page") showView("workspace", { focus: true });
+      else openResourceScope(link.dataset.scope, link.dataset.workspaceLayout);
+    } else {
+      commitUrl("replace");
+      showView(link.dataset.view, { focus: true });
+    }
+  });
   const getJson = async (path) => readJson(await fetch(route(path), { credentials: "same-origin", headers: { accept: "application/json" } }), "The request failed.");
   const postJson = async (path, body) => readJson(await fetch(route(path), { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), "The request failed.");
   // Deep links such as #view=shutdown&keep=i-… are read before views start and on every hash change.
@@ -1371,10 +1440,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       root, boot, lib: module.lib, route, h, svg, money, getJson, postJson,
       data: () => state.data, resources: () => state.resources,
       onData: (listener) => { dataListeners.push(listener); }, onShow: (listener) => { entry.show.push(listener); },
+      openResourceScope,
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
-      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityName: (value) => PRIORITIES[value] || "Unclassified",
+      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
       savePriorities: async (changes) => {
         const items = changes.map(({ row, priority }) => ({ ...itemFor(row), priority, priorityRevision: row.priorityRevision }));
@@ -1407,10 +1477,14 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   // resource, the selected rows, or the current tab's list); tabs and the detail sheet open it directly.
   const NOTICE_CHUNK = 25;
   function canNotify() { return Boolean(NOTICE_LIB && state.data?.canNotifyOwners && configuration.notifications?.webexBot); }
+  function canReviewNotices() {
+    return canNotify() || Boolean(NOTICE_LIB && state.data?.canEditLabels && !configuration.notifications?.webexBot);
+  }
   function noticeRow(resource) {
     return { key: resource.key, resourceId: resource.resourceId, name: resource.name, profile: resource.profile, accountId: resource.accountId, region: resource.region,
-      typeLabel: TYPE_LABEL[resource.type], instanceType: resource.instanceType || null, state: resource.state, monthly: resource.monthly, owner: resource.owner, ownerEmail: resource.ownerEmail || null,
-      inPlan: resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running", ownerReply: resource.ownerReply, priority: resource.priority };
+      typeLabel: TYPE_LABEL[resource.type], instanceType: resource.instanceType || null, state: resource.state, monthly: null, owner: resource.owner, ownerEmail: resource.ownerEmail || null,
+      inPlan: resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running", ownerReply: resource.ownerReply,
+      priority: resource.priority, readOnly: !canEditResource(resource), notice: resource.notice };
   }
   function screenTargets() {
     if ($("detail").open && detailResource) return { keys: [detailResource.key], scope: detailResource.name || detailResource.resourceId };
@@ -1421,59 +1495,104 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
     const provide = notifyProviders.get(activeView);
     const keys = provide ? provide() || [] : [];
-    return { keys, scope: (tabs.find((tab) => tab.dataset.view === activeView)?.textContent || activeView).replace(/\d+$/, "").trim() };
+    return { keys, scope: $("dashboard-nav-location").textContent || activeView };
+  }
+  // Format only the emphasis and link labels produced by ownerMessages. Preview
+  // links are inert so a reviewer cannot accidentally answer for an owner.
+  function noticePreview(markdown) {
+    const body = h("div", { class: "notice-copy" });
+    const tokens = /\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(https:\/\/[^)\n]+\)/g;
+    let offset = 0;
+    for (const match of markdown.matchAll(tokens)) {
+      body.append(markdown.slice(offset, match.index), match[1] ? h("strong", { text: match[1] }) :
+        h("span", { class: "preview-link", text: match[2] }));
+      offset = match.index + match[0].length;
+    }
+    body.append(markdown.slice(offset));
+    return body;
   }
   function buildNotify() {
     const rows = notify.keys.map((key) => state.byKey.get(key)).filter(Boolean).map(noticeRow);
-    const plan = rows.some((row) => row.inPlan);
-    $("notify-awaiting-field").hidden = !plan;
-    const options = { title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate, intro: configuration.shutdown?.noticeText,
-      dashboardUrl: configuration.notifications?.dashboardUrl, accountLabels: Object.fromEntries(accountLabel), maxRows: NOTICE_CHUNK };
-    const result = NOTICE_LIB.ownerMessages(rows, { ...options, onlyAwaiting: plan && $("notify-awaiting").checked });
-    // Owners with more than one message's worth get one message per 25 resources;
-    // each preview is built from exactly the rows that message sends.
-    notify.notices = result.notices.flatMap((notice) => {
-      if (notice.rows.length <= NOTICE_CHUNK) return [notice];
-      const parts = [];
-      for (let offset = 0; offset < notice.rows.length; offset += NOTICE_CHUNK) parts.push(...NOTICE_LIB.ownerMessages(notice.rows.slice(offset, offset + NOTICE_CHUNK), options).notices);
-      return parts;
-    });
-    const covered = notify.notices.reduce((sum, notice) => sum + notice.rows.length, 0);
-    const owners = new Set(notify.notices.map((notice) => notice.email)).size;
-    const planCount = notify.notices.reduce((sum, notice) => sum + notice.rows.filter((row) => row.inPlan).length, 0);
-    $("notify-summary").textContent = notify.notices.length
-      ? notify.notices.length + " message" + (notify.notices.length === 1 ? "" : "s") + " to " + owners + " owner" + (owners === 1 ? "" : "s") + " about " + covered + " resource" + (covered === 1 ? "" : "s") +
-        (planCount === covered ? " (all in the shutdown plan: owners answer OK to stop or Keep online)" : planCount ? " (" + planCount + " in the shutdown plan ask OK to stop or Keep online; the rest ask for a review)" : " (each asks the owner to review)") + ". Review each message below."
-      : result.answered.length ? "Every owner with an email has already said OK to stop. Clear the box above to send anyway."
-      : rows.length ? "None of these resources has an owner email yet. Add owner emails first." : "Nothing to notify here. Select resources, or open a tab with a list.";
-    $("notify-missing").hidden = !result.missing.length;
-    $("notify-missing").textContent = result.missing.length ? result.missing.length + " resource" + (result.missing.length === 1 ? " has" : "s have") + " no owner email and will not be notified. Search Overview for “no owner email” to add them." : "";
-    $("notify-list").replaceChildren(...notify.notices.map((notice, index) => h("details", { open: index === 0 || null },
-      h("summary", {}, ownerBadge(notice.email), h("span", { class: "meta", text: " " + notice.rows.length + " resource" + (notice.rows.length === 1 ? "" : "s") })), h("pre", { text: notice.markdown }))));
+    const { notices, skipped } = NOTICE_LIB.reviewNotices(rows, {
+      title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate,
+      intro: configuration.shutdown?.noticeText, dashboardUrl: configuration.notifications?.dashboardUrl,
+      accountLabels: Object.fromEntries(accountLabel), maxRows: NOTICE_CHUNK, includeNotified: $("notify-remind").checked,
+    }, NOTICE_LIB.ownerMessages);
+    const groups = new Map();
+    for (const notice of notices) {
+      if (!groups.has(notice.email)) groups.set(notice.email, []);
+      groups.get(notice.email).push(notice);
+    }
+    const checks = new Map();
+    const update = () => {
+      notify.notices = notices.filter((notice) => !notify.excluded.has(notice.email));
+      const covered = notify.notices.reduce((total, notice) => total + notice.rows.length, 0);
+      const owners = new Set(notify.notices.map((n) => n.email)).size;
+      $("notify-summary").textContent = owners + " owners · " + covered + " resources";
+      $("notify-toggle").textContent = owners ? "Clear all" : "Select all";
+      $("notify-toggle").disabled = !groups.size;
+      $("notify-go").hidden = !canNotify();
+      $("notify-go").disabled = !notify.notices.length;
+      $("notify-go").textContent = "Send " + notify.notices.length + " direct message" + (notify.notices.length === 1 ? "" : "s");
+    };
+    $("notify-toggle").onclick = () => {
+      const clear = notify.notices.length > 0;
+      for (const [email, check] of checks) {
+        check.checked = !clear;
+        if (clear) notify.excluded.add(email); else notify.excluded.delete(email);
+      }
+      update();
+    };
+    const preview = (email) => {
+      for (const [key, check] of checks) check.nextElementSibling.setAttribute("aria-pressed", String(key === email));
+      const parts = groups.get(email);
+      $("notify-preview").replaceChildren(...(parts ? [ownerBadge(email), ...parts.map((part, index) =>
+        h("article", {}, parts.length > 1 ? h("strong", { text: "Message " + (index + 1) + " of " + parts.length }) : null,
+          noticePreview(part.markdown)))] : [h("p", { class: "muted", text: "No eligible recipients. Review the skipped resources." })]));
+    };
+    $("notify-owners").replaceChildren(...[...groups].map(([email, parts]) => {
+      const count = parts.reduce((sum, item) => sum + item.rows.length, 0);
+      const check = h("input", { type: "checkbox", checked: !notify.excluded.has(email), "aria-label": "Include " + email,
+        onchange: () => { if (check.checked) notify.excluded.delete(email); else notify.excluded.add(email); update(); } });
+      checks.set(email, check);
+      return h("div", {}, check, h("button", { type: "button", onclick: () => preview(email) },
+        h("span", { text: email }), h("b", { text: count })));
+    }));
+    preview(groups.keys().next().value);
+    $("notify-skipped").hidden = !skipped.length;
+    $("notify-skipped").querySelector("summary").textContent = skipped.length + " skipped";
+    $("notify-skipped").querySelector("ul").replaceChildren(...skipped.map(({ row, reason }) =>
+      h("li", {}, h("span", { text: row.name || row.resourceId }), h("span", { class: "muted", text: reason }))));
+    $("notify-explanation").textContent = canNotify()
+      ? "The bot sends direct messages only. Resource ownership is checked again before sending."
+      : "Preview only. Webex sending is disabled here.";
     $("notify-list").hidden = false;
     $("notify-progress").replaceChildren();
-    $("notify-go").hidden = !notify.notices.length; $("notify-go").disabled = false;
-    $("notify-go").textContent = "Send " + notify.notices.length + " message" + (notify.notices.length === 1 ? "" : "s");
-    $("notify-cancel").textContent = "Cancel";
+    $("notify-cancel").textContent = canNotify() ? "Cancel" : "Close";
+    update();
   }
-  function openNotify(keys, { scope = "", awaiting = true } = {}) {
-    if (!canNotify()) { toast("Webex notices are not available to you here."); return; }
+  function openNotify(keys, { scope = "" } = {}) {
+    if (!canReviewNotices() || notify.sending) { toast("Webex notices are not available here."); return; }
     if ($("detail").open) $("detail").close();
-    notify.keys = [...new Set(keys)].slice(0, 2000);
+    notify.keys = [...new Set(keys)];
+    notify.excluded.clear();
     $("notify-scope").textContent = scope;
-    $("notify-awaiting").checked = awaiting; $("notify-awaiting").disabled = false;
+    $("notify-remind").checked = false;
+    $("notify-skipped").open = true;
     buildNotify();
     $("notify-dialog").showModal();
   }
   $("notify-webex").addEventListener("click", () => { const target = screenTargets(); openNotify(target.keys, { scope: target.scope }); });
   $("bulk-notify").addEventListener("click", () => openNotify([...state.selected], { scope: state.selected.size + " selected on Overview" }));
-  $("notify-awaiting").addEventListener("change", () => { if (!notify.sending) buildNotify(); });
+  $("notify-remind").addEventListener("change", () => { if (!notify.sending) buildNotify(); });
   $("notify-cancel").addEventListener("click", () => { if (!notify.sending) $("notify-dialog").close(); else notify.cancelled = true; });
   $("notify-dialog").addEventListener("cancel", (event) => { if (notify.sending) event.preventDefault(); });
   $("notify-go").addEventListener("click", async () => {
+    if (!canNotify() || notify.sending || !notify.notices.length) return;
     const notices = notify.notices;
+    const includeNotified = $("notify-remind").checked;
     notify.sending = true; notify.cancelled = false;
-    $("notify-awaiting").disabled = true; $("notify-go").hidden = true; $("notify-list").hidden = true;
+    $("notify-go").hidden = true; $("notify-list").hidden = true;
     $("notify-cancel").textContent = "Stop after current";
     const nodes = notices.map((notice) => {
       const node = h("span", { "data-status": "queued", text: "Queued" });
@@ -1488,7 +1607,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       set(index, "working", "Sending…");
       try {
         const items = notice.rows.map((row) => ({ profile: row.profile, region: row.region, accountId: row.accountId, resourceId: row.resourceId }));
-        const result = await post("/api/workload-priority", { kind: "owner-notice", email: notice.email, items }, "Could not send the Webex message.");
+        const result = await post("/api/workload-priority", { kind: "owner-notice", email: notice.email, items, includeNotified }, "Could not send the Webex message.");
         const results = result?.results || [];
         for (const item of results) { const resource = state.byKey.get(item.accountId + ":" + item.region + ":" + item.resourceId); if (resource && item.notice) resource.notice = item.notice; }
         const left = results.filter((item) => item.error && !item.notice).length;
@@ -1550,7 +1669,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     restoreLocation();
     navigation = URL_STATE.createNavigation({ appId: "ec2", appPath, restore: restoreLocation });
     commitUrl("replace");
-  } else showView("overview");
+  } else showView("workspace");
   void load(false);
 }
 
@@ -1588,12 +1707,34 @@ a{color:var(--accent-ink)}svg.i{width:16px;height:16px;flex:none;fill:none;strok
 .agents{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}.agent-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:3px 9px;border:1px solid var(--line);border-radius:99px;background:var(--surface)}
 .agent-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--good)}.agent-chip[data-busy]{color:var(--accent-ink);border-color:var(--accent)}.agent-chip[data-busy] .dot{background:var(--accent);animation:pulse 1s ease-in-out infinite}
 .scan{display:flex;align-items:center;gap:6px;color:var(--muted)}.scan .pulse{width:8px;height:8px;border-radius:50%;background:var(--accent);animation:pulse 1s infinite}.scan button{padding:2px 8px}
-.viewtabs{position:sticky;top:57px;z-index:4;border-bottom:1px solid var(--line);background:color-mix(in oklab,var(--bg) 88%,transparent);backdrop-filter:blur(10px)}
-.viewtabs [role=tablist]{display:flex;gap:2px;overflow-x:auto;scrollbar-width:thin}
-.viewtabs [role=tab]{display:inline-flex;align-items:center;gap:6px;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:12px 14px;color:var(--muted);font:inherit;font-weight:600;white-space:nowrap;cursor:pointer}
-.viewtabs [role=tab]:hover{color:var(--text)}
-.viewtabs [role=tab][aria-selected=true]{color:var(--text);border-bottom-color:var(--accent)}
-.viewtabs [role=tab]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.dashboard-layout{display:grid;grid-template-columns:216px minmax(0,1fr);align-items:start;max-width:1720px;margin-inline:auto}
+.dashboard-nav{position:sticky;top:57px;max-height:calc(100dvh - 57px - var(--assistant-space));overflow:auto;scrollbar-width:thin;padding:18px 12px;border-inline-end:1px solid var(--line);background:var(--surface)}
+#dashboard-nav-toggle{display:none}
+.dashboard-nav .nav-group+.nav-group{border-top:1px solid var(--line);margin-top:13px;padding-top:12px}
+.nav-group p{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:0 12px 6px}
+.nav-group ul{display:grid;gap:2px}
+.nav-group a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:33px;padding:5px 10px;border-radius:7px;border-inline-start:2px solid transparent;color:var(--text);font-size:13px;text-decoration:none}
+.nav-group a:hover{background:var(--raised)}
+.nav-group a[aria-current=page]{font-weight:700;border-inline-start-color:var(--accent);background:var(--accent-wash);color:var(--accent-ink)}
+.dashboard-main{min-width:0;padding-inline:clamp(14px,2.2vw,32px)}
+.dashboard-main [data-view-panel]:focus{outline:none}
+@media(max-width:1050px){
+  .dashboard-layout{display:block}
+  .dashboard-nav{position:static;max-height:none;overflow:visible;padding:0;border:0;border-bottom:1px solid var(--line)}
+  #dashboard-nav-toggle{display:flex;justify-content:flex-start;gap:12px;width:100%;min-height:48px;border:0;border-radius:0;padding:9px 16px;background:var(--surface);text-align:start;white-space:normal}
+  #dashboard-nav-toggle span{color:var(--muted);font-size:12px}
+  #dashboard-nav-toggle strong{color:var(--accent-ink)}
+  #dashboard-nav-toggle::after{content:"";inline-size:7px;block-size:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin-inline-start:auto;margin-inline-end:2px}
+  #dashboard-nav-toggle[aria-expanded=true]::after{transform:rotate(225deg)}
+  #dashboard-nav-toggle[aria-expanded=false]+div{display:none}
+  #dashboard-nav-links{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:12px;padding:10px 12px 14px}
+  .dashboard-nav .nav-group+.nav-group{border:0;margin-top:0;padding-top:0}
+  .nav-group a{min-height:38px}
+}
+@media(max-width:550px){
+  #dashboard-nav-links{grid-template-columns:1fr 1fr;gap:12px}
+  .nav-group:first-child{grid-row:span 2}
+}
 .tabcount{min-inline-size:1.5em;padding:0 6px;border-radius:999px;background:var(--accent-wash);color:var(--text);font-size:.75rem;font-variant-numeric:tabular-nums;text-align:center}
 .viewpanel{padding-block:18px 48px}
 .viewpanel:focus-visible{outline:none}
@@ -1650,8 +1791,25 @@ tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody
   color:var(--accent-ink);background:var(--accent-wash);border:1px solid color-mix(in oklab,var(--accent) 35%,var(--surface))}
 .owner-email>span:last-child{overflow:hidden;text-overflow:ellipsis}.owner-email .at{font-weight:700}
 .owner-email[data-missing]{color:var(--muted);background:transparent;border:1px dashed color-mix(in oklab,var(--warn) 60%,var(--surface))}
-.notices{display:grid;gap:8px;margin-block:10px;max-block-size:46vh;overflow:auto}.notices details{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--raised)}
-.notices summary{cursor:pointer;display:flex;align-items:center;gap:8px}.notices pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:8px 0 0;color:var(--muted)}
+body[data-view=workspace] #notify-webex{display:none}
+
+#notify-list{display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,1.55fr);gap:18px;align-items:start}
+#notify-list h2{font-size:16px}
+#notify-list>div,#notify-list>section{border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
+#notify-owners>div,#notify-skipped li{display:flex;align-items:center;gap:10px;margin-block:8px}
+#notify-owners input{flex:none}
+#notify-owners button{min-width:0;width:100%;justify-content:space-between;white-space:normal;text-align:start;background:transparent}
+#notify-owners button[aria-pressed=true]{color:var(--accent-ink);background:var(--accent-wash);border-color:var(--accent)}
+#notify-owners button span,#notify-skipped li span{overflow-wrap:anywhere}
+#notify-skipped{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;font-size:13px}
+#notify-skipped summary{cursor:pointer;font-weight:600}
+#notify-skipped li{justify-content:space-between}
+#notify-preview{margin-top:10px}
+#notify-preview article{background:var(--raised);border-radius:10px;padding:14px;margin-top:12px}
+#notify-preview .notice-copy{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:14px}
+#notify-preview .preview-link{color:var(--accent-ink);font-weight:600}
+#notify-owners button:not([aria-pressed=true]):hover{background:var(--raised)}
+@media(max-width:780px){#notify-list{grid-template-columns:minmax(0,1fr)}#notify-dialog .d-body{padding:10px}#notify-dialog .d-foot{padding:10px}}
 .notify-progress{list-style:none;padding:0;margin:8px 0;display:grid;gap:6px}.notify-progress li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .notify-progress [data-status]{margin-inline-start:auto;font-size:12px}.notify-progress [data-status=done]{color:var(--good)}.notify-progress [data-status=failed]{color:var(--crit)}.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;color:var(--muted);background:var(--track)}
 .badge[data-priority=non-essential]{color:var(--accent-ink);background:var(--accent-wash)}.badge[data-priority=essential]{color:light-dark(#7a5200,#ffe3a1);background:color-mix(in oklab,var(--warn) 18%,var(--surface))}.badge[data-priority=critical]{color:light-dark(#9b1c1c,#ffc1ce);background:color-mix(in oklab,var(--crit) 16%,var(--surface))}
@@ -1684,7 +1842,7 @@ dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh
 .email-edit input[aria-invalid]{border-color:var(--crit)}.email-edit button{justify-self:start;padding:4px 10px}
 .email-edit [role=status]{white-space:normal;overflow-wrap:anywhere;color:var(--text)}.email-edit [role=status]:empty{display:none}
 .owner-cell{min-width:155px;gap:5px}.life{flex-wrap:wrap}select.badge.badge-select{min-height:32px}select[aria-busy=true]{opacity:.65;cursor:progress}
-@media(max-width:760px){.top{position:static}.viewtabs{top:0}.top-inner{gap:6px;padding-block:8px}.agents{display:none}.scan{margin-inline-start:auto}.email-edit input[type=email],#label-form input{font-size:16px}}
+@media(max-width:760px){.top{position:static}.top-inner{gap:6px;padding-block:8px}.agents{display:none}.scan{margin-inline-start:auto}.email-edit input[type=email],#label-form input{font-size:16px}}
 @media(prefers-reduced-motion:no-preference){.sheet[open]{animation:slide-in .22s ease-out}.modal[open]{animation:rise .18s ease-out}}
 @keyframes slide-in{from{translate:40px 0;opacity:.4}}@keyframes rise{from{translate:0 10px;opacity:.6}}@keyframes pulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 .pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.step{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--raised);display:grid;gap:3px}

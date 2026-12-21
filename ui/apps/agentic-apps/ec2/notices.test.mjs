@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ownerMessages } from "./notices.mjs";
+import { ownerMessages, reviewNotices } from "./notices.mjs";
 
 const row = (id, extra = {}) => ({
   resourceId: id, name: null, profile: "dev", accountId: "111122223333", region: "us-east-2", typeLabel: "EC2 instance", instanceType: "t3.large",
@@ -80,4 +80,26 @@ test("during a shutdown, running instances outside the plan say why they stay on
   const noShutdown = ownerMessages(rows, { ...options, stopDate: null }).notices[0].markdown;
   assert.match(noShutdown, /Please check that each one is still needed/);
   assert.doesNotMatch(noShutdown, /stays online/);
+});
+
+test("review excludes replies, missing email, read-only accounts and prior notices by default", () => {
+  const owned = { ownerEmail: "owner@example.org" };
+  const input = [row("i-1"), row("i-2", { ...owned, notice: { at: "today" } }),
+    row("i-3", { ...owned, ownerReply: { decision: "keep" } }), row("i-4", { ...owned, ownerReply: { decision: "stop" } }),
+    row("i-5", { ...owned, readOnly: true })];
+  const result = reviewNotices(input, options, ownerMessages);
+  assert.equal(result.notices.length, 0);
+  assert.deepEqual(result.skipped.map(({ reason }) => reason), ["Missing email", "Already notified", "Keep online", "OK to stop", "Read-only account"]);
+  const reminder = reviewNotices(input, { ...options, includeNotified: true }, ownerMessages);
+  assert.deepEqual(reminder.notices.flatMap((message) => message.rows.map((r) => r.resourceId)), ["i-2"]);
+});
+
+test("Webex review normalizes email and isolates resources in every message and reply link", () => {
+  const input = Array.from({ length: 26 }, (_, i) => row("i-" + (100 + i), { ownerEmail: i % 2 ? "a@example.org" : "A@example.org" }));
+  input.push(row("i-999", { ownerEmail: "b@example.org" }));
+  const { notices } = reviewNotices(input, options, ownerMessages);
+  assert.deepEqual(notices.map((n) => [n.email, n.rows.length]), [["a@example.org", 25], ["a@example.org", 1], ["b@example.org", 1]]);
+  assert.doesNotMatch(notices[0].markdown, /i-125|i-999/);
+  assert.match(notices[1].markdown, /i-125/);
+  assert.doesNotMatch(notices[1].markdown, /i-100|i-999/);
 });

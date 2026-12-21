@@ -392,6 +392,11 @@ async function sendOwnerNotice(input, identity, response) {
       const [withLabels] = await labels.list([{ ...withPriority, resourceId: target.resourceId }]);
       const owner = resourceOwnerEmail(withLabels.workloadLabels, row.tags, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys);
       if (owner !== request.email) { results.push({ ...result, error: owner ? "Its owner is " + owner + "." : "It has no owner email." }); continue; }
+      // A reply or another operator's notice may have arrived since batch review.
+      if (withLabels.workloadLabels?.ownerReply || (withLabels.workloadLabels?.notice && input.includeNotified !== true)) {
+        results.push({ ...result, error: "This resource already has an owner reply or notice. Refresh before reviewing again." });
+        continue;
+      }
       const priority = withPriority.workloadPriority?.value || null;
       const inPlan = kind === "instance" && priority === "non-essential" && row.state === "running";
       const name = kind === "instance" ? row.name : row.name || row.publicIp || null;

@@ -6,7 +6,7 @@ test("the landing page embeds escaped configuration and the shared clients", () 
   const html = renderCommandCenter({ basePath: "/apps/ec2", appPath: "/apps/ec2", compact: true, configuration: {
     accounts: [{ profile: "dev", accountId: "111111111111", label: "</script><b>dev" }], regions: ["us-east-1"], agentId: "agent", powerProfiles: ["dev"], labelsEnabled: true, resourceExplorer: false,
   } });
-  assert.match(html, /<body class="compact" data-view="overview">/);
+  assert.match(html, /<body class="compact" data-view="workspace">/);
   assert.equal(html.includes("</script><b>dev"), false);
   assert.match(html, /\\u003c\/script>\\u003cb>dev/);
   assert.match(html, /invokeAgenticApp/);
@@ -20,7 +20,7 @@ test("the landing page embeds escaped configuration and the shared clients", () 
 test("view helpers reach each other by name once sent to the browser", async () => {
   const { DASHBOARD_VIEWS, serializeViews } = await import("./command-center.mjs");
   const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
-  assert.deepEqual(views.map((view) => view.id), ["shutdown", "costs", "gpu", "explorer", "investigations"]);
+  assert.deepEqual(views.map((view) => view.id), ["workspace", "shutdown", "costs", "gpu", "explorer", "investigations"]);
   const gpu = views.find((view) => view.id === "gpu");
   const fleet = gpu.lib.gpuFleet([{ type: "ec2-instance", gpu: true, instanceType: "g5.xlarge", state: "running", monthly: 700, findings: [], usage: { avgCpu: 1 } }]);
   assert.equal(fleet.models[0].model, "NVIDIA A10G");

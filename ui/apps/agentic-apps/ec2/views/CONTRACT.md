@@ -34,7 +34,7 @@ constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
 | `onData(fn)` | `fn(raw, resources)` after every load or refresh |
 | `onLabels(fn)` | Refresh the view from normalized resources after an edit without refetching inventory |
 | `canEditResource(row)` / `labelReadOnlyReason(row)` | Check editor and account permissions or explain a read-only row |
-| `ownerEmailEditor(row)` / `lifecycleBadge(row)` / `priorityName(value)` | Shared owner email and lifecycle controls with read-only fallbacks, and the priority display name |
+| `ownerEmailEditor(row)` / `priorityBadge(row)` / `lifecycleBadge(row)` / `priorityName(value)` | Shared owner email and lifecycle controls with read-only fallbacks, and the priority display name |
 | `savePriorities(changes)` | Save a list of `{ row, priority }` edits with optimistic revisions. Returns one result per input in order and refreshes label subscribers |
 | `onShow(fn)` | `fn()` each time this tab becomes visible; load lazily here |
 | `openResource(key)` | Open the shared detail sheet for `accountId:region:resourceId` |
@@ -47,6 +47,7 @@ constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
 | `notify(keys, { scope })` | Open the page's Webex owner notice dialog for these resource keys (`accountId:region:resourceId`) |
 | `notifyTargets(fn)` | `fn()` returns the resource keys this tab shows right now; the header's **Notify on Webex** uses it while this tab is open |
 | `accountBadge(profile, { region })` / `ownerBadge(email)` | The page's account badge (colored dot and name) and owner email pill; use them wherever a row shows an account or an owner email |
+| `canReviewNotices()` | Whether the caller can open the Webex review, including preview-only deployments. Sending still requires `canNotifyOwners()`. |
 | `queryChanged()` | Call after your filters take effect (input, change, submit, a button that sets a filter), so the address bar follows. The page debounces it and replaces the current history entry |
 
 Use the page's CSS variables (`--bg`, `--surface`, `--raised`, `--line`, `--line-2`, `--text`,
