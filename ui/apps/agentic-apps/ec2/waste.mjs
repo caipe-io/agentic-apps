@@ -148,7 +148,7 @@ export function suggestLifecycle(findings, hasOwner) {
 export function proposeLabels({ instances = [], volumes = [], addresses = [], findings = [] }, ownerTagKeys) {
   const wanted = ownerTagKeys.map(normalizeKey);
   const tagOwner = (row) => row.tags?.find((tag) => wanted.includes(normalizeKey(tag.key)) && tag.value.trim())?.value.trim() || null;
-  const ownerOf = (row) => row.workloadLabels?.owner || tagOwner(row);
+  const ownerOf = (row) => row.eksNode ? null : row.workloadLabels?.owner || tagOwner(row);
   const prefixes = ownerPrefixes([...instances, ...volumes], ownerOf);
   const byResource = new Map();
   for (const finding of findings) {
@@ -166,7 +166,7 @@ export function proposeLabels({ instances = [], volumes = [], addresses = [], fi
     const id = row.accountId + ":" + row.region + ":" + resourceId;
     const proposal = { id, type, resourceId, name: row.name ?? row.publicIp ?? null, accountId: row.accountId, profile: row.profile, region: row.region };
     // Resources already owned through a label or an owner tag need no owner proposal.
-    if (!ownerOf(row)) {
+    if (!row.eksNode && !ownerOf(row)) {
       const owner = suggestOwner(row, ownerTagKeys, prefixes);
       if (owner) proposal.owner = owner;
     }

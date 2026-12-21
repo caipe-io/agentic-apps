@@ -103,3 +103,12 @@ test("Webex review normalizes email and isolates resources in every message and 
   assert.match(notices[1].markdown, /i-125/);
   assert.doesNotMatch(notices[1].markdown, /i-100|i-999/);
 });
+
+test("EKS nodes with stale email addresses are skipped even for reminders", () => {
+  const ownerEmail = "owner@example.org";
+  const node = row("i-00000001", { ownerEmail, eksNode: true });
+  const other = row("i-00000002", { ownerEmail });
+  const result = reviewNotices([node, other], { ...options, includeNotified: true }, ownerMessages);
+  assert.deepEqual(result.skipped, [{ row: node, reason: "EKS node" }]);
+  assert.deepEqual(result.notices[0].rows, [other]);
+});

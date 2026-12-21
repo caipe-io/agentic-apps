@@ -77,3 +77,19 @@ test("the dashboard exposes the Resource Explorer only when configured and keeps
   assert.match(render(true), /id="tab-explorer"[^>]*>\s*<span class="nav-label">Resource Explorer/);
   assert.match(render(true), /id="tab-overview"[^>]*>\s*<span class="nav-label">Fleet overview/);
 });
+
+test("Explorer suppresses owner tags on EKS nodes and clusters, preserving ordinary instances", async () => {
+  const owner = { Key: "Owner", Value: "owner@example.org" };
+  const entry = (service, id, tags) => ({
+    Service: service, Arn: "arn:aws:" + service + ":us-east-2:" + scope.accountId + ":" + id,
+    OwningAccountId: scope.accountId, Region: "us-east-2", Properties: [{ Name: "tags", Data: tags }],
+  });
+  const client = { send: async () => ({ Resources: [
+    entry("ec2", "instance/" + instanceId, [owner, { Key: "aws:eks:cluster-name", Value: "primary" }]),
+    entry("eks", "cluster/primary", [owner]),
+    entry("ec2", "instance/i-00000001", [owner]),
+  ] }) };
+  const list = createResourceExplorerInventory({ ...configuration, ownerTagKeys: ["Owner"] }, scope, { client });
+  const { resources } = await list(readResourceFilters(new URLSearchParams()));
+  assert.deepEqual(resources.map((row) => row.owner), [null, null, owner.Value]);
+});

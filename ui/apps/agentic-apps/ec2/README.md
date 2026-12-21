@@ -13,6 +13,11 @@ resolved owner email, including configured tag aliases. A missing viewer email
 never expands the view to the whole fleet. Use **All Resources** for instances,
 volumes and unassociated Elastic IPs. These filters do not change permissions.
 
+- EKS worker instances remain in **All Resources** without an individual owner.
+  A nonempty `aws:eks:cluster-name`, `eks:cluster-name`, `eks:eks-cluster-name`
+  or `eks:nodegroup-name` tag identifies a node. The dashboard ignores saved
+  owners and mail aliases for these instances, skips owner Webex notices and
+  excludes them from **My Resources** and **Missing email**. AWS tags stay intact.
 - Use **Critical Resources**, **Non-essential**, **Unclassified** or **Missing email**
   to review the inventory by priority or ownership. **Table** and **Board** share
   the same filters, selection and inline editors. Select a name for details.

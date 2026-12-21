@@ -33,8 +33,8 @@ export function workspaceRows(resources, { scope, viewer, account, priority, tea
   return resources.filter((row) => {
     const instance = row.type === "ec2-instance";
     const group = instance ? row.priority || "unclassified" : "other";
-    if (scope === "mine" && (!email || row.ownerEmail?.trim().toLowerCase() !== email)) return false;
-    if (scope === "missing" && row.ownerEmail) return false;
+    if (scope === "mine" && (row.eksNode || !email || row.ownerEmail?.trim().toLowerCase() !== email)) return false;
+    if (scope === "missing" && (row.eksNode || row.ownerEmail)) return false;
     if (["critical", "non-essential", "unclassified"].includes(scope) && group !== scope) return false;
     if (priority && group !== priority) return false;
     if (account && row.profile !== account) return false;
@@ -54,6 +54,7 @@ export function workspaceStatus(row) {
   if (row.ownerReply?.decision === "keep") return "Keep online requested";
   if (row.type !== "ec2-instance" || row.priority !== "non-essential" || row.state !== "running") return row.state;
   if (row.ownerReply?.decision === "stop") return "OK to stop";
+  if (row.eksNode) return "EKS node";
   if (!row.ownerEmail) return "Missing email";
   return row.notice ? "Awaiting reply" : "To notify";
 }
