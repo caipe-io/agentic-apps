@@ -1494,8 +1494,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function noticeRow(resource) {
     return { key: resource.key, resourceId: resource.resourceId, name: resource.name, profile: resource.profile, accountId: resource.accountId, region: resource.region,
       typeLabel: TYPE_LABEL[resource.type], instanceType: resource.instanceType || null, state: resource.state, monthly: null, owner: resource.owner, ownerEmail: resource.ownerEmail || null,
-      inPlan: resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running", ownerReply: resource.ownerReply,
-      priority: resource.priority, ownerExclusion: resource.ownerExclusion, readOnly: !canEditResource(resource), notice: resource.notice };
+      ownerReply: resource.ownerReply, ownerExclusion: resource.ownerExclusion, readOnly: !canEditResource(resource), notice: resource.notice };
   }
   function screenTargets() {
     if ($("detail").open && detailResource) return { keys: [detailResource.key], scope: detailResource.name || detailResource.resourceId };
@@ -1525,8 +1524,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function buildNotify() {
     const rows = notify.keys.map((key) => state.byKey.get(key)).filter(Boolean).map(noticeRow);
     const { notices, skipped } = NOTICE_LIB.reviewNotices(rows, {
-      title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate,
-      intro: configuration.shutdown?.noticeText, reviewText: configuration.shutdown?.reviewText, dashboardUrl: configuration.notifications?.dashboardUrl,
+      title: configuration.shutdown?.title, reviewText: configuration.shutdown?.reviewText, dashboardUrl: configuration.notifications?.dashboardUrl,
       accountLabels: Object.fromEntries(accountLabel), maxRows: NOTICE_CHUNK, includeNotified: $("notify-remind").checked,
     }, NOTICE_LIB.ownerMessages);
     const groups = new Map();

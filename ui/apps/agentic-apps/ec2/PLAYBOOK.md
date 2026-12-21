@@ -30,32 +30,22 @@ other within `EC2_LABEL_TAG_REFRESH_SECONDS` (five minutes by default).
 
 ## 2. Send the Webex notice
 
-1. On **Shutdown plan**, choose **Notify owners on Webex**. (From any other screen, **Notify on Webex** in the
-   header messages the owners of what is on screen; resources outside the plan get a request to review them.)
-2. Review each message. There is one per owner email (at most 25 resources each), listing their running Non-essential instances.
-   Every instance line has an **OK to stop** link and a **Keep online** link, and the message ends with **Review and answer all** and your email for questions.
-3. Choose **Send**. The dashboard's Webex bot sends each message as a direct message and reports a result per owner. The server builds each message from its own data, and leaves out any instance the recipient no longer owns or that is no longer running and Non-essential.
-   Each instance that was sent a notice shows **Awaiting** under **Owner reply**.
+1. Choose **Notify owners on Webex** on the shutdown plan or **Notify via Webex** from the workspace.
+2. Check the recipients and resource list. All priorities use the same ownership review, with up to 25 resources per message.
+3. Choose **Send**. The server verifies ownership again before sending. A notice on a scheduled VM records outreach only.
 
-## 3. The owner confirms
+## 3. Review responses
 
-The owner opens a link and signs in to Grid if asked; the link survives sign-in.
-The dashboard opens **Can we stop these over the break?** with their instances:
+Follow the response instructions in the configured message. Replies in a Webex space do not update dashboard labels or record permission to stop an instance.
+Dashboard answers from earlier notices remain valid. Review the responses separately before taking action.
 
-- **OK to stop**: the instance stays in the plan and is marked **OK to stop**, with who answered and when.
-- **Keep online**: the instance is relabeled **Essential** and leaves the plan. It is listed under
-  **Show → Owner overrides (kept online)** (or **View overrides**), with who answered (owner or editor), when, and the optional reason.
-
-A link only preselects an answer. Nothing is saved until the owner chooses **Save answers**, so link previews cannot answer for anyone.
-The server checks the signed-in email against each instance's owner email. Someone else's instance shows who owns it and cannot be answered.
-
-## 4. Track the answers
+## 4. Track dashboard answers
 
 - **Tiles**: **Owner said OK to stop** shows the confirmed count, plus how many are awaiting and how many were not notified.
 - **Show** filter: *Owner said OK to stop*, *Awaiting owner reply*, *Owner not notified*.
 - **Owner reply** column: hover for who answered and why.
 - **Download CSV** includes an *Owner reply* column for sharing.
-- **Reminders**: choose **Notify owners on Webex** again. *Leave out instances whose owner already said OK to stop* is on by default, so only owners with open questions are messaged.
+- **Reminders**: opt in to include previously notified instances without dashboard answers. Check Webex responses first.
 
 ## 5. Stop the confirmed instances
 

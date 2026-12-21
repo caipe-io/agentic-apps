@@ -8,80 +8,65 @@ const row = (id, extra = {}) => ({
 });
 const options = { title: "Holiday shutdown", stopDate: "2026-12-23", dashboardUrl: "https://grid.example.com/apps/ec2?view=gpu#q=x", accountLabels: { dev: "Dev" } };
 
-test("one message per owner: plan instances ask OK to stop or Keep online", () => {
-  const { notices, missing } = ownerMessages([
-    row("i-0000000a", { ownerEmail: "jane@example.com", owner: "Jane", name: "build-box" }),
-    row("i-0000000b", { ownerEmail: "jane@example.com" }),
-    row("i-0000000d", { owner: "Team without email" }),
-  ], options);
-  assert.deepEqual(notices.map((notice) => [notice.email, notice.rows.length]), [["jane@example.com", 2]]);
-  assert.deepEqual(missing.map((item) => item.resourceId), ["i-0000000d"]);
-  const jane = notices[0];
-  assert.equal(jane.owner, "Jane");
-  assert.match(jane.markdown, /^\*\*Holiday shutdown: please confirm 2 EC2 instances slated to stop by Wed, Dec 23, 2026\*\*/);
-  assert.match(jane.markdown, /- build-box \(i-0000000a\) · Dev · us-east-2 · t3\.large · \[OK to stop\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=stop\) · \[Keep online\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=keep\)$/m);
-  assert.match(jane.markdown, /\[Review and answer all 2\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a,i-0000000b\)/);
-  assert.doesNotMatch(jane.markdown, /Questions\?|Reply to/);
+const ownerEmail = "owner@example.org";
+const reviewText = "**{heading} - Action required**\n\n{resources}\n\n[Join the space](https://eurl.io/#example)";
+const legacy = /please confirm|slated to stop|OK to stop|Keep online|Review and answer|respond=|choice=|legacy intro|stays online/i;
+
+test("running Non-essential instances always use ownership review, including reminders", () => {
+  const instance = row("i-00000001", { ownerEmail, name: "primary" });
+  const settings = { ...options, reviewText, intro: "legacy intro" };
+  const expected = ownerMessages([instance], settings).notices[0].markdown;
+  assert.ok(expected.startsWith("**Holiday shutdown · 1 VM - Action required**"));
+  assert.ok(expected.includes("**primary** · running · [Open](https://grid.example.com/apps/ec2?q=i-00000001)"));
+  assert.ok(expected.endsWith("[Join the space](https://eurl.io/#example)"));
+  assert.doesNotMatch(expected, legacy);
+  for (const priority of ["critical", "essential", "non-essential", null]) {
+    const input = [{ ...instance, priority, inPlan: priority === "non-essential", notice: { at: "today" } }];
+    const preview = reviewNotices(input, { ...settings, includeNotified: true }, ownerMessages);
+    assert.equal(preview.notices[0].markdown, expected);
+  }
 });
 
-test("resources outside the plan ask the owner to review, with a link that opens each one", () => {
-  const [notice] = ownerMessages([
-    row("i-0000000c", { ownerEmail: "omar@example.com", state: "stopped", inPlan: false, priority: null, monthly: 0 }),
-    row("vol-0000000a", { ownerEmail: "omar@example.com", inPlan: false, typeLabel: "EBS volume", instanceType: null, state: "available", monthly: 12.4 }),
-    row("i-0000000f", { ownerEmail: "omar@example.com", name: "api" }),
-  ], options).notices;
-  assert.equal(notice.plan.length, 1); assert.equal(notice.review.length, 2);
-  assert.match(notice.markdown, /\*\*Please review 2 AWS resources you own\*\*/);
-  assert.match(notice.markdown, /- i-0000000c · Dev · us-east-2 · t3\.large · stopped · \[Open\]\(https:\/\/grid\.example\.com\/apps\/ec2\?q=i-0000000c\)$/m);
-  assert.match(notice.markdown, /- vol-0000000a · Dev · us-east-2 · EBS volume · available · \$12\/mo · \[Open\]/);
-  assert.ok(notice.markdown.indexOf("please confirm 1 EC2 instance") < notice.markdown.indexOf("Please review"), "plan questions come first");
-});
-
-test("without a dashboard URL there are no links; reminders skip owners who said OK to stop", () => {
-  const plain = ownerMessages([row("i-0000000a", { ownerEmail: "jane@example.com" })], { ...options, dashboardUrl: "" }).notices[0].markdown;
-  assert.doesNotMatch(plain, /Keep online|\]\(/);
+test("one mixed review per recipient with a single heading and only resource links", () => {
   const rows = [
-    row("i-0000000a", { ownerEmail: "jane@example.com", ownerReply: { decision: "stop", by: "jane@example.com", at: "2026-12-18T10:00:00Z" } }),
-    row("i-0000000b", { ownerEmail: "jane@example.com" }),
+    row("i-00000001", { ownerEmail }),
+    row("i-00000002", { ownerEmail, priority: null, inPlan: false }),
+    row("i-00000003", { ownerEmail, state: "stopped", inPlan: false }),
+    row("i-00000004", { ownerEmail: "other@example.org" }),
+    row("i-00000005"),
   ];
-  const reminder = ownerMessages(rows, { ...options, onlyAwaiting: true });
-  assert.deepEqual(reminder.notices.map((notice) => notice.rows.map((item) => item.resourceId)), [["i-0000000b"]]);
-  assert.deepEqual(reminder.answered.map((item) => item.resourceId), ["i-0000000a"]);
-  assert.equal(ownerMessages(rows, options).notices[0].rows.length, 2);
+  const { notices, missing } = ownerMessages(rows, { ...options, reviewText });
+  assert.equal(notices.length, 2);
+  assert.deepEqual(missing, [rows[4]]);
+  const md = notices.find((notice) => notice.email === ownerEmail).markdown;
+  assert.ok(md.startsWith("**Holiday shutdown · 3 VMs - Action required**"));
+  assert.equal(md.match(/Action required/g).length, 1);
+  assert.equal(md.match(/Join the space/g).length, 1);
+  assert.equal(md.match(/\[Open\]/g).length, 3);
+  assert.ok(md.includes("stopped"));
+  assert.doesNotMatch(md, legacy);
+  assert.doesNotMatch(md, /i-00000004|i-00000005/);
+});
+
+test("without a template or date the fallback is always a review", () => {
+  const rows = [row("i-00000001", { ownerEmail })];
+  for (const settings of [options, {}]) {
+    const md = ownerMessages(rows, settings).notices[0].markdown;
+    assert.ok(md.includes("Please review 1 VM you own"));
+    assert.doesNotMatch(md, legacy);
+  }
+  assert.doesNotMatch(ownerMessages(rows).notices[0].markdown, /https:/);
+  const volume = row("vol-00000001", { ownerEmail, instanceType: null, typeLabel: "EBS volume", state: "available" });
+  const md = ownerMessages([volume], { ...options, reviewText }).notices[0].markdown;
+  assert.match(md, /Please review 1 AWS resource/);
+  assert.doesNotMatch(md, /Join the space/);
 });
 
 test("names stay on one line without Markdown, and long lists are cut", () => {
-  const [notice] = ownerMessages([row("i-0000000e", { ownerEmail: "ari@example.com", name: "evil\nname with `code` and [link](x)" })], options).notices;
-  const line = notice.markdown.split("\n").find((text) => text.startsWith("- "));
-  assert.doesNotMatch(line.split(" · [OK")[0], /[\n`[\]]/);
-  const many = ownerMessages(Array.from({ length: 30 }, (_, index) => row("i-1" + String(index).padStart(7, "0"), { ownerEmail: "jane@example.com" })), { maxRows: 25 });
-  assert.match(many.notices[0].markdown, /…and 5 more in the dashboard/);
-});
-
-test("operator intro replaces the built-in explanation, as plain text", () => {
-  const intro = "We are stopping non-essential resources for the break. To keep yours online, use Keep online and add a reason. See [x](https://evil) *now*\n<b>.";
-  const [notice] = ownerMessages([row("i-0000000a", { ownerEmail: "jane@example.com" })], { ...options, intro }).notices;
-  assert.match(notice.markdown, /\n\nWe are stopping non-essential resources for the break\. To keep yours online, use Keep online and add a reason\. See x https:\/\/evil now b \.\n\n- i-0000000a/);
-  assert.doesNotMatch(notice.markdown, /You are listed as the owner of these running instances|Please answer for each one/);
-  assert.match(notice.markdown, /\[Keep online\]\(https:\/\/grid\.example\.com\/apps\/ec2#view=shutdown&respond=i-0000000a&choice=keep\)/);
-  const review = ownerMessages([row("i-0000000b", { ownerEmail: "jane@example.com", inPlan: false })], { ...options, intro }).notices[0].markdown;
-  assert.doesNotMatch(review, /We are stopping/, "review-only notices keep their own wording");
-});
-
-test("shutdown reviews show the current state and priority before instance details", () => {
-  const rows = [
-    row("i-0000000a", { ownerEmail: "jane@example.com", name: "ci", inPlan: false, priority: "essential", ownerReply: { decision: "keep", reason: "CI" } }),
-    row("i-0000000b", { ownerEmail: "jane@example.com", inPlan: false, priority: null }),
-  ];
-  const md = ownerMessages(rows, options).notices[0].markdown;
-  assert.ok(md.startsWith("**Holiday shutdown · 2 VMs**"));
-  assert.ok(md.includes("- **ci** · running · Essential · you chose Keep online · stays online · [Open]"));
-  assert.ok(md.includes("i-0000000a · Dev · us-east-2 · t3.large · $73/mo"));
-  assert.ok(md.includes("- **i-0000000b** · running · no priority · stays online · [Open]"));
-  assert.ok(md.endsWith("If a running instance can be stopped by Wed, Dec 23, 2026, ask a dashboard admin to mark it **Non-essential**."));
-  const noShutdown = ownerMessages(rows, { ...options, stopDate: null }).notices[0].markdown;
-  assert.match(noShutdown, /Please check that each one is still needed/);
-  assert.doesNotMatch(noShutdown, /stays online/);
+  const [notice] = ownerMessages([row("i-0000000e", { ownerEmail, name: "example\nname with [link](x)" })], options).notices;
+  assert.ok(notice.markdown.includes("**example name with link (x)**"));
+  const many = ownerMessages(Array.from({ length: 30 }, (_, index) => row("i-1" + String(index).padStart(7, "0"), { ownerEmail })), { maxRows: 25 });
+  assert.match(many.notices[0].markdown, /and 5 more in the dashboard/);
 });
 
 test("review excludes replies, missing email, read-only accounts and prior notices by default", () => {
@@ -96,7 +81,7 @@ test("review excludes replies, missing email, read-only accounts and prior notic
   assert.deepEqual(reminder.notices.flatMap((message) => message.rows.map((r) => r.resourceId)), ["i-2"]);
 });
 
-test("Webex review normalizes email and isolates resources in every message and reply link", () => {
+test("Webex review normalizes email and isolates resources in every message and resource link", () => {
   const input = Array.from({ length: 26 }, (_, i) => row("i-" + (100 + i), { ownerEmail: i % 2 ? "a@example.org" : "A@example.org" }));
   input.push(row("i-999", { ownerEmail: "b@example.org" }));
   const { notices } = reviewNotices(input, options, ownerMessages);
@@ -113,32 +98,4 @@ test("EKS nodes with stale email addresses are skipped even for reminders", () =
   const result = reviewNotices([node, other], { ...options, includeNotified: true }, ownerMessages);
   assert.deepEqual(result.skipped, [{ row: node, reason: "EKS node" }]);
   assert.deepEqual(result.notices[0].rows, [other]);
-});
-
-test("a mixed review keeps the stopped VM separate from the one staying online", () => {
-  const common = { ownerEmail: "owner@example.org", inPlan: false, priority: null, monthly: null };
-  const rows = [
-    row("i-00000001", { ...common, name: "primary", state: "stopped" }),
-    row("i-00000002", { ...common, name: "secondary", state: "running" }),
-  ];
-  const md = ownerMessages(rows, options).notices[0].markdown;
-  assert.ok(md.includes("- **primary** · stopped · [Open](https://grid.example.com/apps/ec2?q=i-00000001)"));
-  assert.ok(md.includes("- **secondary** · running · no priority · stays online · [Open](https://grid.example.com/apps/ec2?q=i-00000002)"));
-  assert.equal(md.match(/stays online/g).length, 1);
-  assert.doesNotMatch(md, /approv|choice=(stop|keep)/i);
-});
-
-test("the deployment can place the heading and review list before the response instructions", () => {
-  const reviewText = "**{heading} - Action required**\n\nReview these instances.\n\n{resources}\n\nReply with priority and availability.";
-  const rows = ["stopped", "running"].map((state, index) => row("i-0000000" + index, {
-    state, ownerEmail: "owner@example.org", inPlan: false, priority: null,
-  }));
-  const render = (items) => ownerMessages(items, { ...options, reviewText }).notices[0].markdown;
-  const md = render(rows);
-  assert.ok(md.startsWith("**Holiday shutdown · 2 VMs - Action required**\n\nReview these instances.\n\n- "));
-  assert.ok(md.endsWith("Reply with priority and availability."));
-  assert.equal(md.match(/\[Open\]/g).length, 2);
-  assert.doesNotMatch(md, /approv|stays online|\{resources\}|\{heading\}/i);
-  assert.ok(render(rows.slice(0, 1)).startsWith("**Holiday shutdown · 1 VM - Action required**"));
-  assert.doesNotMatch(render([{ ...rows[1], inPlan: true }]), /Action required/);
 });

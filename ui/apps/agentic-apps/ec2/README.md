@@ -183,8 +183,8 @@ With `EC2_WEBEX_BOT_TOKEN` set and labels writable, label editors can message ow
   that owner and all their messages (up to 25 resources per message). The review
   lists missing emails, read-only accounts, owner replies and prior notices separately.
   Opt in to reminders to include previously notified resources without replies.
-- Running Non-essential instances ask **OK to stop** or **Keep online**; any other resource
-  asks the owner to review it, with an **Open** link (`?q=<id>`).
+- Every priority uses the same ownership review. Each resource has an **Open** link
+  when a dashboard URL is configured. Webex posts do not change priority or authorize shutdown.
 - The server writes each message from its own scan and labels and leaves out anything the
   recipient does not own, so the bot cannot be used to send other text. Notices for plan
   instances are recorded.
@@ -213,13 +213,12 @@ configured account in configuration order, with the account ID in the tooltip.
 | Variable | Default | Purpose |
 |---|---|---|
 | `EC2_SHUTDOWN_TITLE` | `Shutdown plan` | Tab heading, also used in the copied list |
-| `EC2_SHUTDOWN_REVIEW_TEXT` | Unset | Multiline review message for VMs outside the shutdown plan when a stop date is set. Use `{heading}` for the title and count before `{resources}` for the list. Without placeholders, instructions follow the list. Up to 600 characters. Supports Webex space links in the form `[Join the space](https://eurl.io/#…)`. Replies in the space do not update labels. |
-| `EC2_SHUTDOWN_NOTICE_TEXT` | built-in explanation | Owner notice wording above the plan rows (plain sentences, up to 600 characters); tell owners to use **Keep online** and give a reason. Replaces the built-in "Please answer…" line |
+| `EC2_SHUTDOWN_REVIEW_TEXT` | Unset | Multiline review message for all VM priorities. Use `{heading}` for the title and count before `{resources}` for the list. Without placeholders, instructions follow the list. Up to 600 characters. Supports Webex space links in the form `[Join the space](https://eurl.io/#…)`. Replies in the space do not update labels. |
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
 | `EC2_OWNER_EXCLUDE_GLOBS` | Unset (off) | Comma-separated EC2 name globs, e.g. `*-bastion`. Applies the same owner and notification exclusions as EKS nodes for everyone. Instances remain in inventory. Both workspace and deployment lists allow 20 patterns of up to 256 characters each. |
 | `EC2_OWNER_ALIAS_TAG_KEYS` | Unset (off) | Comma-separated tag keys holding the owner's mail alias, for example `MailAlias`; a bare alias such as `jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`. Up to eight keys |
 | `EC2_WEBEX_BOT_TOKEN` | Unset (preview only) | Webex bot access token used to send owner notices as direct messages. A secret: load it from a Kubernetes Secret, never a values file |
-| `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard; owner notices build their OK to stop, Keep online and Open links from it, so point it at the environment where labels are writable |
+| `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard; owner notices build their Open links from it, so point it at the environment where labels are writable |
 | `EC2_SHUTDOWN_RESUME_DATE` | Unset | `YYYY-MM-DD` after which resources may resume; must be after the stop date |
 
 ## Workload priority
