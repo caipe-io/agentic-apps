@@ -67,7 +67,7 @@ test("Team tag filters match exact normalized values and combine with workspace 
 });
 
 test("EKS nodes stay in inventory without appearing in personal or missing-email queues", () => {
-  const node = { ...secondary, eksNode: true, ownerEmail };
+  const node = { ...secondary, ownerExclusion: "EKS node", ownerEmail };
   assert.deepEqual(workspaceRows([node, primary], { scope: "mine", viewer: ownerEmail }), [primary]);
   assert.deepEqual(workspaceRows([{ ...node, ownerEmail: null }, unknown], { scope: "missing" }), [unknown]);
   assert.deepEqual(workspaceRows([node], { scope: "all" }), [node]);

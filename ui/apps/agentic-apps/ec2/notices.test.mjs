@@ -106,7 +106,7 @@ test("Webex review normalizes email and isolates resources in every message and 
 
 test("EKS nodes with stale email addresses are skipped even for reminders", () => {
   const ownerEmail = "owner@example.org";
-  const node = row("i-00000001", { ownerEmail, eksNode: true });
+  const node = row("i-00000001", { ownerEmail, ownerExclusion: "EKS node" });
   const other = row("i-00000002", { ownerEmail });
   const result = reviewNotices([node, other], { ...options, includeNotified: true }, ownerMessages);
   assert.deepEqual(result.skipped, [{ row: node, reason: "EKS node" }]);

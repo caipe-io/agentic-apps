@@ -1,7 +1,7 @@
 import { ListResourcesCommand, ResourceExplorer2Client, SearchCommand } from "@aws-sdk/client-resource-explorer-2";
 import { fromNodeProviderChain, fromTemporaryCredentials, fromTokenFile } from "@aws-sdk/credential-providers";
 import { createAwsScopeCredentials } from "../../_lib/aws-scope-credentials.mjs";
-import { isEksNode } from "./labels.mjs";
+import { ownerExclusion } from "./labels.mjs";
 import { EC2_PRIORITIES } from "./priority.mjs";
 
 const REGION = /^[a-z]{2}(?:-[a-z0-9]+){1,3}-[0-9]+$/;
@@ -60,12 +60,14 @@ function normalizeResource(resource, scope, configuration) {
   const priority = Object.values(EC2_PRIORITIES).find((value) => value === tagValue) ?? null;
   const instanceId = service === "ec2" ? arn[5].match(INSTANCE)?.[1] : null;
   const instance = arn[3] === region && configuration.regions.includes(region) ? instanceId ?? null : null;
-  const eksNode = instanceId && isEksNode({ instanceId, tags: tags.map((tag) => ({ key: tag?.Key, value: tag?.Value })) });
+  const excluded = instanceId && ownerExclusion({
+    instanceId, name: foundName, tags: tags.map((tag) => ({ key: tag?.Key, value: tag?.Value })),
+  }, configuration.ownerExcludeGlobs);
   return {
     arn: resource.Arn, name: (foundName || arn[5]).slice(0, 256), service, type: descriptor,
     region, priority, tagsReported: Array.isArray(data), instanceId: instance,
     // Only the owner tag is exposed (for the All resources view); other tag values stay private.
-    owner: eksNode || (service === "eks" && arn[5].startsWith("cluster/")) ? null : ownerFromTags(tags, configuration.ownerTagKeys),
+    owner: excluded || (service === "eks" && arn[5].startsWith("cluster/")) ? null : ownerFromTags(tags, configuration.ownerTagKeys),
     indexedAt: Number.isFinite(resource.LastReportedAt?.getTime?.()) ? resource.LastReportedAt.toISOString() : null,
   };
 }

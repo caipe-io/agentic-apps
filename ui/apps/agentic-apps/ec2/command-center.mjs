@@ -383,11 +383,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const common = (row, type, resourceId, extra) => {
       const key = row.accountId + ":" + row.region + ":" + resourceId;
       const labels = row.workloadLabels || null;
-      const ownerTags = row.eksNode ? [] : row.tags || [];
-      const labelOwner = row.eksNode ? null : labels?.owner || null;
+      const ownerTags = row.ownerExclusion ? [] : row.tags || [];
+      const labelOwner = row.ownerExclusion ? null : labels?.owner || null;
       const owner = labelOwner || tagOwner(ownerTags);
       // A saved owner email wins; otherwise an owner label or owner tag that is itself an address.
-      const savedEmail = row.eksNode ? null : labels?.ownerEmail || null;
+      const savedEmail = row.ownerExclusion ? null : labels?.ownerEmail || null;
       const labelEmail = emailOf(labelOwner);
       const tagAlias = aliasEmail(ownerTags);
       const alias = labelEmail ? null : tagAlias;
@@ -399,7 +399,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     };
     const resources = [
       ...data.instances.filter((row) => row.state !== "terminated").map((row) => common(row, "ec2-instance", row.instanceId, {
-        eksNode: row.eksNode, state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
+        ownerExclusion: row.ownerExclusion, state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
         launchTime: row.launchTime, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
         monthly: row.state === "running" && Number.isFinite(row.pricing?.hourlyUsd) ? row.pricing.hourlyUsd * 730 : row.state === "running" ? null : 0, priced: Number.isFinite(row.pricing?.hourlyUsd) })),
       ...data.volumes.map((row) => common(row, "ebs-volume", row.volumeId, { state: row.state, sizeGiB: row.sizeGiB, volumeType: row.volumeType, createdAt: row.createdAt, monthly: row.findings?.[0]?.monthlyUsd ?? null })),
@@ -485,8 +485,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (parsed.lifecycles.size && !parsed.lifecycles.has(resource.lifecycle)) return false;
     const kinds = new Set(resource.findings.map((finding) => finding.kind));
     for (const flag of parsed.flags) {
-      if (flag === "noOwner" && (resource.eksNode || resource.owner)) return false;
-      if (flag === "noEmail" && (resource.eksNode || resource.ownerEmail)) return false;
+      if (flag === "noOwner" && (resource.ownerExclusion || resource.owner)) return false;
+      if (flag === "noEmail" && (resource.ownerExclusion || resource.ownerEmail)) return false;
       if (flag === "noPriority" && (resource.type !== "ec2-instance" || resource.priority)) return false;
       if (flag === "noLifecycle" && resource.lifecycle) return false;
       if (flag === "idle" && !kinds.has("idle")) return false;
@@ -501,7 +501,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     return parsed.terms.every((term) => text.includes(term));
   }
   function quickMatch(resource) {
-    if (state.quick === "labels") return (!resource.eksNode && !resource.owner) || !resource.lifecycle || (resource.type === "ec2-instance" && !resource.priority);
+    if (state.quick === "labels") return (!resource.ownerExclusion && !resource.owner) || !resource.lifecycle || (resource.type === "ec2-instance" && !resource.priority);
     if (state.quick === "waste") return resource.findings.length > 0;
     if (state.quick === "owner") return resource.lifecycle === "check-owner";
     return true;
@@ -617,7 +617,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
   // Keep email drafts until explicit submit or Escape, even across inventory updates.
   function ownerEmailEditor(resource) {
-    if (resource.eksNode) return h("span", { class: "meta", text: "EKS node · no individual owner" });
+    if (resource.ownerExclusion) return h("span", { class: "meta", text: resource.ownerExclusion + " · no individual owner" });
     if (!canEditResource(resource)) return ownerBadge(resource.ownerEmail, { source: resource.ownerEmailSource });
     const name = resource.name || resource.resourceId;
     const saved = resource.ownerEmailSource === "label" ? resource.ownerEmail : "";
@@ -749,7 +749,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         h("td", {}, h("input", { type: "checkbox", checked: selected, "aria-label": "Select " + (resource.name || resource.resourceId), onchange: (event) => { if (event.target.checked) state.selected.add(resource.key); else state.selected.delete(resource.key); render(); } })),
         h("th", { scope: "row" }, h("div", { class: "rname" }, h("button", { type: "button", onclick: () => openDetail(resource), text: resource.name || resource.resourceId }),
           h("span", { class: "meta", text: [TYPE_LABEL[resource.type], resource.instanceType || (resource.sizeGiB ? resource.sizeGiB + " GiB " + resource.volumeType : null)].filter(Boolean).join(" · ") }), accountBadge(resource.profile, { region: resource.region }), stateBadge(resource))),
-        h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner && resource.owner !== resource.ownerEmail ? h("span", { text: resource.owner }) : !resource.owner && !resource.eksNode ? h("span", { class: "flag", text: "⚑ No owner" }) : null,
+        h("td", { "data-label": "Owner" }, h("div", { class: "owner-cell" }, resource.owner && resource.owner !== resource.ownerEmail ? h("span", { text: resource.owner }) : !resource.owner && !resource.ownerExclusion ? h("span", { class: "flag", text: "⚑ No owner" }) : null,
           ownerEmailEditor(resource), !canEditResource(resource) ? h("span", { class: "meta", text: labelReadOnlyReason(resource) }) : null)),
         h("td", { "data-label": "Labels" }, h("div", { class: "tags-cell" }, priorityBadge(resource), lifecycleBadge(resource))),
         h("td", { "data-label": "CPU" }, resource.type === "ec2-instance" ? (resource.state === "running" ? sparkline(resource.usage) : h("span", { class: "faint", text: "Not running" })) : h("span", { class: "faint", text: "—" })),
@@ -878,7 +878,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (canPower(resource) && resource.state === "running") actions.push(h("button", { type: "button", class: "danger", onclick: () => openPower(resource, "stop") }, "Stop instance"));
     if (canPower(resource) && resource.state === "stopped") actions.push(h("button", { type: "button", onclick: () => openPower(resource, "resume") }, "Start instance"));
     if (resource.type === "ec2-instance") actions.push(h("button", { type: "button", onclick: () => startRun([resource]) }, SPARK_NODE(), "Ask agents for labels"));
-    if (!resource.eksNode && canNotify()) actions.push(h("button", { type: "button", disabled: !resource.ownerEmail || null, title: resource.ownerEmail ? null : "Add an owner email first", onclick: () => openNotify([resource.key], { scope: resource.name || resource.resourceId }) }, "Notify owner on Webex"));
+    if (!resource.ownerExclusion && canNotify()) actions.push(h("button", { type: "button", disabled: !resource.ownerEmail || null, title: resource.ownerEmail ? null : "Add an owner email first", onclick: () => openNotify([resource.key], { scope: resource.name || resource.resourceId }) }, "Notify owner on Webex"));
     if (resource.type === "ec2-instance" && !canPower(resource)) body.push(h("p", { class: "small muted", text: state.data.powerProfiles.includes(resource.profile) ? "Your access does not include instance power controls." + accessHint() : "Stop and start are available only in non-production accounts." }));
     if (actions.length) body.push(h("div", { class: "actions" }, actions));
     if (resource.tags.length) body.push(h("details", {}, h("summary", { class: "small muted", text: resource.tags.length + " AWS tags" }), h("dl", { class: "kv small" }, ...resource.tags.flatMap((tag) => [h("dt", { text: tag.key }), h("dd", { text: tag.value })]))));
@@ -892,9 +892,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("label-life").value = resource.lifecycle || "";
     const editable = canEditResource(resource);
     for (const id of ["label-owner", "label-owner-email", "label-priority", "label-life", "label-save"]) $(id).disabled = !editable;
-    if (resource.eksNode) {
+    if (resource.ownerExclusion) {
       $("label-owner").disabled = $("label-owner-email").disabled = true;
-      $("label-owner").placeholder = $("label-owner-email").placeholder = "EKS node · no individual owner";
+      $("label-owner").placeholder = $("label-owner-email").placeholder = resource.ownerExclusion + " · no individual owner";
     }
     $("label-save").disabled = true;
     $("label-hint").textContent = resource.ownerReply?.decision === "keep" ? "Owner requested Keep online. Marking Non-essential puts this instance back in the plan." : "Non-essential adds an instance to the shutdown plan. Saving does not stop it or notify its owner.";
@@ -908,7 +908,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     publishContext();
   }
   function editableOwner(resource) {
-    if (resource.eksNode) return "";
+    if (resource.ownerExclusion) return "";
     if (state.data.labelTagKeys) return resource.tags.find((tag) => tag.key === (state.data.ownerTagKeys[0] || "Owner"))?.value || "";
     return resource.ownerSource === "label" ? resource.owner : "";
   }
@@ -1012,7 +1012,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
           draft.revision = result.labels.revision;
         }
         Object.assign(resource, { lifecycle: result.labels.lifecycle, reviewAt: result.labels.reviewAt, labelRevision: result.labels.revision });
-        if (!resource.eksNode) updateOwner(resource, result.labels);
+        if (!resource.ownerExclusion) updateOwner(resource, result.labels);
       }
       if (Object.hasOwn(result, "priority")) Object.assign(resource, { priority: result.priority?.value || null, priorityRevision: result.priority?.revision || null });
       textIndex.delete(resource);
@@ -1068,8 +1068,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const email = ownerEmailOf($("bulk-email").value);
     if (!email || !emailAllowed(email)) { toast(emailError()); $("bulk-email").focus(); return; }
     const selected = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean);
-    const items = selected.filter((resource) => !resource.eksNode && canEditResource(resource)).map((resource) => ({ ...itemFor(resource), ownerEmail: email }));
-    if (items.length < selected.length) toast((selected.length - items.length) + " EKS or read-only resources skipped.");
+    const items = selected.filter((resource) => !resource.ownerExclusion && canEditResource(resource)).map((resource) => ({ ...itemFor(resource), ownerEmail: email }));
+    if (items.length < selected.length) toast((selected.length - items.length) + " excluded or read-only resources skipped.");
     $("bulk-email-save").disabled = true;
     const results = items.length ? await saveLabels(items) : [];
     $("bulk-email-save").disabled = false;
@@ -1163,7 +1163,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         if (row.values[key]) control.classList.add("changed");
         return control;
       };
-      const ownerInput = h("input", { value: row.values.owner, placeholder: resource.eksNode ? "EKS node" : resource.owner || "No owner", "aria-label": "Owner for " + (resource.name || resource.resourceId), disabled: resource.eksNode || !editable || null, oninput: (event) => { row.values.owner = event.target.value; row.approved = true; renderApproval(); } });
+      const ownerInput = h("input", { value: row.values.owner, placeholder: resource.ownerExclusion || resource.owner || "No owner", "aria-label": "Owner for " + (resource.name || resource.resourceId), disabled: Boolean(resource.ownerExclusion) || !editable || null, oninput: (event) => { row.values.owner = event.target.value; row.approved = true; renderApproval(); } });
       if (row.values.owner) ownerInput.classList.add("changed");
       return h("tr", {},
         h("td", {}, h("input", { type: "checkbox", checked: row.approved, disabled: !editable || null, "aria-label": "Approve " + (resource.name || resource.resourceId), onchange: (event) => { row.approved = event.target.checked; renderApproval(); } })),
@@ -1495,7 +1495,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     return { key: resource.key, resourceId: resource.resourceId, name: resource.name, profile: resource.profile, accountId: resource.accountId, region: resource.region,
       typeLabel: TYPE_LABEL[resource.type], instanceType: resource.instanceType || null, state: resource.state, monthly: null, owner: resource.owner, ownerEmail: resource.ownerEmail || null,
       inPlan: resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running", ownerReply: resource.ownerReply,
-      priority: resource.priority, eksNode: resource.eksNode, readOnly: !canEditResource(resource), notice: resource.notice };
+      priority: resource.priority, ownerExclusion: resource.ownerExclusion, readOnly: !canEditResource(resource), notice: resource.notice };
   }
   function screenTargets() {
     if ($("detail").open && detailResource) return { keys: [detailResource.key], scope: detailResource.name || detailResource.resourceId };

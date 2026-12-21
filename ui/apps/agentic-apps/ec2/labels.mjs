@@ -1,3 +1,4 @@
+import { matchesInstanceName } from "./instance-globs.mjs";
 import { randomUUID } from "node:crypto";
 import { resolveEc2Scope } from "./inventory.mjs";
 import { EC2_PRIORITIES } from "./priority.mjs";
@@ -52,10 +53,11 @@ export function aliasTagEmail(tags, aliasTagKeys, domains = []) {
 }
 
 /** Use cluster membership tags on instances only. Names and generic Karpenter tags are ambiguous. */
-export function isEksNode(row) {
-  if (!row?.instanceId) return false;
+export function ownerExclusion(row, patterns) {
+  if (!row?.instanceId) return null;
   const keys = ["aws:eks:cluster-name", "eks:cluster-name", "eks:eks-cluster-name", "eks:nodegroup-name"];
-  return row.tags?.some(({ key, value }) => keys.includes(key) && typeof value === "string" && value.trim()) ?? false;
+  if (row.tags?.some(({ key, value }) => keys.includes(key) && typeof value === "string" && value.trim())) return "EKS node";
+  return matchesInstanceName(row.name, patterns) ? "Name exclusion" : null;
 }
 
 /**
@@ -63,8 +65,8 @@ export function isEksNode(row) {
  * that is an allowed address; a mail-alias tag (EC2_OWNER_ALIAS_TAG_KEYS); and, with no owner label, an owner
  * tag that is an allowed address.
  */
-export function resourceOwnerEmail(labels, row, ownerTagKeys, domains = [], aliasTagKeys = []) {
-  if (isEksNode(row)) return null;
+export function resourceOwnerEmail(labels, row, ownerTagKeys, domains = [], aliasTagKeys = [], patterns = []) {
+  if (ownerExclusion(row, patterns)) return null;
   const { tags } = row;
   if (labels?.ownerEmail) return normalizeOwnerEmail(labels.ownerEmail, domains);
   const labelEmail = normalizeOwnerEmail(labels?.owner || null, domains);

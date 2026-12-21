@@ -277,7 +277,7 @@ export const explorerView = {
         const key = lib.explorerLocalKey(row);
         const match = key ? local.get(key) : null;
         const tags = row.tags.length ? row.tags : match ? (match.tags || []).map((tag) => ({ key: tag.key, value: tag.value })) : [];
-        return { ...row, tags, localMatch: match ? match.key : null, owner: match?.eksNode ? null : match?.owner || row.owner || lib.ownerFromTags(tags, keys) };
+        return { ...row, tags, localMatch: match ? match.key : null, owner: match?.ownerExclusion ? null : match?.owner || row.owner || lib.ownerFromTags(tags, keys) };
       });
     }
     const profileOf = (accountId) => (accounts.find((account) => account.accountId === accountId) || {}).profile || null;

@@ -10,7 +10,7 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
-import { isEksNode, canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
+import { ownerExclusion, canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
@@ -349,7 +349,7 @@ async function ownerReply(input, identity, editor, response) {
     try {
       const [withPriority] = await priorities.list([row]);
       const [withLabels] = await labels.list([{ ...row, resourceId: target.resourceId }]);
-      const owner = resourceOwnerEmail(withLabels.workloadLabels, row, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys);
+      const owner = resourceOwnerEmail(withLabels.workloadLabels, row, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys, configuration.ownerExcludeGlobs);
       if (!editor && owner !== email) { results.push({ ...result, error: owner ? "Only the owner, " + owner + ", or an editor can answer for this instance." : "This instance has no owner email. Ask an editor." }); continue; }
       const current = withPriority.workloadPriority;
       if (current?.value !== "non-essential") { results.push({ ...result, unchanged: true, priority: current ?? null }); continue; }
@@ -390,7 +390,7 @@ async function sendOwnerNotice(input, identity, response) {
       const kind = resourceKind(target.resourceId);
       const [withPriority] = kind === "instance" ? await priorities.list([row]) : [row];
       const [withLabels] = await labels.list([{ ...withPriority, resourceId: target.resourceId }]);
-      const owner = resourceOwnerEmail(withLabels.workloadLabels, row, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys);
+      const owner = resourceOwnerEmail(withLabels.workloadLabels, row, configuration.ownerTagKeys, ownerEmailDomains, ownerAliasTagKeys, configuration.ownerExcludeGlobs);
       if (owner !== request.email) { results.push({ ...result, error: owner ? "Its owner is " + owner + "." : "It has no owner email." }); continue; }
       // A reply or another operator's notice may have arrived since batch review.
       if (withLabels.workloadLabels?.ownerReply || (withLabels.workloadLabels?.notice && input.includeNotified !== true)) {
@@ -445,8 +445,8 @@ async function saveLabelBatch(input, identity, response) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
     const row = fleet.findResource(target);
     if (!row) { results.push({ ...result, error: "The resource is not in the latest scan of this account and region." }); continue; }
-    if (isEksNode(row) && (change.owner || change.ownerEmail)) {
-      results.push({ ...result, error: "EKS nodes cannot be assigned an individual owner." });
+    if (ownerExclusion(row, configuration.ownerExcludeGlobs) && (change.owner || change.ownerEmail)) {
+      results.push({ ...result, error: "Excluded instances cannot be assigned an individual owner." });
       continue;
     }
     if (labelAccountError(target)) { results.push({ ...result, error: labelAccountError(target) }); continue; }
@@ -492,7 +492,7 @@ async function handleOverview(request, response, url) {
     }
   }
   const teamMember = await teamMembership.isMember(request.caipeIdentity);
-  instances = instances.map((row) => ({ ...row, eksNode: isEksNode(row) }));
+  instances = instances.map((row) => ({ ...row, ownerExclusion: ownerExclusion(row, configuration.ownerExcludeGlobs) }));
   const proposals = proposeLabels({ instances, volumes, addresses, findings: snapshot.findings }, configuration.ownerTagKeys);
   sendJson(response, 200, { success: true, data: {
     ...snapshot, instances, volumes, addresses, proposals, labelStatus,
