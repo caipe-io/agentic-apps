@@ -46,3 +46,13 @@ test("the host owns the assistant launcher and notifications use a separate live
   assert.ok(html.indexOf('id="label-form"') < html.indexOf('id="detail-body"'));
   assert.match(html, /id="shutdown-find"/);
 });
+
+test("the detail drawer copies the instance ID separately from the account", () => {
+  const html = renderCommandCenter({ basePath: "/apps/ec2", appPath: "/apps/ec2", compact: true, configuration: {
+    accounts: [], regions: [], agentId: "agent", powerProfiles: [],
+  } });
+  assert.match(html, /<code id="detail-id"><\/code>/);
+  assert.match(html, /id="detail-copy-id" command="--copy" commandfor="detail-id" hidden>Copy instance ID<\/button>/);
+  assert.match(html, /<span class="meta" id="detail-account"><\/span>/);
+  assert.match(html, /id="detail-copy-status" role="status"/);
+});
