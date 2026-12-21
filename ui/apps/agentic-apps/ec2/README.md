@@ -6,7 +6,25 @@
 - Reuses the canonical app JWT, authorization, iframe context bridge, and authorized
   conversation creation plus `/api/v1/chat/invoke` flow. AWS credentials stay on the server.
 
-## Landing page: search, waste and agent labels
+## Workspace
+
+The dashboard opens on **My Resources**. It matches the signed-in email to the
+resolved owner email, including configured tag aliases. A missing viewer email
+never expands the view to the whole fleet. Use **All Resources** for instances,
+volumes and unassociated Elastic IPs. These filters do not change permissions.
+
+- Use **Critical Resources**, **Non-essential**, **Unclassified** or **Missing email**
+  to review the inventory by priority or ownership. **Table** and **Board** share
+  the same filters, selection and inline editors. Select a name for details.
+- Changing a picker saves immediately. Press Enter or **Save email** for email edits.
+  **Select all** includes all filtered matches, including rows beyond **Show more**.
+  Changing a filter clears selection. Bulk priority changes skip read-only accounts
+  and non-instances. Bulk Non-essential also skips Critical and Keep online instances.
+- Choose **Notify via Webex** to review all matches or **Notify selected** for a subset.
+  Editors without a configured bot can use **Preview Webex** without sending.
+  No classification or notification action stops instances.
+
+## Overview search, waste and agent labels
 
 The app is one page with tabs. Overview is a search-first view of every configured
 account and region; the other tabs are described under [Tabs](#tabs). The earlier
@@ -121,11 +139,12 @@ Grid's own address bar. See [Links](#links).
 
 | Tab | What it shows |
 |---|---|
+| **Workspace** | My Resources by default, with priority views, inline edits, bulk classification and Webex review. |
 | **Overview** | Search, KPIs, AI waste recommendations, the resource table, bulk agent labeling, lifecycle and coverage. |
 | **Shutdown plan** | Running instances labeled **Non-essential**, slated to stop by `EC2_SHUTDOWN_STOP_DATE`. Copy the list grouped by owner, download CSV, and, where the caller may use power controls, stop a selection with one confirmation (type the count). Each stop uses the same audited prepare and confirm requests as a single Stop. Instances in accounts without dashboard stop are marked "Owner stops". **Notify owners on Webex** opens the page's Webex dialog (see [Webex owner notices](#webex-owner-notices)) with the plan's running instances. With `EC2_DASHBOARD_URL` set, each message asks the owner to answer **OK to stop** or **Keep online** per instance, with links (`#view=shutdown&respond=i-…[&choice=stop|keep]`; older `#keep=` links still work). Sent notices are recorded, so each row shows its **Owner reply**: Not notified, Awaiting, or OK to stop. Tiles, filters and the CSV track the replies, reminders leave out confirmed instances, and **Select owner-confirmed** picks the instances to stop. The owner's signed Grid email must match the instance's owner email; editors may answer for anyone. **Keep online** relabels the instance Essential, so it leaves the plan. **Show → Owner overrides (kept online)**, or **View overrides** in the summary above the table, lists those instances with who answered (owner or editor), when, and their reason. Answers are label writes (`EC2_LABEL_WRITES_ENABLED=true`) on the existing `/api/workload-priority` route (`kind: "owner-reply"` and `"owner-notice"`), so no new host policy action is needed. See [PLAYBOOK.md](PLAYBOOK.md) for the admin procedure. The tab shows the count still running. |
 | **Costs & analytics** | Estimated monthly cost and counts by account, region, owner, family, type, state, priority, lifecycle, resource type, CPU architecture, GPU and OS; waste savings by rule; top spenders. Click a bar to search Overview. |
 | **GPU** | GPU instances by model with running and idle cost (average CPU under 5% or an idle finding). |
-| **All resources** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
+| **Resource Explorer** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
 | **Investigations** | Agent investigations of review-signal candidates using AWS MCP and CloudWatch evidence (see [Anomalies](#anomalies)). |
 
 The host’s **Ask AWS** button opens the assistant with the current tab, search,
@@ -149,8 +168,10 @@ With `EC2_WEBEX_BOT_TOKEN` set and labels writable, label editors can message ow
   candidates).
 - **Notify owner on Webex** in a resource's detail sheet, and **Notify owners on Webex** in
   Overview's selection bar and on the Shutdown plan.
-- The dialog groups resources by owner email (at most 25 per message), shows every message
-  for review, lists resources without an owner email, and reports a result per message.
+- Review the grouped messages before sending. Clear a recipient checkbox to exclude
+  that owner and all their messages (up to 25 resources per message). The review
+  lists missing emails, read-only accounts, owner replies and prior notices separately.
+  Opt in to reminders to include previously notified resources without replies.
 - Running Non-essential instances ask **OK to stop** or **Keep online**; any other resource
   asks the owner to review it, with an **Open** link (`?q=<id>`).
 - The server writes each message from its own scan and labels and leaves out anything the
@@ -164,7 +185,7 @@ configured account in configuration order, with the account ID in the tooltip.
 ## Links
 
 - The query holds the open tab and its filters, so any view can be shared or bookmarked:
-  `?q=no+owner` (Overview search), `?view=shutdown&show=kept&q=jane`,
+  `?view=workspace&scope=non-essential&layout=board`, `?q=no+owner` (Overview search), `?view=shutdown&show=kept&q=jane`,
   `?view=gpu&q=a100&idle=1`, `?view=explorer&q=orders&type=rds`,
   `?view=investigations&rule=aged_stopped`. Default filter values stay out of the URL.
 - Inside Grid the page uses the host history bridge (`caipe.agenticApp.navigate.v1`), so
@@ -184,7 +205,7 @@ configured account in configuration order, with the account ID in the tooltip.
 | `EC2_SHUTDOWN_NOTICE_TEXT` | built-in explanation | Owner notice wording above the plan rows (plain sentences, up to 600 characters); tell owners to use **Keep online** and give a reason. Replaces the built-in "Please answer…" line |
 | `EC2_SHUTDOWN_STOP_DATE` | Unset | `YYYY-MM-DD` the plan stops by; shows a countdown |
 | `EC2_OWNER_ALIAS_TAG_KEYS` | Unset (off) | Comma-separated tag keys holding the owner's mail alias, for example `MailAlias`; a bare alias such as `jdoe` becomes `jdoe@<first EC2_OWNER_EMAIL_DOMAINS entry>`. Up to eight keys |
-| `EC2_WEBEX_BOT_TOKEN` | Unset (hidden) | Webex bot access token used to send owner notices as direct messages. A secret: load it from a Kubernetes Secret, never a values file |
+| `EC2_WEBEX_BOT_TOKEN` | Unset (preview only) | Webex bot access token used to send owner notices as direct messages. A secret: load it from a Kubernetes Secret, never a values file |
 | `EC2_DASHBOARD_URL` | Unset | `https://` link to this dashboard; owner notices build their OK to stop, Keep online and Open links from it, so point it at the environment where labels are writable |
 | `EC2_SHUTDOWN_RESUME_DATE` | Unset | `YYYY-MM-DD` after which resources may resume; must be after the stop date |
 

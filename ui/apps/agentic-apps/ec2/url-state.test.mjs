@@ -18,7 +18,10 @@ test("query links name the tab and its filters", () => {
   const overview = readDashboardLocation("?q=idle", "", LEGACY_TABS);
   assert.equal(overview.view, "overview");
   assert.equal(overview.overviewQuery, "idle");
-  assert.equal(readDashboardLocation("", "", LEGACY_TABS).overviewQuery, "", "Back to a bare URL clears the Overview search");
+  assert.equal(readDashboardLocation("", "", LEGACY_TABS).view, "workspace");
+  const workspace = readDashboardLocation("?view=workspace&scope=critical&layout=board&q=test", "", LEGACY_TABS);
+  assert.equal(workspace.overviewQuery, null);
+  assert.equal(dashboardSearch(workspace.view, workspace.params), "view=workspace&scope=critical&layout=board&q=test");
 });
 
 test("older hash and classic links still open the right tab", () => {
@@ -34,8 +37,9 @@ test("older hash and classic links still open the right tab", () => {
   assert.equal(readDashboardLocation("?view=costs", "#view=gpu", LEGACY_TABS).view, "costs", "the query wins over an old fragment");
 });
 
-test("the query string leaves Overview and empty values out", () => {
-  assert.equal(dashboardSearch("overview", []), "");
+test("the default workspace and existing overview searches have short URLs", () => {
+  assert.equal(dashboardSearch("workspace", []), "");
+  assert.equal(dashboardSearch("overview", []), "view=overview");
   assert.equal(dashboardSearch("overview", [["q", "idle in us-east-2"]]), "q=idle+in+us-east-2");
   assert.equal(dashboardSearch("shutdown", new URLSearchParams("q=jane&show=kept&view=gpu")), "view=shutdown&q=jane&show=kept");
   assert.equal(dashboardSearch("gpu", [["q", ""]]), "view=gpu");

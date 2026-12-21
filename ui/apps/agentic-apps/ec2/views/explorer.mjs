@@ -220,7 +220,7 @@ const MARKUP = `<div class="card">
 
 export const explorerView = {
   id: "explorer",
-  label: "All resources",
+  label: "Resource Explorer",
   styles: STYLES,
   markup: MARKUP,
   lib: {

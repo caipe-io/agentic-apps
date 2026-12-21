@@ -67,13 +67,13 @@ test("browse and search are scoped, paginated, and expose only indexed inventory
   assert.equal(search.limited, true);
 });
 
-test("the dashboard exposes the All resources tab only when configured and keeps Overview", () => {
+test("the dashboard exposes the Resource Explorer tab only when configured and keeps Overview", () => {
   const render = (resourceExplorer) => renderCommandCenter({
     basePath: "/apps/ec2", appPath: "/apps/ec2",
     configuration: { accounts: [{ profile: "primary", accountId: "111111111111", label: "Primary" }], regions: ["us-east-2"], agentId: "agent-ec2", powerProfiles: [], labelsEnabled: true, resourceExplorer, shutdown: { title: "Shutdown plan", stopDate: null, resumeDate: null } },
   });
   assert.doesNotMatch(render(false), /id="tab-explorer"/);
   assert.match(render(true), /<title>AWS Resource Dashboard<\/title>/);
-  assert.match(render(true), /id="tab-explorer"[^>]*>All resources/);
+  assert.match(render(true), /id="tab-explorer"[^>]*>Resource Explorer/);
   assert.match(render(true), /id="tab-overview"[^>]*>Overview/);
 });

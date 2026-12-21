@@ -10,10 +10,11 @@ import { gpuView } from "./views/gpu.mjs";
 import { investigationsView } from "./views/investigations.mjs";
 import { shutdownView } from "./views/shutdown.mjs";
 import { dashboardSearch, LEGACY_TABS, readDashboardLocation, readQueryFields, writeQueryFields } from "./url-state.mjs";
-import { ownerMessages } from "./notices.mjs";
+import { workspaceView } from "./views/workspace.mjs";
+import { ownerMessages, reviewNotices } from "./notices.mjs";
 
-/** Tabs after Overview, in order. Each is a module that follows views/CONTRACT.md. */
-export const DASHBOARD_VIEWS = [shutdownView, costsView, gpuView, explorerView, investigationsView];
+/** Dashboard modules, in order. Each is a module that follows views/CONTRACT.md. */
+export const DASHBOARD_VIEWS = [workspaceView, shutdownView, costsView, gpuView, explorerView, investigationsView];
 
 /** Browser source for the view modules: their init and lib functions, by toString(). */
 export function serializeViews(views) {
@@ -40,14 +41,15 @@ const SPARK = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M1
 /** Search-first landing page: live fleet scan, waste recommendations, agent labeling and instance power. */
 export function renderCommandCenter({ basePath, appPath, compact, configuration }) {
   const views = DASHBOARD_VIEWS.filter((view) => view.id !== "explorer" || configuration.resourceExplorer);
-  const tabs = [`<button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="true">Overview</button>`,
-    ...views.map((view) => `<button type="button" role="tab" id="tab-${view.id}" data-view="${view.id}" aria-controls="view-${view.id}" aria-selected="false" tabindex="-1">${view.label}<span class="tabcount" id="tabcount-${view.id}" hidden></span></button>`)].join("");
-  const panels = views.map((view) => `<section class="viewpanel" id="view-${view.id}" role="tabpanel" aria-labelledby="tab-${view.id}" tabindex="0" hidden>${view.markup}</section>`).join("");
+  const tabs = [`<button type="button" role="tab" id="tab-workspace" data-view="workspace" aria-controls="view-workspace" aria-selected="true">${workspaceView.label}</button>`,
+    `<button type="button" role="tab" id="tab-overview" data-view="overview" aria-controls="view-overview" aria-selected="false" tabindex="-1">Overview</button>`,
+    ...views.filter((view) => view !== workspaceView).map((view) => `<button type="button" role="tab" id="tab-${view.id}" data-view="${view.id}" aria-controls="view-${view.id}" aria-selected="false" tabindex="-1">${view.label}<span class="tabcount" id="tabcount-${view.id}" hidden></span></button>`)].join("");
+  const panels = views.map((view) => `<section class="viewpanel" id="view-${view.id}" role="tabpanel" aria-labelledby="tab-${view.id}" tabindex="0"${view === workspaceView ? "" : " hidden"}>${view.markup}</section>`).join("");
   const viewStyles = views.map((view) => view.styles).join("\n");
   const config = JSON.stringify({ basePath, appPath, compact, configuration }).replaceAll("<", "\\u003c");
   const lifecycleOptions = Object.entries(EC2_LIFECYCLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
   const priorityOptions = Object.entries(EC2_PRIORITIES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}${viewStyles}</style></head><body${compact ? ' class="compact"' : ""} data-view="overview">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}${viewStyles}</style></head><body${compact ? ' class="compact"' : ""} data-view="workspace">
 <div class="dashboard-scroll">
 <header class="top"><div class="wrap top-inner">
   <div class="wordmark"><span class="mark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></span>AWS Resource Dashboard</div>
@@ -57,7 +59,8 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
 </div></header>
 <nav class="viewtabs" aria-label="Dashboard views"><div class="wrap" role="tablist" id="viewtabs" aria-label="Dashboard views">${tabs}</div></nav>
 <main class="wrap">
-<section id="view-overview" role="tabpanel" aria-labelledby="tab-overview">
+<p class="banner" id="banner" role="alert" hidden></p>
+<section id="view-overview" role="tabpanel" aria-labelledby="tab-overview" hidden>
   <section class="hero" aria-labelledby="hero-title">
     <h1 id="hero-title">Find any AWS resource. <span>Let agents do the labeling and cleanup.</span></h1>
     <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
@@ -77,7 +80,7 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
     </div>
     <p class="interpret" id="interpret" role="status"></p>
   </section>
-  <p class="banner" id="banner" role="alert" hidden></p>
+
   <section class="kpis" id="kpis" aria-label="Summary"></section>
   <section class="card waste" aria-labelledby="waste-title">
     <div class="waste-top">
@@ -196,17 +199,23 @@ ${renderMicrofrontendClient("ec2")}
   <div class="d-foot"><p class="small muted" id="power-foot"></p>
     <div class="actions"><button type="button" id="power-cancel" autofocus>Cancel</button><button type="submit" form="power-form" class="danger" id="power-submit" disabled></button></div></div>
 </dialog>
-<dialog class="modal narrow" id="notify-dialog" aria-labelledby="notify-title">
-  <div class="d-head"><div><p class="small muted" id="notify-scope"></p><h1 id="notify-title">Notify owners on Webex</h1></div></div>
+<dialog class="modal" id="notify-dialog" aria-labelledby="notify-title">
+  <div class="d-head"><div><p class="small muted" id="notify-scope"></p><h1 id="notify-title">Notify owners on Webex</h1></div>
+    <p id="notify-summary" role="status"></p></div>
   <div class="d-body">
-    <p id="notify-summary"></p>
-    <label class="small" id="notify-awaiting-field" hidden><input type="checkbox" id="notify-awaiting" checked> Leave out instances whose owner already said OK to stop</label>
-    <p class="small muted" id="notify-missing" hidden></p>
-    <div class="notices" id="notify-list"></div>
+    <div id="notify-list">
+      <div class="recipients">
+        <div class="actions"><h2>Recipients</h2><button class="small ghost" id="notify-toggle">Clear all</button></div>
+        <div id="notify-owners"></div>
+        <label class="small"><input type="checkbox" id="notify-remind"> Include previously notified resources</label>
+        <details id="notify-skipped"><summary></summary><ul></ul></details>
+      </div>
+      <section class="message-preview"><h2>Webex preview</h2><div id="notify-preview"></div></section>
+    </div>
     <ul class="notify-progress" id="notify-progress" aria-live="polite"></ul>
   </div>
-  <div class="d-foot"><p class="small muted">The deployment's Webex bot sends each message as a direct message. The server writes it from its own scan, so owners only hear about resources they own.</p>
-    <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go">Send</button></div></div>
+  <div class="d-foot"><p class="small muted" id="notify-explanation"></p>
+    <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go" hidden>Send</button></div></div>
 </dialog>
 <dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
   <div class="d-head"><div><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1><p class="meta" id="detail-id"></p></div>
@@ -227,7 +236,7 @@ ${renderMicrofrontendClient("ec2")}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" popover="manual" aria-live="polite" aria-relevant="additions"></ol></section>
-${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()})});</script></body></html>`;
+${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
@@ -252,8 +261,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   let labelVersion = 0;
   // Webex owner notices: each tab says which resources it shows (see "Webex owner notices" below).
   const notifyProviders = new Map();
-  const notify = { keys: [], notices: [], sending: false, cancelled: false };
-  let activeView = "overview";
+  const notify = { keys: [], notices: [], excluded: new Set(), sending: false, cancelled: false };
+  let activeView = "workspace";
 
   function h(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
@@ -1311,7 +1320,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   $("q").addEventListener("input", () => { clearTimeout(inputTimer); inputTimer = setTimeout(() => setQuery($("q").value), 250); });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "/" || event.metaKey || event.ctrlKey || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) || document.querySelector("dialog[open]")) return;
-    const search = activeView === "overview" ? $("q") : activeView === "shutdown" ? $("shutdown-find") : null;
+    const search = activeView === "workspace" ? $("workspace-search") : activeView === "overview" ? $("q") : activeView === "shutdown" ? $("shutdown-find") : null;
     if (search) { event.preventDefault(); search.focus(); }
   });
   $("suggestions").append(...SUGGESTIONS.map((text) => h("button", { type: "button", onclick: () => setQuery(text), text })));
@@ -1374,7 +1383,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
-      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityName: (value) => PRIORITIES[value] || "Unclassified",
+      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
       savePriorities: async (changes) => {
         const items = changes.map(({ row, priority }) => ({ ...itemFor(row), priority, priorityRevision: row.priorityRevision }));
@@ -1407,10 +1416,14 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   // resource, the selected rows, or the current tab's list); tabs and the detail sheet open it directly.
   const NOTICE_CHUNK = 25;
   function canNotify() { return Boolean(NOTICE_LIB && state.data?.canNotifyOwners && configuration.notifications?.webexBot); }
+  function canReviewNotices() {
+    return canNotify() || Boolean(NOTICE_LIB && state.data?.canEditLabels && !configuration.notifications?.webexBot);
+  }
   function noticeRow(resource) {
     return { key: resource.key, resourceId: resource.resourceId, name: resource.name, profile: resource.profile, accountId: resource.accountId, region: resource.region,
-      typeLabel: TYPE_LABEL[resource.type], instanceType: resource.instanceType || null, state: resource.state, monthly: resource.monthly, owner: resource.owner, ownerEmail: resource.ownerEmail || null,
-      inPlan: resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running", ownerReply: resource.ownerReply, priority: resource.priority };
+      typeLabel: TYPE_LABEL[resource.type], instanceType: resource.instanceType || null, state: resource.state, monthly: null, owner: resource.owner, ownerEmail: resource.ownerEmail || null,
+      inPlan: resource.type === "ec2-instance" && resource.priority === "non-essential" && resource.state === "running", ownerReply: resource.ownerReply,
+      priority: resource.priority, readOnly: !canEditResource(resource), notice: resource.notice };
   }
   function screenTargets() {
     if ($("detail").open && detailResource) return { keys: [detailResource.key], scope: detailResource.name || detailResource.resourceId };
@@ -1423,57 +1436,102 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const keys = provide ? provide() || [] : [];
     return { keys, scope: (tabs.find((tab) => tab.dataset.view === activeView)?.textContent || activeView).replace(/\d+$/, "").trim() };
   }
+  // Format only the emphasis and link labels produced by ownerMessages. Preview
+  // links are inert so a reviewer cannot accidentally answer for an owner.
+  function noticePreview(markdown) {
+    const body = h("div", { class: "notice-copy" });
+    const tokens = /\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\(https:\/\/[^)\n]+\)/g;
+    let offset = 0;
+    for (const match of markdown.matchAll(tokens)) {
+      body.append(markdown.slice(offset, match.index), match[1] ? h("strong", { text: match[1] }) :
+        h("span", { class: "preview-link", text: match[2] }));
+      offset = match.index + match[0].length;
+    }
+    body.append(markdown.slice(offset));
+    return body;
+  }
   function buildNotify() {
     const rows = notify.keys.map((key) => state.byKey.get(key)).filter(Boolean).map(noticeRow);
-    const plan = rows.some((row) => row.inPlan);
-    $("notify-awaiting-field").hidden = !plan;
-    const options = { title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate, intro: configuration.shutdown?.noticeText,
-      dashboardUrl: configuration.notifications?.dashboardUrl, accountLabels: Object.fromEntries(accountLabel), maxRows: NOTICE_CHUNK };
-    const result = NOTICE_LIB.ownerMessages(rows, { ...options, onlyAwaiting: plan && $("notify-awaiting").checked });
-    // Owners with more than one message's worth get one message per 25 resources;
-    // each preview is built from exactly the rows that message sends.
-    notify.notices = result.notices.flatMap((notice) => {
-      if (notice.rows.length <= NOTICE_CHUNK) return [notice];
-      const parts = [];
-      for (let offset = 0; offset < notice.rows.length; offset += NOTICE_CHUNK) parts.push(...NOTICE_LIB.ownerMessages(notice.rows.slice(offset, offset + NOTICE_CHUNK), options).notices);
-      return parts;
-    });
-    const covered = notify.notices.reduce((sum, notice) => sum + notice.rows.length, 0);
-    const owners = new Set(notify.notices.map((notice) => notice.email)).size;
-    const planCount = notify.notices.reduce((sum, notice) => sum + notice.rows.filter((row) => row.inPlan).length, 0);
-    $("notify-summary").textContent = notify.notices.length
-      ? notify.notices.length + " message" + (notify.notices.length === 1 ? "" : "s") + " to " + owners + " owner" + (owners === 1 ? "" : "s") + " about " + covered + " resource" + (covered === 1 ? "" : "s") +
-        (planCount === covered ? " (all in the shutdown plan: owners answer OK to stop or Keep online)" : planCount ? " (" + planCount + " in the shutdown plan ask OK to stop or Keep online; the rest ask for a review)" : " (each asks the owner to review)") + ". Review each message below."
-      : result.answered.length ? "Every owner with an email has already said OK to stop. Clear the box above to send anyway."
-      : rows.length ? "None of these resources has an owner email yet. Add owner emails first." : "Nothing to notify here. Select resources, or open a tab with a list.";
-    $("notify-missing").hidden = !result.missing.length;
-    $("notify-missing").textContent = result.missing.length ? result.missing.length + " resource" + (result.missing.length === 1 ? " has" : "s have") + " no owner email and will not be notified. Search Overview for “no owner email” to add them." : "";
-    $("notify-list").replaceChildren(...notify.notices.map((notice, index) => h("details", { open: index === 0 || null },
-      h("summary", {}, ownerBadge(notice.email), h("span", { class: "meta", text: " " + notice.rows.length + " resource" + (notice.rows.length === 1 ? "" : "s") })), h("pre", { text: notice.markdown }))));
+    const { notices, skipped } = NOTICE_LIB.reviewNotices(rows, {
+      title: configuration.shutdown?.title, stopDate: configuration.shutdown?.stopDate, resumeDate: configuration.shutdown?.resumeDate,
+      intro: configuration.shutdown?.noticeText, dashboardUrl: configuration.notifications?.dashboardUrl,
+      accountLabels: Object.fromEntries(accountLabel), maxRows: NOTICE_CHUNK, includeNotified: $("notify-remind").checked,
+    }, NOTICE_LIB.ownerMessages);
+    const groups = new Map();
+    for (const notice of notices) {
+      if (!groups.has(notice.email)) groups.set(notice.email, []);
+      groups.get(notice.email).push(notice);
+    }
+    const checks = new Map();
+    const update = () => {
+      notify.notices = notices.filter((notice) => !notify.excluded.has(notice.email));
+      const covered = notify.notices.reduce((total, notice) => total + notice.rows.length, 0);
+      const owners = new Set(notify.notices.map((n) => n.email)).size;
+      $("notify-summary").textContent = owners + " owners · " + covered + " resources";
+      $("notify-toggle").textContent = owners ? "Clear all" : "Select all";
+      $("notify-toggle").disabled = !groups.size;
+      $("notify-go").hidden = !canNotify();
+      $("notify-go").disabled = !notify.notices.length;
+      $("notify-go").textContent = "Send " + notify.notices.length + " direct message" + (notify.notices.length === 1 ? "" : "s");
+    };
+    $("notify-toggle").onclick = () => {
+      const clear = notify.notices.length > 0;
+      for (const [email, check] of checks) {
+        check.checked = !clear;
+        if (clear) notify.excluded.add(email); else notify.excluded.delete(email);
+      }
+      update();
+    };
+    const preview = (email) => {
+      for (const [key, check] of checks) check.nextElementSibling.setAttribute("aria-pressed", String(key === email));
+      const parts = groups.get(email);
+      $("notify-preview").replaceChildren(...(parts ? [ownerBadge(email), ...parts.map((part, index) =>
+        h("article", {}, parts.length > 1 ? h("strong", { text: "Message " + (index + 1) + " of " + parts.length }) : null,
+          noticePreview(part.markdown)))] : [h("p", { class: "muted", text: "No eligible recipients. Review the skipped resources." })]));
+    };
+    $("notify-owners").replaceChildren(...[...groups].map(([email, parts]) => {
+      const count = parts.reduce((sum, item) => sum + item.rows.length, 0);
+      const check = h("input", { type: "checkbox", checked: !notify.excluded.has(email), "aria-label": "Include " + email,
+        onchange: () => { if (check.checked) notify.excluded.delete(email); else notify.excluded.add(email); update(); } });
+      checks.set(email, check);
+      return h("div", {}, check, h("button", { type: "button", onclick: () => preview(email) },
+        h("span", { text: email }), h("b", { text: count })));
+    }));
+    preview(groups.keys().next().value);
+    $("notify-skipped").hidden = !skipped.length;
+    $("notify-skipped").querySelector("summary").textContent = skipped.length + " skipped";
+    $("notify-skipped").querySelector("ul").replaceChildren(...skipped.map(({ row, reason }) =>
+      h("li", {}, h("span", { text: row.name || row.resourceId }), h("span", { class: "muted", text: reason }))));
+    $("notify-explanation").textContent = canNotify()
+      ? "The bot sends direct messages only. Resource ownership is checked again before sending."
+      : "Preview only. Webex sending is disabled here.";
     $("notify-list").hidden = false;
     $("notify-progress").replaceChildren();
-    $("notify-go").hidden = !notify.notices.length; $("notify-go").disabled = false;
-    $("notify-go").textContent = "Send " + notify.notices.length + " message" + (notify.notices.length === 1 ? "" : "s");
-    $("notify-cancel").textContent = "Cancel";
+    $("notify-cancel").textContent = canNotify() ? "Cancel" : "Close";
+    update();
   }
-  function openNotify(keys, { scope = "", awaiting = true } = {}) {
-    if (!canNotify()) { toast("Webex notices are not available to you here."); return; }
+  function openNotify(keys, { scope = "" } = {}) {
+    if (!canReviewNotices() || notify.sending) { toast("Webex notices are not available here."); return; }
     if ($("detail").open) $("detail").close();
-    notify.keys = [...new Set(keys)].slice(0, 2000);
+    notify.keys = [...new Set(keys)];
+    notify.excluded.clear();
     $("notify-scope").textContent = scope;
-    $("notify-awaiting").checked = awaiting; $("notify-awaiting").disabled = false;
+    $("notify-remind").checked = false;
+    $("notify-skipped").open = true;
     buildNotify();
     $("notify-dialog").showModal();
   }
   $("notify-webex").addEventListener("click", () => { const target = screenTargets(); openNotify(target.keys, { scope: target.scope }); });
   $("bulk-notify").addEventListener("click", () => openNotify([...state.selected], { scope: state.selected.size + " selected on Overview" }));
-  $("notify-awaiting").addEventListener("change", () => { if (!notify.sending) buildNotify(); });
+  $("notify-remind").addEventListener("change", () => { if (!notify.sending) buildNotify(); });
   $("notify-cancel").addEventListener("click", () => { if (!notify.sending) $("notify-dialog").close(); else notify.cancelled = true; });
   $("notify-dialog").addEventListener("cancel", (event) => { if (notify.sending) event.preventDefault(); });
   $("notify-go").addEventListener("click", async () => {
+    if (!canNotify() || notify.sending || !notify.notices.length) return;
     const notices = notify.notices;
+    const includeNotified = $("notify-remind").checked;
     notify.sending = true; notify.cancelled = false;
-    $("notify-awaiting").disabled = true; $("notify-go").hidden = true; $("notify-list").hidden = true;
+    $("notify-go").hidden = true; $("notify-list").hidden = true;
     $("notify-cancel").textContent = "Stop after current";
     const nodes = notices.map((notice) => {
       const node = h("span", { "data-status": "queued", text: "Queued" });
@@ -1488,7 +1546,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       set(index, "working", "Sending…");
       try {
         const items = notice.rows.map((row) => ({ profile: row.profile, region: row.region, accountId: row.accountId, resourceId: row.resourceId }));
-        const result = await post("/api/workload-priority", { kind: "owner-notice", email: notice.email, items }, "Could not send the Webex message.");
+        const result = await post("/api/workload-priority", { kind: "owner-notice", email: notice.email, items, includeNotified }, "Could not send the Webex message.");
         const results = result?.results || [];
         for (const item of results) { const resource = state.byKey.get(item.accountId + ":" + item.region + ":" + item.resourceId); if (resource && item.notice) resource.notice = item.notice; }
         const left = results.filter((item) => item.error && !item.notice).length;
@@ -1550,7 +1608,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     restoreLocation();
     navigation = URL_STATE.createNavigation({ appId: "ec2", appPath, restore: restoreLocation });
     commitUrl("replace");
-  } else showView("overview");
+  } else showView("workspace");
   void load(false);
 }
 
@@ -1650,8 +1708,25 @@ tbody tr:hover>*{background:color-mix(in oklab,var(--text) 3%,transparent)}tbody
   color:var(--accent-ink);background:var(--accent-wash);border:1px solid color-mix(in oklab,var(--accent) 35%,var(--surface))}
 .owner-email>span:last-child{overflow:hidden;text-overflow:ellipsis}.owner-email .at{font-weight:700}
 .owner-email[data-missing]{color:var(--muted);background:transparent;border:1px dashed color-mix(in oklab,var(--warn) 60%,var(--surface))}
-.notices{display:grid;gap:8px;margin-block:10px;max-block-size:46vh;overflow:auto}.notices details{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--raised)}
-.notices summary{cursor:pointer;display:flex;align-items:center;gap:8px}.notices pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:8px 0 0;color:var(--muted)}
+body[data-view=workspace] #notify-webex{display:none}
+body[data-view=workspace] .wrap{max-width:1680px;padding-inline:clamp(12px,2vw,30px)}
+#notify-list{display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,1.55fr);gap:18px;align-items:start}
+#notify-list h2{font-size:16px}
+#notify-list>div,#notify-list>section{border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
+#notify-owners>div,#notify-skipped li{display:flex;align-items:center;gap:10px;margin-block:8px}
+#notify-owners input{flex:none}
+#notify-owners button{min-width:0;width:100%;justify-content:space-between;white-space:normal;text-align:start;background:transparent}
+#notify-owners button[aria-pressed=true]{color:var(--accent-ink);background:var(--accent-wash);border-color:var(--accent)}
+#notify-owners button span,#notify-skipped li span{overflow-wrap:anywhere}
+#notify-skipped{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;font-size:13px}
+#notify-skipped summary{cursor:pointer;font-weight:600}
+#notify-skipped li{justify-content:space-between}
+#notify-preview{margin-top:10px}
+#notify-preview article{background:var(--raised);border-radius:10px;padding:14px;margin-top:12px}
+#notify-preview .notice-copy{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:14px}
+#notify-preview .preview-link{color:var(--accent-ink);font-weight:600}
+#notify-owners button:not([aria-pressed=true]):hover{background:var(--raised)}
+@media(max-width:780px){#notify-list{grid-template-columns:minmax(0,1fr)}#notify-dialog .d-body{padding:10px}#notify-dialog .d-foot{padding:10px}}
 .notify-progress{list-style:none;padding:0;margin:8px 0;display:grid;gap:6px}.notify-progress li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .notify-progress [data-status]{margin-inline-start:auto;font-size:12px}.notify-progress [data-status=done]{color:var(--good)}.notify-progress [data-status=failed]{color:var(--crit)}.badge{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:2px 9px;font-size:12px;white-space:nowrap;color:var(--muted);background:var(--track)}
 .badge[data-priority=non-essential]{color:var(--accent-ink);background:var(--accent-wash)}.badge[data-priority=essential]{color:light-dark(#7a5200,#ffe3a1);background:color-mix(in oklab,var(--warn) 18%,var(--surface))}.badge[data-priority=critical]{color:light-dark(#9b1c1c,#ffc1ce);background:color-mix(in oklab,var(--crit) 16%,var(--surface))}

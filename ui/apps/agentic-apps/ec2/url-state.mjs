@@ -14,7 +14,8 @@ export function readDashboardLocation(search, hash, legacyTabs) {
   const query = new URLSearchParams(search || "");
   const link = new URLSearchParams(String(hash || "").replace(/^#/, ""));
   const RESERVED = ["view", "tab", "instanceId", "search"];
-  const view = query.get("view") || link.get("view") || (legacyTabs || {})[query.get("tab")] || "overview";
+  const view = query.get("view") || link.get("view") || (legacyTabs || {})[query.get("tab")] ||
+    (query.has("q") || link.has("q") || query.has("instanceId") || query.has("search") ? "overview" : "workspace");
   const params = new URLSearchParams();
   for (const [key, value] of query) if (!RESERVED.includes(key)) params.append(key, value);
   const legacy = link.get("q") || query.get("instanceId") || query.get("search") || "";
@@ -25,11 +26,12 @@ export function readDashboardLocation(search, hash, legacyTabs) {
   return { view, params, overviewQuery, hash: rest ? "#" + rest : "" };
 }
 
-/** The query string for a tab and its filters; Overview is the default and leaves view out. */
+/** The query string for a tab and its filters; A bare link opens My Resources. Keep old unscoped search links on Overview. */
 export function dashboardSearch(view, params) {
   const out = new URLSearchParams();
-  if (view && view !== "overview") out.set("view", view);
-  for (const [key, value] of params || []) if (key !== "view" && value !== "" && value !== null && value !== undefined) out.append(key, String(value).slice(0, 500));
+  const entries = Array.from(params || []);
+  if (view && !(view === "workspace" && !entries.length) && !(view === "overview" && entries.some(([key, value]) => key === "q" && value))) out.set("view", view);
+  for (const [key, value] of entries) if (key !== "view" && value !== "" && value !== null && value !== undefined) out.append(key, String(value).slice(0, 500));
   return out.toString();
 }
 

@@ -73,3 +73,29 @@ export function ownerMessages(rows, options) {
   });
   return { notices, missing, answered };
 }
+
+// Shared with the browser. Keep the exclusions visible, and rebuild each chunk so
+// its reply links and resource counts cover exactly the targets in that message.
+export function reviewNotices(rows, options, compose) {
+  const { includeNotified, maxRows = 25 } = options;
+  const skipped = [], groups = new Map();
+  for (const row of rows) {
+    const reason = row.readOnly ? "Read-only account" :
+      !row.ownerEmail ? "Missing email" :
+      row.ownerReply?.decision === "keep" ? "Keep online" :
+      row.ownerReply?.decision === "stop" ? "OK to stop" :
+      row.notice && !includeNotified ? "Already notified" : null;
+    if (reason) { skipped.push({ row, reason }); continue; }
+    const email = row.ownerEmail.trim().toLowerCase();
+    if (!groups.has(email)) groups.set(email, []);
+    groups.get(email).push({ ...row, ownerEmail: email });
+  }
+  const notices = [];
+  for (const email of [...groups.keys()].sort()) {
+    const owned = groups.get(email);
+    for (let offset = 0; offset < owned.length; offset += maxRows) {
+      notices.push(...compose(owned.slice(offset, offset + maxRows), options).notices);
+    }
+  }
+  return { notices, skipped };
+}

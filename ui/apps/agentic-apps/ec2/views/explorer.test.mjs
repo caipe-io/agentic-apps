@@ -116,7 +116,7 @@ test("the service summary counts rows, largest first", () => {
 
 test("explorer view follows the module contract", () => {
   assert.equal(explorerView.id, "explorer");
-  assert.equal(explorerView.label, "All resources");
+  assert.equal(explorerView.label, "Resource Explorer");
   for (const [, id] of explorerView.markup.matchAll(/\bid="([^"]+)"/g)) assert.ok(id.startsWith("explorer-"), id);
   for (const [, , ref] of explorerView.markup.matchAll(/\b(for|list|aria-labelledby|aria-controls|aria-describedby)="([^"]+)"/g)) assert.ok(ref.startsWith("explorer-"), ref);
   for (const rule of explorerView.styles.split("}").map((part) => part.trim()).filter(Boolean)) {
