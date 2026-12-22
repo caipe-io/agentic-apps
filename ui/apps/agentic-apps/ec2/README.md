@@ -49,6 +49,12 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
   state. **All** also includes instances in transition and, in the table, matching
   volumes and IPs. Counts reflect the other filters. Share a filtered view with
   `?view=workspace&scope=missing&state=running`.
+- **Filters → Launch Wizard** matches the `LaunchWizardResourceGroupID` tag,
+  a `launch-wizard-N` security group on the instance or a network interface,
+  or either signal. Click a row badge to filter and open the instance for the
+  actual values. Security groups can be reused. Neither signal proves ownership.
+  Share the view with `?view=workspace&scope=all&launchWizard=any` or use
+  `tag` or `security-group`. No additional AWS calls are required.
 - Sort by **Running / Stopped**, **Team**, **Email**, **Name** or **Last active**.
   Choose the same field again to reverse the order. **Clear sort** restores the
   inventory order. Sorting keeps your selection and orders cards within each column.
@@ -203,6 +209,12 @@ Grid's own address bar. See [Links](#links).
 | **GPU** | GPU instances by model with running and idle cost (average CPU under 5% or an idle finding). |
 | **Resource Explorer** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
 | **Investigations** | Agent investigations of review-signal candidates using AWS MCP and CloudWatch evidence (see [Anomalies](#anomalies)). |
+
+In an instance drawer, **Ask about source** opens an editable Ask AWS draft.
+It includes the instance identity and source evidence from configured repository
+tags. Missing, conflicting or unapproved repositories remain unknown. Review
+the question before sending. Standalone mode shows a question to copy.
+See [infrastructure source configuration](../../_lib/infrastructure-sources.md).
 
 **Ask AWS** opens the host assistant with the current tab, search, shutdown
 plan counts and selected resource as context. Hosts advertising both

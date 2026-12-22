@@ -229,3 +229,17 @@ test("row filters compose exactly across table, shutdown board and state counts"
   assert.deepEqual(lib.workspaceRows(inventory, { ...filters, scope: "mine", viewer: ownerEmail }), []);
   assert.deepEqual(lib.workspaceRows(inventory, { ...filters, query: "unrelated" }), []);
 });
+
+test("Launch Wizard combines both signals with workspace filters and excludes non-instances", () => {
+  const { lib } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace");
+  const tagged = { ...primary, wizard: { resourceGroupId: "sample" } };
+  const grouped = { ...secondary, wizard: { consoleGroup: "launch-wizard-1" } };
+  const both = { ...secondary, wizard: { ...tagged.wizard, ...grouped.wizard } };
+  const inventory = [tagged, grouped, both, primary, { ...volume, wizard: tagged.wizard }];
+  const filter = (launchWizard, extra) => lib.workspaceRows(inventory, { scope: "all", launchWizard, ...extra });
+  assert.deepEqual(filter(""), inventory);
+  assert.deepEqual(filter("any"), [tagged, grouped, both]);
+  assert.deepEqual(filter("tag"), [tagged, both]);
+  assert.deepEqual(filter("security-group"), [grouped, both]);
+  assert.deepEqual(filter("any", { account: "primary" }), [tagged]);
+});

@@ -1,3 +1,5 @@
+import { buildInfrastructureSourceQuestion } from "./source-question.mjs";
+import { ec2LaunchWizardEvidence } from "./launch-wizard.mjs";
 import { icon, symbols } from "./symbols.mjs";
 import { renderAgenticAppConversationClient } from "../../_lib/conversation-client.mjs";
 import { renderMicrofrontendClient } from "../../_lib/microfrontend-client.mjs";
@@ -289,11 +291,11 @@ ${renderMicrofrontendClient("ec2")}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" popover="manual" aria-live="polite" aria-relevant="additions"></ol></section>
-${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})},${normalizeOwnerEmail.toString()},${ownerEmailSuggestions.toString()});</script></body></html>`;
+${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})},${normalizeOwnerEmail.toString()},${ownerEmailSuggestions.toString()},${ec2LaunchWizardEvidence.toString()},${buildInfrastructureSourceQuestion.toString()});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
-export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null, normalizeEmail, suggestEmails) {
+export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null, normalizeEmail, suggestEmails, wizardEvidence, sourceQuestion) {
   const { basePath, appPath, configuration } = boot;
   const route = (path) => (basePath === "/" ? "" : basePath) + path;
   const $ = (id) => document.getElementById(id);
@@ -442,6 +444,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     };
     const resources = [
       ...data.instances.filter((row) => row.state !== "terminated").map((row) => common(row, "ec2-instance", row.instanceId, {
+        wizard: wizardEvidence(row), infrastructureSource: row.infrastructureSource,
         ownerExclusion: row.ownerExclusion, state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
         launchTime: row.launchTime, retrievedAt: row.retrievedAt, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
         monthly: row.state === "running" && Number.isFinite(row.pricing?.hourlyUsd) ? row.pricing.hourlyUsd * 730 : row.state === "running" ? null : 0, priced: Number.isFinite(row.pricing?.hourlyUsd) })),
@@ -946,6 +949,29 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     return h("div", { class: "chart" }, svg("svg", { viewBox: "0 0 " + width + " " + height, role: "img", "aria-label": "Daily average CPU over " + usage.daily.length + " days: average " + usage.avgCpu + "%, highest day " + usage.maxDailyAvg + "%" }, ...grid, ...bars),
       h("p", { class: "small muted", text: "Daily average CPU. Mean " + usage.avgCpu + "%, busiest day " + usage.maxDailyAvg + "%" + (usage.peakCpu !== null ? ", peak " + usage.peakCpu + "%." : ".") }));
   }
+  function sourceCard(resource) {
+    const source = resource.infrastructureSource;
+    const tagged = source?.status === "tag-provided";
+    const draft = h("textarea", { hidden: true, rows: 7, "aria-label": "Source question", spellcheck: false });
+    const hosted = window.parent !== window;
+    const ask = h("button", { type: "button", onclick: () => {
+      const text = sourceQuestion(resource, source);
+      if (hosted) {
+        sendAssistant("open", { draft: { id: crypto.randomUUID(), text } });
+      } else {
+        draft.hidden = false;
+        draft.value = text;
+        draft.select();
+      }
+    } }, symbol("chat_bubble"), hosted ? "Ask about source" : "Show source question");
+    return h("section", { class: "source-card" },
+      h("div", { class: "source-heading" }, h("h2", { text: "Infrastructure source" }), ask),
+      tagged ? h("strong", {}, source.repository + " · " + source.ref) : null,
+      tagged && source.path ? h("code", { text: source.path }) : null,
+      h("p", { class: "small muted", text: tagged ? "From AWS tags · Unverified"
+        : "Source unknown. " + (source?.reason || "No source evidence is available.") }),
+      h("p", { class: "small", text: hosted ? "Review and edit the question in Ask AWS before sending." : "Copy the question into Ask AWS." }), draft);
+  }
   function openDetail(resource) {
     // Compare against the values shown when the editor opened, even if another save finishes.
     detailResource = { ...resource };
@@ -955,6 +981,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
       ["Owner email", resource.ownerEmail ? resource.ownerEmail + (resource.ownerEmailSource === "label" ? "" : " (from " + resource.ownerEmailSource + ")") : "None"],
       resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
+      resource.wizard?.resourceGroupId ? ["Launch Wizard tag", resource.wizard.resourceGroupId] : null,
+      resource.wizard?.consoleGroup ? ["Security group", resource.wizard.consoleGroup + " · May be shared by other instances"] : null,
       resource.platform ? ["Platform", [resource.platform, resource.osVersion].filter(Boolean).join(" · ")] : null,
       resource.sizeGiB ? ["Volume", resource.sizeGiB + " GiB " + resource.volumeType] : null,
       resource.launchTime ? ["Launched", resource.launchTime.slice(0, 10)] : null,
@@ -962,6 +990,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       ["Monthly cost", resource.monthly === null ? "Unpriced" : money(resource.monthly) + " on-demand"],
       resource.lifecycle ? ["Lifecycle", LIFECYCLES[resource.lifecycle] + (resource.reviewAt ? ", review on " + resource.reviewAt : "")] : null].filter(Boolean);
     const body = [h("dl", { class: "kv" }, ...facts.flatMap(([key, value]) => [h("dt", { text: key }), key === "Owner email" ? h("dd", {}, ownerBadge(resource.ownerEmail, { source: resource.ownerEmailSource })) : h("dd", { text: value })]))];
+    if (resource.type === "ec2-instance") body.unshift(sourceCard(resource));
     for (const finding of resource.findings) body.push(h("div", { class: "rec-box" }, h("strong", { text: finding.title + (finding.savingsUsd ? " · save " + money(finding.savingsUsd) + "/mo" : "") }), h("p", { class: "small", text: finding.evidence.join(" ") }), h("p", { class: "small muted", text: "Rule: " + finding.rule })));
     if (resource.type === "ec2-instance") body.push(h("section", { class: "section" }, h("h2", { text: "CPU · last 14 days" }), cpuChart(resource.usage)));
     const actions = [];
@@ -1808,6 +1837,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     for (const listener of linkListeners) { try { listener(params); } catch (error) { console.error("[ec2] link handler failed", error); } }
   });
 
+  function sendAssistant(action, extra = {}) {
+    window.parent.postMessage({
+      type: "caipe.agenticApp.assistant." + action + ".v1", version: "1.0", appId: "ec2", ...extra,
+    }, location.origin);
+  }
   if (window.parent !== window) {
     document.body.classList.add("embedded");
     $("dashboard-status").hidden = false;
@@ -1817,10 +1851,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     new ResizeObserver(([entry]) => {
       document.body.style.setProperty("--header-height", entry.target.offsetHeight + "px");
     }).observe(document.querySelector(".top"));
-    const send = (action, extra = {}) => window.parent.postMessage({
-      type: "caipe.agenticApp.assistant." + action + ".v1", version: "1.0", appId: "ec2", ...extra,
-    }, location.origin);
-    ask.onclick = () => send(ask.getAttribute("aria-expanded") === "true" ? "close" : "open");
+    ask.onclick = () => sendAssistant(ask.getAttribute("aria-expanded") === "true" ? "close" : "open");
     addEventListener("message", ({ source, origin, data }) => {
       if (source !== window.parent || origin !== location.origin || data?.appId !== "ec2" || data.version !== "1.0") return;
       if (data.type === "caipe.agenticApp.assistant.state.v1") ask.setAttribute("aria-expanded", String(data.open === true));
@@ -1831,7 +1862,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       $("dashboard-status").hidden = ready;
       if (ready) $("notify-webex").before($("agents"), $("scan"));
       else $("dashboard-status").append($("scan"), $("agents"));
-      if (ready) send("launcher", { ready });
+      if (ready) sendAssistant("launcher", { ready });
     });
   }
   renderAgents(); renderFeed(); renderScan();
@@ -2023,6 +2054,10 @@ dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/
 .sheet{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(540px,100%);border-radius:16px 0 0 16px;border-right:0}.sheet .d-body{flex:1}
 dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh - var(--assistant-space));max-width:100%;max-inline-size:100%}
 .sheet .d-body{scroll-padding-block:16px}
+.source-card{display:grid;gap:6px;min-width:0;padding:14px;background:var(--accent-wash);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.source-heading{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.source-heading button{color:var(--accent-ink);font-size:13px}
+.source-card textarea{width:100%;min-width:0;resize:vertical}
 #detail-body{display:grid;gap:14px;min-width:0}
 #label-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:12px;padding:16px;background:var(--raised);border:1px solid var(--line);border-radius:12px}
 #label-form h2,#label-hint,.label-actions{grid-column:1/-1}
