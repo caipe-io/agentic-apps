@@ -1,3 +1,4 @@
+import { ec2LaunchWizardEvidence } from "./launch-wizard.mjs";
 import { icon, symbols } from "./symbols.mjs";
 import { renderAgenticAppConversationClient } from "../../_lib/conversation-client.mjs";
 import { renderMicrofrontendClient } from "../../_lib/microfrontend-client.mjs";
@@ -289,11 +290,11 @@ ${renderMicrofrontendClient("ec2")}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" popover="manual" aria-live="polite" aria-relevant="additions"></ol></section>
-${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})},${normalizeOwnerEmail.toString()},${ownerEmailSuggestions.toString()});</script></body></html>`;
+${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})},${normalizeOwnerEmail.toString()},${ownerEmailSuggestions.toString()},${ec2LaunchWizardEvidence.toString()});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
-export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null, normalizeEmail, suggestEmails) {
+export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null, normalizeEmail, suggestEmails, wizardEvidence) {
   const { basePath, appPath, configuration } = boot;
   const route = (path) => (basePath === "/" ? "" : basePath) + path;
   const $ = (id) => document.getElementById(id);
@@ -442,7 +443,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     };
     const resources = [
       ...data.instances.filter((row) => row.state !== "terminated").map((row) => common(row, "ec2-instance", row.instanceId, {
-        ownerExclusion: row.ownerExclusion, state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
+        wizard: wizardEvidence(row), ownerExclusion: row.ownerExclusion, state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
         launchTime: row.launchTime, retrievedAt: row.retrievedAt, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
         monthly: row.state === "running" && Number.isFinite(row.pricing?.hourlyUsd) ? row.pricing.hourlyUsd * 730 : row.state === "running" ? null : 0, priced: Number.isFinite(row.pricing?.hourlyUsd) })),
       ...data.volumes.map((row) => common(row, "ebs-volume", row.volumeId, { state: row.state, sizeGiB: row.sizeGiB, volumeType: row.volumeType, createdAt: row.createdAt, monthly: row.findings?.[0]?.monthlyUsd ?? null })),
@@ -955,6 +956,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
       ["Owner email", resource.ownerEmail ? resource.ownerEmail + (resource.ownerEmailSource === "label" ? "" : " (from " + resource.ownerEmailSource + ")") : "None"],
       resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
+      resource.wizard?.resourceGroupId ? ["Launch Wizard tag", resource.wizard.resourceGroupId] : null,
+      resource.wizard?.consoleGroup ? ["Security group", resource.wizard.consoleGroup + " · May be shared by other instances"] : null,
       resource.platform ? ["Platform", [resource.platform, resource.osVersion].filter(Boolean).join(" · ")] : null,
       resource.sizeGiB ? ["Volume", resource.sizeGiB + " GiB " + resource.volumeType] : null,
       resource.launchTime ? ["Launched", resource.launchTime.slice(0, 10)] : null,

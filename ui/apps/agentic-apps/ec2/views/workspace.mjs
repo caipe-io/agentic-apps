@@ -1,4 +1,5 @@
 import { matchesInstanceName, parseInstanceGlobs } from "../instance-globs.mjs";
+import { matchesEc2LaunchWizard } from "../launch-wizard.mjs";
 import { icon } from "../symbols.mjs";
 import { validTeamName } from "../labels.mjs";
 
@@ -65,7 +66,7 @@ export function isEksNode(row) {
   return row.type === "ec2-instance" && row.ownerExclusion === "EKS node";
 }
 
-export function workspaceRows(resources, { scope, viewer, account, priority, team, ownerEmail, query, excludeNames = [], excludeKeys, excludeEks, accounts = [] }) {
+export function workspaceRows(resources, { scope, viewer, account, priority, launchWizard, team, ownerEmail, query, excludeNames = [], excludeKeys, excludeEks, accounts = [] }) {
   const email = String(viewer || "").trim().toLowerCase();
   const names = new Map(accounts.map((item) => [item.profile, item.label]));
   const teamFilter = teamKey(team);
@@ -79,6 +80,7 @@ export function workspaceRows(resources, { scope, viewer, account, priority, tea
     if (scope === "missing" && (row.ownerExclusion || row.ownerEmail)) return false;
     if (["critical", "non-essential", "unclassified"].includes(scope) && group !== scope) return false;
     if (ownerFilter && (row.ownerExclusion || teamKey(row.ownerEmail) !== ownerFilter)) return false;
+    if (launchWizard && (!instance || !row.wizard || !matchesEc2LaunchWizard(row.wizard, launchWizard))) return false;
     if (priority && group !== priority) return false;
     if (account && row.profile !== account) return false;
     if (scope === "teams" || teamFilter || terms.length) {
@@ -179,7 +181,7 @@ export const resourceScopes = [
 export const workspaceView = {
   id: "workspace",
   label: "Workspace",
-  lib: { matchesInstanceName, parseInstanceGlobs, isEksNode, workspaceRows, workspaceStateGroups, sortWorkspaceRows, lastActiveTime,
+  lib: { matchesEc2LaunchWizard, matchesInstanceName, parseInstanceGlobs, isEksNode, workspaceRows, workspaceStateGroups, sortWorkspaceRows, lastActiveTime,
     workspaceStatus, workspaceChanges, shutdownStage, shutdownDropTarget, resourceTeams, workspaceTeams, teamKey,
     validTeamName, teamSuggestions, matchTeams },
   markup: `
@@ -208,6 +210,10 @@ export const workspaceView = {
         <div class="ws-switch ws-states" id="workspace-states" role="group" aria-label="Instance state"></div>
         <select id="workspace-account" aria-label="Account" hidden><option value="">All accounts</option></select>
         <select id="workspace-team" aria-label="Team" data-url-open hidden><option value="">All teams</option></select>
+        <select id="workspace-wizard" aria-label="Launch Wizard" hidden>
+          <option value="">All resources</option><option value="any">Either signal</option>
+          <option value="tag">Resource group tag</option><option value="security-group">Security group</option>
+        </select>
         <select id="workspace-priority" aria-label="Filter by priority" hidden><option value="">All priorities</option></select>
         <button type="button" id="workspace-filter-toggle" aria-expanded="false" aria-controls="workspace-filters">${icon("tune")}<span>Filters</span></button>
         <button type="button" id="workspace-sort-toggle" aria-expanded="false" aria-controls="workspace-sort-options">${icon("sort")}<span>Sort</span></button>
@@ -466,6 +472,7 @@ export const workspaceView = {
     const feedback = (text) => { el("feedback").textContent = text; el("feedback").hidden = !text; };
     const button = (text, onclick) => h("button", { type: "button", text, onclick });
     const instanceState = el("state");
+    const wizard = el("wizard");
     const sort = el("sort"), direction = el("direction");
     const defaultDirection = (field) => field === "last-active" ? "desc" : "asc";
     const sortButtons = [...sort.options].slice(1).map(({ value, text }) => {
@@ -524,7 +531,7 @@ export const workspaceView = {
       return { item, count, value };
     });
     const note = (text) => h("span", { class: "small muted", text });
-    const filterFields = [["Account", account], ["Team", team], ["Priority", priority]];
+    const filterFields = [["Account", account], ["Team", team], ["Priority", priority], ["Launch Wizard", wizard]];
     const filterToggle = el("filter-toggle");
     function renderFilters() {
       const current = [...filterFields, ["Email", owner]].filter(([, input]) => input.value);
@@ -576,7 +583,8 @@ export const workspaceView = {
           type: "search", "aria-label": "Find a team", placeholder: "Find a team", value: filterText,
           oninput: (event) => { filterText = event.target.value; fill(); },
         }) : null;
-        return h("fieldset", {}, h("legend", { text: label }), find, list);
+        return h("fieldset", {}, h("legend", { text: label }), find, list,
+          input === wizard ? note("A launch-wizard security group can be reused. It doesn’t prove how an instance was created.") : null);
       }));
       if (previous?.filter) {
         [...options.querySelectorAll("button")].find((control) =>
@@ -891,6 +899,9 @@ export const workspaceView = {
         onclick: () => exclude([row], open) }, symbol("visibility_off"));
       const info = h("div", { class: "ws-info" }, open,
         instance ? identifier(row) : note(row.resourceId),
+        row.wizard?.resourceGroupId || row.wizard?.consoleGroup ? h("div", { class: "ws-wizard" },
+          row.wizard.resourceGroupId ? rowFilter(wizard, "tag", "Launch Wizard", "Wizard tag", "ws-wizard-tag", "label") : null,
+          row.wizard.consoleGroup ? rowFilter(wizard, "security-group", "security group pattern", "Wizard group", "ws-wizard-group", "shield") : null) : null,
         instance && sort.value === "last-active" ? activeLabel(row) : null,
         !ctx.canEditResource(row) ? note(ctx.labelReadOnlyReason(row)) : null);
       const state = h("div", { class: "ws-resource-state" },
@@ -1038,7 +1049,7 @@ export const workspaceView = {
       el("eks-control").hidden = !eks.checked && (!nodeCount || ["mine", "missing"].includes(scope.value));
       el("eks-count").textContent = nodeCount;
       const matches = lib.workspaceRows(resources, { viewer, accounts, excludeNames, excludeKeys, excludeEks: eks.checked,
-        scope: scope.value, account: account.value, priority: priority.value, team: team.value, ownerEmail: owner.value, query: search.value });
+        scope: scope.value, account: account.value, priority: priority.value, launchWizard: wizard.value, team: team.value, ownerEmail: owner.value, query: search.value });
       const byState = lib.workspaceStateGroups(matches, cards);
       rows = lib.sortWorkspaceRows(byState[instanceState.value], sort.value, direction.value);
       for (const { item, count, value } of stateButtons) {
@@ -1088,7 +1099,7 @@ export const workspaceView = {
     }
     function switchScope(value) {
       scope.value = value;
-      account.value = priority.value = search.value = team.value = owner.value = instanceState.value = "";
+      account.value = priority.value = wizard.value = search.value = team.value = owner.value = instanceState.value = "";
       filterText = "";
       update();
     }
@@ -1140,7 +1151,7 @@ export const workspaceView = {
       } finally { saving = false; render(); }
     };
     ctx.bindQuery({ scope: "workspace-scope", layout: "workspace-layout", state: "workspace-state", sort: "workspace-sort", dir: "workspace-direction",
-      q: "workspace-search", email: "workspace-owner", account: "workspace-account", team: "workspace-team", priority: "workspace-priority" }, () => {
+      q: "workspace-search", email: "workspace-owner", account: "workspace-account", team: "workspace-team", priority: "workspace-priority", launchWizard: "workspace-wizard" }, () => {
       selected.clear(); limit = page; feedback(""); render();
     });
     ctx.notifyTargets(targets);
@@ -1297,6 +1308,9 @@ export const workspaceView = {
 #view-workspace .ws-resource-state .acct{width:100%;background:none;border:0;padding:0;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
 #view-workspace .ws-resource-state .acct i{display:none}
 #view-workspace .ws-name:hover{color:var(--accent-ink);text-decoration:underline}
+#view-workspace .ws-wizard{display:flex;flex-wrap:wrap;gap:4px}
+#view-workspace .ws-wizard .ws-facet{padding:2px 6px;background:var(--accent-wash);color:var(--accent-ink)}
+#view-workspace .ws-wizard .ws-wizard-group{background:var(--surface);border-color:var(--line);color:var(--muted)}
 #view-workspace .ws-info .small{color:var(--muted)}
 #view-workspace .ws-resource-state{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
 #view-workspace .ws-resource-state .state{margin:0;color:var(--muted);font-weight:650;text-transform:capitalize}

@@ -49,6 +49,12 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
   state. **All** also includes instances in transition and, in the table, matching
   volumes and IPs. Counts reflect the other filters. Share a filtered view with
   `?view=workspace&scope=missing&state=running`.
+- **Filters → Launch Wizard** matches the `LaunchWizardResourceGroupID` tag,
+  a `launch-wizard-N` security group on the instance or a network interface,
+  or either signal. Click a row badge to filter and open the instance for the
+  actual values. Security groups can be reused. Neither signal proves ownership.
+  Share the view with `?view=workspace&scope=all&launchWizard=any` or use
+  `tag` or `security-group`. No additional AWS calls are required.
 - Sort by **Running / Stopped**, **Team**, **Email**, **Name** or **Last active**.
   Choose the same field again to reverse the order. **Clear sort** restores the
   inventory order. Sorting keeps your selection and orders cards within each column.
