@@ -13,7 +13,6 @@ export const EC2_LIFECYCLES = {
 const RESOURCE_ID = /^(?:i-[a-f0-9]{8}(?:[a-f0-9]{9})?|vol-[a-f0-9]{8}(?:[a-f0-9]{9})?|eipalloc-[a-f0-9]{8}(?:[a-f0-9]{9})?)$/;
 const REVISION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const OWNER = /^[\p{L}\p{N}][\p{L}\p{N} .,@&()'/_+-]{0,119}$/u;
-const EMAIL = /^[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9_%+-])?@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 export const EC2_LABEL_BATCH_LIMIT = 50;
 
 /** Comma-separated email domains (for example "example.com") that owner emails must use. Empty allows any domain. */
@@ -27,6 +26,7 @@ export function parseOwnerEmailDomains(value) {
 
 /** A normalized owner email, or null when the value is not an acceptable address. */
 export function normalizeOwnerEmail(value, domains = []) {
+  const EMAIL = /^[a-z0-9](?:[a-z0-9._%+-]{0,62}[a-z0-9_%+-])?@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
   if (email.length > 254 || !EMAIL.test(email) || email.includes("..")) return null;

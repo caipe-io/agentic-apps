@@ -279,8 +279,9 @@ export const workspaceView = {
         <div id="workspace-presets" role="group" aria-label="Suggested teams"></div>
       </div>
       <div class="field"><label for="workspace-team-email">Owner email</label>
-        <input id="workspace-team-email" name="ownerEmail" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="Keep current email" aria-describedby="workspace-email-hint">
+        <input id="workspace-team-email" name="ownerEmail" type="email" list="owner-email-options" maxlength="254" autocomplete="off" spellcheck="false" placeholder="Search emails or type a new one" aria-describedby="workspace-email-hint">
         <span id="workspace-email-hint" class="small muted">Leave blank to keep the current email. An entered address overrides the alias.</span>
+        <div id="workspace-team-addresses" role="group" aria-label="Suggested team addresses" hidden></div>
       </div>
       <p id="workspace-team-status" role="status" class="small"></p>
       <div class="ws-row">
@@ -691,9 +692,26 @@ export const workspaceView = {
         if (filledEmail) teamEmail.value = "";
         filledEmail = false;
       }
+      // Other resources can suggest an address, but only an explicit choice fills it.
+      function showTeamAddresses(team) {
+        const group = el("team-addresses");
+        const addresses = team ? ctx.ownerEmails(
+          ctx.resources().filter((other) => other.key !== row.key && lib.resourceTeams(other).has(team.key)),
+          team.ownerEmail ? [team] : [],
+        ).slice(0, 3) : [];
+        group.hidden = !addresses.length;
+        group.replaceChildren(note("Suggested for this team"), ...addresses.map((email) =>
+          h("button", { type: "button", text: email, onclick: () => {
+            teamEmail.value = email;
+            filledEmail = true;
+            teamStatus.textContent = "";
+            teamEmail.focus();
+          } })));
+      }
       function suggest(query) {
         const matches = lib.matchTeams(suggestions, query);
         const known = existing();
+        showTeamAddresses(known);
         const creating = !known && lib.validTeamName(teamName.value);
         save.textContent = creating ? "Create and assign" : "Save assignment";
         hint.textContent = creating ? "New team · " + creating + " will be available in Teams after saving."
@@ -1109,6 +1127,9 @@ export const workspaceView = {
 #workspace-ownership .field .small{font-weight:400}
 #workspace-ownership input{width:100%;font-size:16px}
 #workspace-ownership .ws-row{justify-content:end}
+#workspace-team-addresses{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#workspace-team-addresses button{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:12px;padding:5px 9px;color:var(--accent-ink);background:var(--accent-wash);border-radius:14px}
+#workspace-team-addresses button:hover{border-color:var(--accent)}
 #workspace-presets{display:grid;gap:4px;padding:3px;max-height:30dvh;overflow:auto;scroll-padding:4px}
 #workspace-presets button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;text-align:start;white-space:normal;padding:8px 10px;font-size:13px;color:var(--text)}
 #workspace-presets strong{font-weight:650}

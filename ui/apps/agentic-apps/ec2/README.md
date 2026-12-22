@@ -53,6 +53,10 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
 - **Use team** fills the name. **Use both** also fills a configured shared mailbox.
   **Save assignment** writes the `Team` tag and any entered `OwnerEmail` together.
   A blank email keeps the current address. Saving sends no notices.
+- In **Owner email**, start typing to find an address from the current inventory
+  or configured mailboxes, or type a new address. **Assign team** also offers up
+  to three suggestions for the selected team. Choosing one fills the field.
+  You can edit it before saving. Unsaved drafts stay out of suggestions.
 - To create a team, type a new name and choose **Create and assign**. The first
   saved tag makes it available in **Teams**, filters and future suggestions.
   This creates no Grid group or permissions. Reusable shared mailbox shortcuts

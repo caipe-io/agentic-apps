@@ -1,6 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderCommandCenter } from "./command-center.mjs";
+import { ownerEmailSuggestions, renderCommandCenter } from "./command-center.mjs";
+import { normalizeOwnerEmail } from "./labels.mjs";
+
+test("owner email suggestions deduplicate, prioritize configured mailboxes and rank by use", () => {
+  const normalize = new Function("return " + normalizeOwnerEmail.toString())();
+  const suggest = new Function("return " + ownerEmailSuggestions.toString())();
+  const rows = ["one@example.org", " Team@Example.org ", "team@example.org", "group@example.org",
+    "another@example.org", null].map((ownerEmail) => ({ ownerEmail }));
+  const presets = [{ ownerEmail: "GROUP@example.org" }, { ownerEmail: "shared@example.org" }];
+  assert.deepEqual(suggest(rows, presets, (value) => normalize(value), true), [
+    "group@example.org", "shared@example.org", "team@example.org", "another@example.org", "one@example.org",
+  ]);
+});
+
+test("owner email suggestions respect exclusions, allowed domains and tag constraints", () => {
+  const rows = [
+    { ownerEmail: "excluded@example.org", ownerExclusion: "EKS node" },
+    { ownerEmail: "outside@example.com" }, { ownerEmail: "invalid..address@example.org" },
+    { ownerEmail: "percent%name@example.org" }, { ownerEmail: "team+alerts@example.org" },
+  ];
+  const normalize = (value) => normalizeOwnerEmail(value, ["example.org"]);
+  const presets = [{ ownerEmail: "outside@example.com" }];
+  assert.deepEqual(ownerEmailSuggestions(rows, presets, normalize, true), ["team+alerts@example.org"]);
+  assert.deepEqual(ownerEmailSuggestions(rows, presets, normalize, false), ["percent%name@example.org", "team+alerts@example.org"]);
+  assert.deepEqual(ownerEmailSuggestions([], [], normalize, true), []);
+});
 
 test("the landing page embeds escaped configuration and the shared clients", () => {
   const html = renderCommandCenter({ basePath: "/apps/ec2", appPath: "/apps/ec2", compact: true, configuration: {
@@ -10,6 +35,10 @@ test("the landing page embeds escaped configuration and the shared clients", () 
   assert.equal(html.includes("</script><b>dev"), false);
   assert.match(html, /\\u003c\/script>\\u003cb>dev/);
   assert.match(html, /invokeAgenticApp/);
+  assert.equal(html.match(/<datalist id="owner-email-options">/g)?.length, 1);
+  for (const id of ["workspace-team-email", "bulk-email", "label-owner-email"]) {
+    assert.match(html, new RegExp(`<input id="${id}"[^>]*list="owner-email-options"`));
+  }
   assert.match(html, /caipe\.microfrontend\.initialize\.v1/);
   assert.match(html, /<option value="recheck-6m">Recheck in 6 months<\/option>/);
   // The serialized client must parse on its own.

@@ -1,7 +1,7 @@
 import { renderAgenticAppConversationClient } from "../../_lib/conversation-client.mjs";
 import { renderMicrofrontendClient } from "../../_lib/microfrontend-client.mjs";
 import { createQueryNavigation } from "../../_lib/query-navigation.mjs";
-import { EC2_LIFECYCLES } from "./labels.mjs";
+import { EC2_LIFECYCLES, normalizeOwnerEmail } from "./labels.mjs";
 import { EC2_PRIORITIES, validateEc2PriorityReview } from "./priority.mjs";
 import { runEc2PriorityReview } from "./priority-ui.mjs";
 import { costsView } from "./views/costs.mjs";
@@ -15,6 +15,24 @@ import { ownerMessages, reviewNotices } from "./notices.mjs";
 
 /** Dashboard modules, in order. Each is a module that follows views/CONTRACT.md. */
 export const DASHBOARD_VIEWS = [workspaceView, shutdownView, costsView, gpuView, explorerView, investigationsView];
+
+/** Configured mailboxes first, then addresses used most often in the current inventory. */
+export function ownerEmailSuggestions(resources, presets, normalize, tagStore) {
+  function candidate(row) {
+    if (row.ownerExclusion) return null;
+    const email = normalize(row.ownerEmail);
+    return tagStore && email?.includes("%") ? null : email;
+  }
+  const counts = new Map();
+  for (const row of resources) {
+    const email = candidate(row);
+    if (email) counts.set(email, (counts.get(email) || 0) + 1);
+  }
+  const configured = new Set(presets.map(candidate).filter(Boolean));
+  const emails = new Set([...configured, ...counts.keys()]);
+  return [...emails].sort((a, b) => Number(configured.has(b)) - Number(configured.has(a)) ||
+    (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b));
+}
 
 /** Browser source for the view modules: their init and lib functions, by toString(). */
 export function serializeViews(views) {
@@ -170,6 +188,7 @@ ${panels}
 ${renderMicrofrontendClient("ec2")}
 </div>
 <footer id="dashboard-status" hidden></footer>
+<datalist id="owner-email-options"></datalist>
 <div class="bulkbar" id="bulkbar" role="region" aria-label="Bulk actions" hidden>
   <strong id="bulk-count"></strong>
   <button type="button" class="primary" id="bulk-agents">${SPARK}Label with agents</button>
@@ -178,7 +197,7 @@ ${renderMicrofrontendClient("ec2")}
   <label class="sr-only" for="bulk-life">Set lifecycle on selected</label>
   <select id="bulk-life"><option value="">Set lifecycle…</option>${lifecycleOptions}</select>
   <form class="bulk-email" id="bulk-email-form"><label class="sr-only" for="bulk-email">Owner email for selected</label>
-    <input id="bulk-email" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="owner@example.com">
+    <input id="bulk-email" type="email" list="owner-email-options" maxlength="254" autocomplete="off" spellcheck="false" placeholder="owner@example.com">
     <button type="submit" id="bulk-email-save">Set owner email</button></form>
   <button type="button" id="bulk-notify" hidden>${CHAT}Notify owners on Webex</button>
   <button type="button" class="ghost" id="bulk-clear">Clear</button>
@@ -246,7 +265,7 @@ ${renderMicrofrontendClient("ec2")}
   <form id="label-form">
     <h2>Resource labels</h2>
     <label class="field">Owner<input id="label-owner" maxlength="120" autocomplete="off"></label>
-    <label class="field">Owner email<input id="label-owner-email" type="email" maxlength="254" autocomplete="off" spellcheck="false"></label>
+    <label class="field">Owner email<input id="label-owner-email" type="email" list="owner-email-options" maxlength="254" autocomplete="off" spellcheck="false"></label>
     <label class="field" id="label-priority-field">Priority<select id="label-priority"><option value="">Unclassified</option>${priorityOptions}</select></label>
     <label class="field">Lifecycle<select id="label-life"><option value="">None</option>${lifecycleOptions}</select></label>
     <p class="small muted" id="label-hint"></p>
@@ -258,11 +277,11 @@ ${renderMicrofrontendClient("ec2")}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" popover="manual" aria-live="polite" aria-relevant="additions"></ol></section>
-${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})});</script></body></html>`;
+${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})},${normalizeOwnerEmail.toString()},${ownerEmailSuggestions.toString()});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
-export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null) {
+export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null, normalizeEmail, suggestEmails) {
   const { basePath, appPath, configuration } = boot;
   const route = (path) => (basePath === "/" ? "" : basePath) + path;
   const $ = (id) => document.getElementById(id);
@@ -378,7 +397,6 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       findings.set(key, [...(findings.get(key) || []), finding]);
     }
 
-    const emailOf = (value) => { const email = ownerEmailOf(value); return email && emailAllowed(email) ? email : null; };
     // A mail-alias tag (EC2_OWNER_ALIAS_TAG_KEYS): "jdoe" means jdoe@<first allowed domain>.
     const aliasKeys = (data.ownerAliasTagKeys || []).map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
     const aliasEmail = (tags) => {
@@ -419,14 +437,19 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     state.proposals = new Map(data.proposals.map((proposal) => [proposal.id, proposal]));
   }
 
-  function ownerEmailOf(value) {
-    const email = typeof value === "string" ? value.trim().toLowerCase() : "";
-    return email.length <= 254 && /^[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email) && !email.includes("..") ? email : null;
+  function emailOf(value) {
+    return normalizeEmail(value, configuration.ownerEmailDomains || []);
   }
-  function emailAllowed(email) {
-    const domains = configuration.ownerEmailDomains || [];
-    return !domains.length || domains.includes(email.slice(email.indexOf("@") + 1));
+  function ownerEmails(rows, presets) {
+    return suggestEmails(rows, presets, emailOf, Boolean(state.data.labelTagKeys));
   }
+  function refreshOwnerEmails() {
+    const emails = ownerEmails(state.resources, state.data.teamOwners || []);
+    $("owner-email-options").replaceChildren(...emails.map((value) => h("option", { value })));
+  }
+  dataListeners.push(refreshOwnerEmails);
+  labelListeners.push(refreshOwnerEmails);
+
   function emailError(email) {
     const domains = configuration.ownerEmailDomains || [];
     return "Enter a valid email address" + (domains.length ? " at " + domains.join(" or ") : "") + ".";
@@ -630,7 +653,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const name = resource.name || resource.resourceId;
     const saved = resource.ownerEmailSource === "label" ? resource.ownerEmail : "";
     const draft = emailDrafts.get(resource.key);
-    const input = h("input", { type: "email", maxlength: 254, autocomplete: "off", spellcheck: "false",
+    const input = h("input", { type: "email", list: "owner-email-options", maxlength: 254, autocomplete: "off", spellcheck: "false",
       "aria-label": "Owner email for " + name, value: draft?.value ?? saved,
       placeholder: resource.ownerEmail && !saved ? resource.ownerEmail : "Add owner email" });
     input.dataset.editKey = resource.key + ":email";
@@ -654,8 +677,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       event.preventDefault();
       const change = emailDrafts.get(resource.key);
       if (!change || save.disabled || input.value !== change.value) return;
-      const email = ownerEmailOf(input.value);
-      if (input.value.trim() && (!email || !emailAllowed(email))) {
+      const email = emailOf(input.value);
+      if (input.value.trim() && !email) {
         input.setAttribute("aria-invalid", "true"); status.textContent = emailError(); input.focus(); return;
       }
       input.readOnly = save.disabled = true; status.textContent = "Saving…";
@@ -974,8 +997,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const owner = $("label-owner").value.trim();
     if (owner !== editableOwner(resource)) item.owner = owner || null;
     const rawEmail = $("label-owner-email").value.trim();
-    const email = rawEmail ? ownerEmailOf(rawEmail) : null;
-    if (rawEmail && !(email && emailAllowed(email))) { $("label-status").textContent = emailError(); $("label-owner-email").focus(); return; }
+    const email = rawEmail ? emailOf(rawEmail) : null;
+    if (rawEmail && !email) { $("label-status").textContent = emailError(); $("label-owner-email").focus(); return; }
     if ((email || null) !== (resource.ownerEmailSource === "label" ? resource.ownerEmail : null)) item.ownerEmail = email || null;
     if (($("label-life").value || null) !== resource.lifecycle) item.lifecycle = $("label-life").value || null;
     if (resource.type === "ec2-instance" && ($("label-priority").value || null) !== resource.priority) Object.assign(item, { priority: $("label-priority").value || null, priorityRevision: resource.priorityRevision });
@@ -1070,8 +1093,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const labelOwner = state.data.labelTagKeys ? null : labels.owner;
     const owner = labelOwner || tagOwner(resource.tags);
     Object.assign(resource, { owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null });
-    const derived = ownerEmailOf(resource.owner);
-    const fromOwner = derived && emailAllowed(derived) ? derived : null;
+    const fromOwner = emailOf(resource.owner);
     const labelEmail = resource.ownerSource === "label" ? fromOwner : null;
     const tagEmail = resource.ownerSource === "label" ? null : fromOwner;
     Object.assign(resource, labels.ownerEmail ? { ownerEmail: labels.ownerEmail, ownerEmailSource: "label" }
@@ -1111,8 +1133,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   });
   $("bulk-email-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const email = ownerEmailOf($("bulk-email").value);
-    if (!email || !emailAllowed(email)) { toast(emailError()); $("bulk-email").focus(); return; }
+    const email = emailOf($("bulk-email").value);
+    if (!email) { toast(emailError()); $("bulk-email").focus(); return; }
     const selected = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean);
     const items = selected.filter((resource) => !resource.ownerExclusion && canEditResource(resource)).map((resource) => ({ ...itemFor(resource), ownerEmail: email }));
     if (items.length < selected.length) toast((selected.length - items.length) + " excluded or read-only resources skipped.");
@@ -1507,7 +1529,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
-      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
+      canEditResource, labelReadOnlyReason, ownerEmailEditor, ownerEmails, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
       hasEmailDraft: (key) => emailDrafts.has(key),
       saveTeam: async (row, team, ownerEmail) => {
@@ -1517,7 +1539,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         if (emailDrafts.has(row.key)) return "Save or discard your pending email edit first.";
         const item = { ...itemFor(row), team };
         if (ownerEmail) {
-          if (!ownerEmailOf(ownerEmail) || !emailAllowed(ownerEmail)) return emailError();
+          if (!emailOf(ownerEmail)) return emailError();
           item.ownerEmail = ownerEmail;
         }
         const [result] = await saveLabels([item]);
