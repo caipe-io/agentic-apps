@@ -13,6 +13,16 @@ resolved owner email, including configured tag aliases. A missing viewer email
 never expands the view to the whole fleet. Use **All Resources** for instances,
 volumes and unassociated Elastic IPs. These filters do not change permissions.
 
+- Collapse the sidebar with the panel icon. The shutdown board defaults to
+  the icon rail. A manual preference applies to both layouts in this browser.
+  On small screens, use the menu button to open navigation.
+- Click a team, owner email or priority to filter by that exact value. Click
+  again or remove its chip to undo. Filters combine with search and state.
+  **Clear filters** preserves exclusions. Shared URLs include active filters,
+  including the full email address when filtering by email.
+- Use the pencil beside a value to edit it. The copy icon beside an instance ID
+  works in a row, on a board card and in the details and confirmation dialogs.
+  Copying leaves the power confirmation field empty.
 - EKS worker instances remain in **All Resources** without an individual owner.
   A nonempty `aws:eks:cluster-name`, `eks:cluster-name`, `eks:eks-cluster-name`
   or `eks:nodegroup-name` tag identifies a node. The dashboard ignores saved
@@ -194,8 +204,11 @@ Grid's own address bar. See [Links](#links).
 | **Resource Explorer** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
 | **Investigations** | Agent investigations of review-signal candidates using AWS MCP and CloudWatch evidence (see [Anomalies](#anomalies)). |
 
-The host’s **Ask AWS** button opens the assistant with the current tab, search,
-shutdown plan counts and the selected resource as context.
+**Ask AWS** opens the host assistant with the current tab, search, shutdown
+plan counts and selected resource as context. Hosts advertising both
+`assistant` and `frameLauncher` let the dashboard provide the button in its
+header. Older hosts keep their floating button. Standalone mode has no host
+assistant.
 
 ### Add instances to a shutdown plan
 

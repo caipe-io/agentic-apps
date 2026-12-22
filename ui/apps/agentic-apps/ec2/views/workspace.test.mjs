@@ -214,3 +214,18 @@ test("row exclusions use resource keys, compose with patterns and never expand a
   excludeKeys.delete(first.key);
   assert.deepEqual(workspaceRows(rows, { scope: "all", excludeKeys }), [first, duplicate, match]);
 });
+
+test("row filters compose exactly across table, shutdown board and state counts", () => {
+  const { lib } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace");
+  const match = { ...secondary, tags: [{ key: "Team", value: "Example Services" }] };
+  const stopped = { ...match, state: "stopped" };
+  const inventory = [match, stopped, secondary, { ...match, priority: "critical" },
+    { ...match, ownerEmail: "other-second@example.org" }, { ...match, ownerExclusion: "EKS node" }];
+  const filters = { scope: "all", team: "example services", ownerEmail: " SECOND@example.org ", priority: "non-essential" };
+  const rows = lib.workspaceRows(inventory, filters);
+  assert.deepEqual(rows, [match, stopped]);
+  assert.deepEqual(lib.workspaceStateGroups(rows, true), { "": rows, running: [match], stopped: [stopped] });
+  assert.deepEqual(lib.workspaceRows(inventory, { ...filters, ownerEmail: "second" }), []);
+  assert.deepEqual(lib.workspaceRows(inventory, { ...filters, scope: "mine", viewer: ownerEmail }), []);
+  assert.deepEqual(lib.workspaceRows(inventory, { ...filters, query: "unrelated" }), []);
+});

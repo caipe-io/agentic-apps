@@ -1,4 +1,5 @@
 import { matchesInstanceName, parseInstanceGlobs } from "../instance-globs.mjs";
+import { icon } from "../symbols.mjs";
 import { validTeamName } from "../labels.mjs";
 
 // These helpers are serialized together with the view.
@@ -64,10 +65,11 @@ export function isEksNode(row) {
   return row.type === "ec2-instance" && row.ownerExclusion === "EKS node";
 }
 
-export function workspaceRows(resources, { scope, viewer, account, priority, team, query, excludeNames = [], excludeKeys, excludeEks, accounts = [] }) {
+export function workspaceRows(resources, { scope, viewer, account, priority, team, ownerEmail, query, excludeNames = [], excludeKeys, excludeEks, accounts = [] }) {
   const email = String(viewer || "").trim().toLowerCase();
   const names = new Map(accounts.map((item) => [item.profile, item.label]));
   const teamFilter = teamKey(team);
+  const ownerFilter = teamKey(ownerEmail);
   const terms = teamKey(query).split(/\s+/).filter(Boolean);
   return resources.filter((row) => {
     const instance = row.type === "ec2-instance";
@@ -76,6 +78,7 @@ export function workspaceRows(resources, { scope, viewer, account, priority, tea
     if (scope === "mine" && (row.ownerExclusion || !email || row.ownerEmail?.trim().toLowerCase() !== email)) return false;
     if (scope === "missing" && (row.ownerExclusion || row.ownerEmail)) return false;
     if (["critical", "non-essential", "unclassified"].includes(scope) && group !== scope) return false;
+    if (ownerFilter && (row.ownerExclusion || teamKey(row.ownerEmail) !== ownerFilter)) return false;
     if (priority && group !== priority) return false;
     if (account && row.profile !== account) return false;
     if (scope === "teams" || teamFilter || terms.length) {
@@ -173,8 +176,6 @@ export const resourceScopes = [
   ["unclassified", "Unclassified"],
   ["missing", "Missing email"],
 ];
-const icon = (path) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
-
 export const workspaceView = {
   id: "workspace",
   label: "Workspace",
@@ -189,16 +190,18 @@ export const workspaceView = {
     <div class="ws-row">
       <div class="ws-fill"><h1 id="workspace-title">My Resources</h1><p class="muted" id="workspace-note"></p></div>
       <div class="ws-switch" role="group" aria-label="Layout">
-        <button data-layout="table">${icon("M3 4h18v16H3z M3 9h18 M3 14h18 M10 9v11")}Table</button>
-        <button data-layout="board">${icon("M3 4h18v16H3z M9 4v16 M15 4v16")}Shutdown board</button>
+        <button data-layout="table">${icon("table_rows")}Table</button>
+        <button data-layout="board">${icon("view_kanban")}Shutdown board</button>
       </div>
       <select id="workspace-layout" aria-label="Layout" hidden><option value="table">Table</option><option value="board">Board</option></select>
-      <button id="workspace-notify" class="primary" hidden>${icon("M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z")}<span>Notify via Webex</span></button>
+      <button id="workspace-notify" class="primary" hidden>${icon("chat")}<span>Notify via Webex</span></button>
     </div>
+    <p class="small muted" id="workspace-compact-summary" hidden></p>
     <section id="workspace-summary" aria-label="Resource summary" hidden></section>
     <search aria-label="Resource filters">
       <div class="ws-row">
-        <input type="search" id="workspace-search" aria-label="Search workspace" placeholder="Search resources, owners or teams" maxlength="200">
+        <div class="ws-search">${icon("search")}<input type="search" id="workspace-search" aria-label="Search workspace" placeholder="Search resources, owners or teams" maxlength="200"></div>
+        <input type="hidden" id="workspace-owner" maxlength="254">
         <select id="workspace-state" aria-label="Instance state" hidden>
           <option value="">All</option><option value="running">Running</option><option value="stopped">Stopped</option>
         </select>
@@ -206,12 +209,19 @@ export const workspaceView = {
         <select id="workspace-account" aria-label="Account" hidden><option value="">All accounts</option></select>
         <select id="workspace-team" aria-label="Team" data-url-open hidden><option value="">All teams</option></select>
         <select id="workspace-priority" aria-label="Filter by priority" hidden><option value="">All priorities</option></select>
-        <button type="button" id="workspace-filter-toggle" aria-expanded="false" aria-controls="workspace-filters">Filters</button>
+        <button type="button" id="workspace-filter-toggle" aria-expanded="false" aria-controls="workspace-filters">${icon("tune")}<span>Filters</span></button>
+        <button type="button" id="workspace-sort-toggle" aria-expanded="false" aria-controls="workspace-sort-options">${icon("sort")}<span>Sort</span></button>
         <label class="ws-eks" id="workspace-eks-control" for="workspace-eks" title="Hide nodes identified by EKS tags across all accounts in this browser" hidden>
           <input type="checkbox" id="workspace-eks" autocomplete="off"> Exclude EKS nodes <span class="ws-stage-count" id="workspace-eks-count"></span><span class="sr-only"> across all accounts</span>
         </label>
         <button type="button" id="workspace-manage" aria-expanded="false" aria-controls="workspace-hidden" hidden></button>
         <label class="ws-all"><input type="checkbox" id="workspace-all"> Select all <span id="workspace-total"></span></label>
+      </div>
+      <div class="ws-row ws-sort" id="workspace-sort-options" hidden role="group" aria-label="Sort resources">
+        <span class="small muted">Sort by</span>
+        <div class="ws-row" id="workspace-sort-fields"></div>
+        <span class="small muted" role="status" id="workspace-sort-status"></span>
+        <button type="button" id="workspace-sort-clear" hidden>Clear sort</button>
       </div>
       <div class="ws-row" id="workspace-active-filters" role="group" aria-label="Applied filters" hidden></div>
       <div class="ws-filters" id="workspace-hidden" hidden>
@@ -245,12 +255,6 @@ export const workspaceView = {
     <select id="workspace-direction" aria-label="Sort direction" hidden>
       <option value="">Default</option><option value="asc">Ascending</option><option value="desc">Descending</option>
     </select>
-    <div class="ws-row ws-sort" role="group" aria-label="Sort resources">
-      <span class="small muted">Sort by</span>
-      <div class="ws-row" id="workspace-sort-fields"></div>
-      <span class="small muted" role="status" id="workspace-sort-status"></span>
-      <button type="button" id="workspace-sort-clear" hidden>Clear sort</button>
-    </div>
     <p class="small muted" id="workspace-active-help" hidden>Last active shows when EC2 was last seen running or when it stopped. Times are local.</p>
     <div class="ws-row" id="workspace-bulk" hidden>
       <strong id="workspace-selected" role="status"></strong>
@@ -269,33 +273,40 @@ export const workspaceView = {
     <div class="d-head"><h2 id="workspace-choice-title"></h2><form method="dialog"><button>Cancel</button></form></div>
     <div class="d-body ws-choice-list" id="workspace-choice-list"></div>
   </dialog>
-  <dialog id="workspace-ownership" class="modal narrow" aria-labelledby="workspace-ownership-title">
-    <div class="d-head"><div><h1 id="workspace-ownership-title">Assign team</h1><p id="workspace-target"></p></div></div>
+  <dialog id="workspace-ownership" class="sheet" aria-labelledby="workspace-ownership-title">
+    <div class="d-head"><h1 id="workspace-ownership-title">${icon("group_add")} Assign team</h1>
+      <button type="button" id="workspace-team-close" class="ghost" aria-label="Close team assignment">${icon("close")}</button>
+    </div>
     <form id="workspace-ownership-form" class="d-body" method="dialog">
-      <p class="small muted" id="workspace-current"></p>
-      <div class="field"><label for="workspace-team-name">Team</label>
+      <div class="ws-target">
+        <div id="workspace-target"></div>
+        <p class="small muted" id="workspace-current"></p>
+      </div>
+      <div class="field"><label for="workspace-team-name">${icon("groups")} Team</label>
         <input id="workspace-team-name" name="team" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Search teams or shared mailboxes" aria-describedby="workspace-team-hint" aria-controls="workspace-presets">
         <span id="workspace-team-hint" class="small muted"></span>
         <div id="workspace-presets" role="group" aria-label="Suggested teams"></div>
       </div>
-      <div class="field"><label for="workspace-team-email">Owner email</label>
+      <div class="field"><label for="workspace-team-email">${icon("mail")} Owner email</label>
         <input id="workspace-team-email" name="ownerEmail" type="email" list="owner-email-options" maxlength="254" autocomplete="off" spellcheck="false" placeholder="Search emails or type a new one" aria-describedby="workspace-email-hint">
         <span id="workspace-email-hint" class="small muted">Leave blank to keep the current email. An entered address overrides the alias.</span>
         <div id="workspace-team-addresses" role="group" aria-label="Suggested team addresses" hidden></div>
       </div>
-      <p id="workspace-team-status" role="status" class="small"></p>
-      <div class="ws-row">
-        <button type="button" id="workspace-team-cancel">Cancel</button>
-        <button type="submit" class="primary" id="workspace-team-save">Save assignment</button>
-      </div>
+      <p class="small muted ws-team-info">${icon("info")} Saving changes the team and any email you enter. Webex notices are sent separately.</p>
     </form>
+    <div class="d-foot">
+      <p id="workspace-team-status" role="status" class="small"></p>
+      <button type="button" form="workspace-ownership-form" id="workspace-team-cancel">Cancel</button>
+      <button type="submit" form="workspace-ownership-form" class="primary" id="workspace-team-save">Save assignment</button>
+    </div>
   </dialog>`,
   init: function initWorkspace(ctx) {
-    const { h, lib, root } = ctx;
+    const { h, lib, root, symbol } = ctx;
     const el = (name) => root.querySelector("#workspace-" + name);
     const { accounts, shutdown } = ctx.boot.configuration;
     const scope = el("scope"), layout = el("layout"), search = el("search");
     const account = el("account"), priority = el("priority"), assign = el("assign"), team = el("team");
+    const owner = el("owner");
     let teams = [];
     let filterText = "";
     let excludeNames = [], storageKey;
@@ -431,7 +442,7 @@ export const workspaceView = {
     const selected = new Set();
     const groups = new Map([["unclassified", "Unclassified"], ["critical", "Critical"], ["essential", "Essential"],
       ["non-essential", "Non-essential"], ["other", "Volumes & IPs"]]);
-    const colors = ["var(--warn)", "var(--crit)", "var(--c1)", "var(--accent)", "var(--c0)"];
+    const colors = ["var(--accent)", "var(--c1)", "var(--acct-5)"];
     const stages = [
       { id: "tagged", title: "Tagged", description: "Non-essential · needs notice", empty: "No instances need a first notice." },
       { id: "notified", title: "Notified", description: "Waiting for confirmation", empty: "No replies pending." },
@@ -445,7 +456,6 @@ export const workspaceView = {
       priority.append(new Option(label, value));
       if (!["other", "unclassified"].includes(value)) assign.append(new Option(label, value));
     }
-    const groupOf = (r) => r.type === "ec2-instance" ? r.priority || "unclassified" : "other";
     const money = (list) => {
       const priced = list.filter((row) => Number.isFinite(row.monthly));
       return priced.length ? ctx.money(priced.reduce((sum, row) => sum + row.monthly, 0)) : "—";
@@ -477,10 +487,17 @@ export const workspaceView = {
       ctx.queryChanged();
       active?.item.focus();
     };
+    const sortToggle = el("sort-toggle");
+    sortToggle.onclick = () => {
+      const options = el("sort-options");
+      options.hidden = !options.hidden;
+      sortToggle.setAttribute("aria-expanded", String(!options.hidden));
+    };
     function renderSort() {
       if (!sort.value) direction.value = "";
       else if (!direction.value) direction.value = defaultDirection(sort.value);
       const desc = direction.value === "desc";
+      sortToggle.querySelector("span").textContent = sort.value ? sort.selectedOptions[0].text + (desc ? " ↓" : " ↑") : "Sort";
       for (const { value, item, arrow } of sortButtons) {
         const active = sort.value === value;
         item.setAttribute("aria-pressed", String(active));
@@ -500,6 +517,7 @@ export const workspaceView = {
         instanceState.value = value;
         update();
       });
+      item.dataset.state = value;
       const count = h("span", { class: "ws-stage-count" });
       item.append(count);
       el("states").append(item);
@@ -509,29 +527,37 @@ export const workspaceView = {
     const filterFields = [["Account", account], ["Team", team], ["Priority", priority]];
     const filterToggle = el("filter-toggle");
     function renderFilters() {
-      const visible = filterFields.filter(([, input]) => input !== priority || layout.value !== "board");
-      const current = visible.filter(([, input]) => input.value);
+      const current = [...filterFields, ["Email", owner]].filter(([, input]) => input.value);
       const filters = el("active-filters");
       const count = current.length + excludeNames.length;
       filters.hidden = !count;
       renderExcluded();
-      filters.replaceChildren(...current.map(([label, input]) => h("button", {
-        type: "button", class: "ws-filter-pill", "aria-label": "Remove " + label.toLowerCase() + " filter " + input.selectedOptions[0].textContent,
-        onclick: () => { input.value = ""; update(); filterToggle.focus(); },
-      }, input.selectedOptions[0].textContent, h("span", { "aria-hidden": "true", text: "×" }))));
+      filters.replaceChildren(...current.map(([label, input]) => {
+        const value = input.selectedOptions?.[0]?.textContent || input.value;
+        return h("button", {
+          type: "button", class: "ws-filter-pill", "aria-label": "Remove " + label.toLowerCase() + " filter " + value,
+          onclick: () => { input.value = ""; update(); filterToggle.focus(); },
+        }, label, h("b", { text: value }), symbol("close"));
+      }));
       for (const pattern of excludeNames) {
         filters.append(h("button", {
           type: "button", class: "ws-filter-pill", "aria-label": "Remove exclusion " + pattern,
           onclick: () => { saveExclusions(excludeNames.filter((value) => value !== pattern)); update(); filterToggle.focus(); },
         }, "Exclude " + pattern, h("span", { "aria-hidden": "true", text: "×" })));
       }
-      filterToggle.textContent = count ? "Filters (" + count + ")" : "Filters";
+      if (current.length) filters.append(h("button", { type: "button", class: "ghost small", text: "Clear filters",
+        title: "Clear filters and search, keeping your exclusions", onclick: () => {
+          switchScope(scope.value);
+          filterToggle.focus();
+        } }));
+      filterToggle.querySelector("span").textContent = count ? "Filters (" + count + ")" : "Filters";
       el("reset").hidden = !count && !search.value && !instanceState.value && !eks.checked && !excludeKeys.size;
       if (el("filters").hidden) return;
 
       const options = el("filter-options");
       const previous = document.activeElement?.dataset;
-      options.replaceChildren(...visible.map(([label, input]) => {
+      const fields = layout.value === "board" ? filterFields.filter(([, input]) => input !== priority) : filterFields;
+      options.replaceChildren(...fields.map(([label, input]) => {
         const list = h("div", { class: "ws-filter-values" });
         const choose = (option) => {
           const labelText = option.textContent;
@@ -584,7 +610,8 @@ export const workspaceView = {
       const edit = h("button", { type: "button", class: "ws-edit-label", "aria-label": "Edit " + label.toLowerCase() + " for " + name,
         "aria-description": "Current value: " + select.selectedOptions[0].textContent, "aria-haspopup": "dialog",
         onclick: () => openChoices(label + " for " + name, select) },
-        select.selectedOptions[0].textContent, h("span", { class: "ws-edit-hint", "aria-hidden": "true", text: "Edit" }));
+        label === "Priority" ? null : select.selectedOptions[0].textContent, symbol("edit"));
+      edit.title = edit.getAttribute("aria-label");
       const key = select.dataset.editKey;
       if (key) { edit.dataset.editKey = key; delete select.dataset.editKey; }
       select.hidden = true;
@@ -596,36 +623,42 @@ export const workspaceView = {
     function summary() {
       const section = el("summary");
       section.hidden = !rows.length || layout.value === "board";
+      const compact = el("compact-summary");
+      compact.hidden = section.hidden;
       if (section.hidden) return;
       const plan = rows.filter((r) => r.priority === "non-essential" && r.state === "running");
       const outreach = scope.value === "non-essential";
-      const bucket = (r) => outreach ? lib.workspaceStatus(r) : groupOf(r);
+      const categories = new Map([["ec2-instance", "Instances"], ["ebs-volume", "Volumes"], ["elastic-ip", "Elastic IPs"]]);
       const totals = new Map();
-      for (const row of rows) totals.set(bucket(row), (totals.get(bucket(row)) || 0) + 1);
+      for (const row of rows) totals.set(row.type, (totals.get(row.type) || 0) + 1);
       let edge = 0;
       const stops = [], legend = h("div", { class: "ws-legend" });
-      const categories = outreach ? [...totals.keys()] : [...groups.keys()];
-      categories.forEach((key, i) => {
+      [...categories.keys()].forEach((key, i) => {
         const count = totals.get(key);
         if (!count) return;
         const start = edge, color = colors[i % colors.length];
         edge += 100 * count / rows.length;
         stops.push(color + " " + start + "% " + edge + "%");
-        legend.append(h("div", {}, h("i", { style: "background:" + color }), outreach ? key : groups.get(key), h("b", { text: count })));
+        legend.append(h("div", {}, h("i", { style: "background:" + color }), categories.get(key), h("b", { text: count })));
       });
       const owners = new Set(plan.filter((r) => lib.workspaceStatus(r) === "To notify" && ctx.canEditResource(r)).map((r) => r.ownerEmail));
       const approved = plan.filter((r) => r.ownerReply?.decision === "stop").length;
       const accountCount = new Set(rows.map((r) => r.profile)).size;
+      compact.textContent = rows.length + (rows.length === 1 ? " resource" : " resources") + " · " +
+        accountCount + (accountCount === 1 ? " account" : " accounts") + " · " + money(rows) + " / mo";
       const unpriced = rows.filter((r) => !Number.isFinite(r.monthly)).length;
-      const critical = scope.value === "critical";
+      const running = rows.filter((r) => r.type === "ec2-instance" && r.state === "running").length;
+      const stopped = rows.filter((r) => r.type === "ec2-instance" && r.state === "stopped").length;
+      const metric = (glyph, title, value, description) => h("div", { class: "ws-metric" },
+        h("span", {}, symbol(glyph), title), h("strong", { text: value }), note(description));
       section.replaceChildren(
         h("div", { class: "ws-breakdown" }, h("div", { class: "ws-ring", style: "background:conic-gradient(" + stops.join(",") + ")" },
           h("strong", { text: rows.length })), legend),
-        h("div", {}, note(critical ? "Running instances" : outreach ? "Owners to notify" : "Shutdown candidates"),
-          h("strong", { text: critical ? rows.filter((r) => r.state === "running").length : outreach ? owners.size : plan.length }),
-          note(critical ? "Outside the shutdown plan" : approved + " approved · " + (plan.length - approved) + " pending approval")),
-        h("div", {}, note("Estimated monthly cost"), h("strong", { text: money(rows) }),
-          note(unpriced ? unpriced + " without pricing" : accountCount + (accountCount === 1 ? " account" : " accounts"))));
+        metric("power_settings_new", "Instance state", running + " running", stopped + " stopped"),
+        metric("schedule", outreach ? "Owners to notify" : "Shutdown candidates", outreach ? owners.size : plan.length,
+          approved + " approved · " + (plan.length - approved) + " pending"),
+        metric("account_balance_wallet", "Est. monthly cost", money(rows),
+          unpriced ? unpriced + " without pricing" : accountCount + (accountCount === 1 ? " account" : " accounts")));
     }
     function selection() {
       const size = selected.size;
@@ -646,27 +679,22 @@ export const workspaceView = {
       el("message").textContent = ctx.canNotifyOwners() ? "Notify selected" : "Preview Webex";
       el("notify").querySelector("span").textContent = ctx.canNotifyOwners() ? "Notify via Webex" : "Preview Webex";
     }
-    function showTeam(key) {
-      if ([...team.options].some((option) => option.value === key)) {
-        team.value = key;
-        update();
-      }
-    }
     function renderTeamLinks() {
       const links = el("team-links");
       links.hidden = !el("filters").hidden || scope.value !== "teams" || layout.value === "board" ||
-        Boolean(team.value || account.value || priority.value || search.value) || !teams.length || teams.length > 8;
+        Boolean(team.value || owner.value || account.value || priority.value || search.value) || !teams.length || teams.length > 8;
       if (links.hidden) return;
       links.replaceChildren(...lib.workspaceTeams(rows).map(({ key, name, count }) =>
         h("button", { type: "button", onclick: () => {
-          showTeam(key);
+          team.value = key;
+          update();
           filterToggle.focus();
         } }, name, h("span", { class: "ws-stage-count", text: count }))));
     }
     const ownership = el("ownership"), teamForm = el("ownership-form");
     const teamName = el("team-name"), teamEmail = el("team-email"), teamStatus = el("team-status");
     let assigning = false;
-    el("team-cancel").onclick = () => ownership.close();
+    el("team-close").onclick = el("team-cancel").onclick = () => { if (!assigning) ownership.close(); };
     ownership.oncancel = (event) => { if (assigning) event.preventDefault(); };
     function openTeam(row) {
       if (ctx.hasEmailDraft(row.key)) {
@@ -679,7 +707,8 @@ export const workspaceView = {
       teamName.value = current;
       teamEmail.value = "";
       teamStatus.textContent = "";
-      el("target").textContent = [name, row.profile, row.region, row.resourceId].join(" · ");
+      el("target").replaceChildren(h("strong", { text: name }), note(row.profile + " · " + row.region),
+        row.type === "ec2-instance" ? identifier(row) : note(row.resourceId), ctx.stateBadge(row));
       el("current").textContent = "Current team · " + (current || "Unassigned") + "   /   Owner email · " + (row.ownerEmail || "None");
       const suggestions = lib.teamSuggestions(ctx.resources(), ctx.data().teamOwners || [], row);
       const presets = el("presets"), save = el("team-save"), hint = el("team-hint");
@@ -698,15 +727,16 @@ export const workspaceView = {
         const addresses = team ? ctx.ownerEmails(
           ctx.resources().filter((other) => other.key !== row.key && lib.resourceTeams(other).has(team.key)),
           team.ownerEmail ? [team] : [],
-        ).slice(0, 3) : [];
+        ).filter((address) => address.includes(lib.teamKey(teamEmail.value))).slice(0, 3) : [];
         group.hidden = !addresses.length;
         group.replaceChildren(note("Suggested for this team"), ...addresses.map((email) =>
-          h("button", { type: "button", text: email, onclick: () => {
+          h("button", { type: "button", onclick: () => {
             teamEmail.value = email;
             filledEmail = true;
             teamStatus.textContent = "";
+            group.hidden = true;
             teamEmail.focus();
-          } })));
+          } }, symbol("mail"), email, team.ownerEmail === email ? note("Team mailbox") : null)));
       }
       function suggest(query) {
         const matches = lib.matchTeams(suggestions, query);
@@ -735,7 +765,8 @@ export const workspaceView = {
         }));
         presets.hidden = !matches.length;
       }
-      teamEmail.oninput = () => { filledEmail = false; teamStatus.textContent = ""; };
+      teamEmail.onfocus = () => { presets.hidden = true; };
+      teamEmail.oninput = () => { filledEmail = false; teamStatus.textContent = ""; showTeamAddresses(existing()); };
       teamName.oninput = () => { teamStatus.textContent = ""; clearShortcut(); suggest(teamName.value); };
       teamName.onfocus = () => { if (presets.hidden) suggest(teamName.value); };
       teamName.onkeydown = (event) => {
@@ -786,6 +817,52 @@ export const workspaceView = {
       return h("time", { class: "small", datetime: new Date(time).toISOString(),
         text: (row.state === "running" ? "Seen running " : "Stopped ") + activeDate.format(time) });
     }
+    function rowFilter(input, value, label, text, className, glyph) {
+      const title = "Filter by " + label + " " + text;
+      return h("button", {
+        type: "button", class: "ws-facet " + className, title, "aria-label": title,
+        "aria-pressed": String(lib.teamKey(input.value) === value),
+        onclick: () => {
+          input.value = lib.teamKey(input.value) === value ? "" : value;
+          update();
+          filterToggle.focus();
+        },
+      }, glyph ? symbol(glyph) : null, text);
+    }
+    function identifier(row) {
+      const code = h("code", { class: "resource-id", text: row.resourceId });
+      const copy = h("button", { type: "button", class: "ws-copy ghost", title: "Copy instance ID",
+        "aria-label": "Copy instance ID " + row.resourceId, onclick: async () => {
+          const copied = await ctx.copyId(row.resourceId);
+          if (!code.isConnected) return;
+          if (!copied) window.getSelection()?.selectAllChildren(code);
+          ctx.toast(copied ? "Instance ID copied." : "Copy unavailable. Copy the selected ID manually.");
+        } }, symbol("content_copy"));
+      return h("div", { class: "ws-id" }, code, copy);
+    }
+    function ownerField(row, name) {
+      if (!row.ownerEmail || row.ownerExclusion) return ctx.ownerEmailEditor(row) || note("Missing email");
+      const filter = rowFilter(owner, lib.teamKey(row.ownerEmail), "owner email", row.ownerEmail, "ws-email");
+      if (row.ownerEmailSource && row.ownerEmailSource !== "label") filter.title += " · From " + row.ownerEmailSource;
+      if (!ctx.canEditResource(row)) return filter;
+      const editor = ctx.ownerEmailEditor(row);
+      const title = "Edit owner email for " + name;
+      const edit = h("button", { type: "button", class: "ghost ws-email-edit", title, "aria-label": title }, symbol("edit"));
+      const display = h("div", { class: "ws-pair" }, filter, edit);
+      function toggle(editing) {
+        display.hidden = editing;
+        editor.hidden = !editing;
+      }
+      toggle(ctx.hasEmailDraft(row.key));
+      edit.onclick = () => { toggle(true); editor.querySelector("input").focus(); };
+      editor.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !ctx.hasEmailDraft(row.key)) { toggle(false); edit.focus(); }
+      });
+      editor.addEventListener("focusout", (event) => {
+        if (!editor.contains(event.relatedTarget) && !ctx.hasEmailDraft(row.key)) toggle(false);
+      });
+      return h("div", {}, display, editor);
+    }
     function fields(row) {
       const name = row.name || row.resourceId;
       const check = h("input", { type: "checkbox", checked: selected.has(row.key), disabled: saving,
@@ -799,52 +876,59 @@ export const workspaceView = {
       const status = lib.workspaceStatus(row);
       const instance = row.type === "ec2-instance";
       const kind = row.instanceType || (instance ? "Instance" : row.type === "ebs-volume" ? "Volume" : "IP");
-      const secondary = instance && status === row.state ? "" : " · " + status;
-      const tagged = [...lib.resourceTeams(row)].map(([key, name]) =>
-        h("button", { type: "button", class: "ws-team-tag", text: name, title: "Filter by team " + name,
-          "aria-label": "Filter by team " + name, onclick: () => {
-            showTeam(key);
-            filterToggle.focus();
-          } }));
+      const tagged = [...lib.resourceTeams(row)].map(([key, label]) =>
+        rowFilter(team, key, "team", label, "ws-team-tag", "groups"));
       if (ctx.canEditResource(row) && !row.ownerExclusion && ctx.data().teamProfiles?.includes(row.profile)) {
         const action = tagged.length ? "Edit team" : "Assign team";
         const conflict = row.tags.some(({ key }) => lib.teamKey(key) === "team" && key !== "Team");
         tagged.push(conflict ? note("Different tag casing. Reconcile with Team before editing.") :
-          h("button", { type: "button", class: "ws-assign-team", text: action, "aria-label": action + " for " + name,
-            "aria-haspopup": "dialog", disabled: saving, onclick: () => openTeam(row) }));
+          h("button", { type: "button", class: "ws-assign-team ghost", title: action, "aria-label": action + " for " + name,
+            "aria-haspopup": "dialog", disabled: saving, onclick: () => openTeam(row) },
+          symbol(tagged.length ? "edit" : "group_add"), tagged.length ? null : action));
       }
       const hide = h("button", { type: "button", class: "ws-exclude", disabled: saving,
-        "aria-label": "Exclude " + name + " " + row.resourceId, title: "Hide only this resource from your workspace and Webex batches",
-        onclick: () => exclude([row], open) },
-        ctx.svg("svg", { class: "i", viewBox: "0 0 24 24", "aria-hidden": "true" },
-          ctx.svg("path", { d: "M3 3l18 18M9 5.5a11 11 0 0 1 13 6.5 17 17 0 0 1-3 4M6 6.5A17 17 0 0 0 2 12q8 12 16 5.5M10 10a3 3 0 0 0 4 4" })), "Exclude");
-      const info = h("div", { class: "ws-info" }, open, ctx.accountBadge(row.profile, { region: row.region }),
-        h("div", { class: "ws-resource-state" }, instance ? ctx.stateBadge(row) : null,
-          h("span", { class: "small", text: kind + secondary }), hide),
+        "aria-label": "Exclude " + name + " " + row.resourceId, title: "Exclude this resource from your workspace and Webex batches",
+        onclick: () => exclude([row], open) }, symbol("visibility_off"));
+      const info = h("div", { class: "ws-info" }, open,
+        instance ? identifier(row) : note(row.resourceId),
         instance && sort.value === "last-active" ? activeLabel(row) : null,
-        tagged.length ? h("div", { class: "ws-tags", "aria-label": "Team tags" }, tagged) : null,
         !ctx.canEditResource(row) ? note(ctx.labelReadOnlyReason(row)) : null);
+      const state = h("div", { class: "ws-resource-state" },
+        ctx.stateBadge(row), note(kind), ctx.accountBadge(row.profile, { region: row.region }),
+        instance && status !== row.state ? note(status) : null);
       const keep = row.ownerReply?.decision === "keep";
       const badge = ctx.priorityBadge(row);
       if (keep && badge?.tagName === "SELECT" && row.priority !== "non-essential") {
         badge.querySelector('[value="non-essential"]').disabled = true;
         badge.title = "Keep online requested. Open resource details to review the reply.";
       }
-      const email = ctx.ownerEmailEditor(row) || note("Missing email");
-      const owner = lib.isEksNode(row) ? h("div", { class: "ws-node" }, email,
-        h("button", { type: "button", class: "ws-exclude", onclick: () => setEks(true) }, "Exclude all EKS nodes")) : email;
-      return [check, info, editBadge(badge, "Priority", name) || note("Not applicable"), editBadge(ctx.lifecycleBadge(row), "Lifecycle", name),
-        owner, h("strong", { class: "num", text: ctx.money(row.monthly) })];
+      const email = ownerField(row, name);
+      const ownership = h("div", { class: "ws-ownership" },
+        h("div", { class: "ws-tags" }, tagged.length ? tagged : note("No team")),
+        lib.isEksNode(row) ? h("div", { class: "ws-node" }, email,
+          h("button", { type: "button", class: "ws-exclude", onclick: () => setEks(true) }, "Exclude all EKS nodes")) : email);
+      const group = row.priority || "unclassified";
+      const priorityField = instance ? h("div", { class: "ws-pair", "data-priority": group },
+        rowFilter(priority, group, "priority", groups.get(group), "ws-priority"),
+        badge?.matches("select") ? editBadge(badge, "Priority", name) : null) : note("Not applicable");
+      return { check, info, state, ownership, priority: priorityField, life: editBadge(ctx.lifecycleBadge(row), "Lifecycle", name),
+        cost: h("strong", { class: "num", text: ctx.money(row.monthly) }), hide };
     }
     function table(items) {
-      const labels = ["Select", "Resource", "Priority", "Lifecycle", "Owner email", "Cost / mo"];
+      const columns = [
+        ["check", "Select"], ["info", "Resource", "name", "last-active"], ["state", "State & account", "state"],
+        ["ownership", "Team & owner", "team", "email"], ["priority", "Priority"], ["life", "Lifecycle"],
+        ["cost", "Cost / mo"], ["hide", "Exclude"],
+      ];
       return h("table", { "aria-label": scope.selectedOptions[0].textContent },
-        h("thead", {}, h("tr", {}, labels.map((text) => {
-          const sorted = sort.value && text === (sort.value === "email" ? "Owner email" : "Resource");
-          return h("th", { scope: "col", "aria-sort": sorted ? (direction.value === "desc" ? "descending" : "ascending") : null },
-            text === "Select" ? h("span", { class: "sr-only", text }) : text);
-        }))),
-        h("tbody", {}, items.map((row) => h("tr", {}, fields(row).map((cell, i) => h("td", { "data-label": labels[i], class: i === 4 ? "ws-owner" : null }, cell))))));
+        h("thead", {}, h("tr", {}, columns.map(([key, text, ...sorts]) =>
+          h("th", { scope: "col", "data-column": key,
+            "aria-sort": sorts.includes(sort.value) ? (direction.value === "desc" ? "descending" : "ascending") : null },
+          key === "check" || key === "hide" ? h("span", { class: "sr-only", text }) : text)))),
+        h("tbody", {}, items.map((row) => {
+          const cells = fields(row);
+          return h("tr", {}, columns.map(([key, label]) => h("td", { "data-label": label, "data-column": key }, cells[key])));
+        })));
     }
     const boardResults = el("results");
     let boardDrag;
@@ -892,12 +976,11 @@ export const workspaceView = {
         const items = lanes.get(id);
         const heading = "workspace-stage-" + id;
         const cards = items.slice(0, limit).map((row) => {
-          const [check, info, badge, life, email, cost] = fields(row);
+          const { check, info, state, priority, life, ownership, cost, hide } = fields(row);
           const card = h("article", {},
-            h("div", { class: "ws-row" }, info, check),
-            email,
-            h("div", { class: "ws-row" }, badge, life),
-            h("div", { class: "ws-card-cost" }, note("Est. monthly cost"), cost));
+            h("div", { class: "ws-row" }, info, check), state, ownership,
+            h("div", { class: "ws-row" }, priority, life),
+            h("div", { class: "ws-card-cost" }, hide, note("Est. monthly cost"), cost));
           const destination = dropTarget(row);
           if (destination) {
             const label = destination === "notified" ? "Review Webex notice" : "Review stop";
@@ -909,13 +992,18 @@ export const workspaceView = {
               ondragstart: (event) => startBoardDrag(event, card, row, destination),
               ondragend: endBoardDrag,
               onclick: () => reviewBoardDrop(row.key, destination),
-            }, h("span", { "aria-hidden": "true", text: "⠿" }), label));
+            }, symbol("drag_indicator"), symbol(destination === "notified" ? "chat" : "stop_circle"), label));
+          } else {
+            card.append(h("button", { type: "button", class: "ws-review", onclick: () => ctx.openResource(row.key) },
+              symbol("info"), id === "notified" ? "Review notice details" : "View instance"));
+
           }
           return h("li", {}, card);
         });
         return h("section", { "data-stage": id, "aria-labelledby": heading },
           h("div", { class: "ws-stage-heading" },
-            h("h2", { id: heading, text: title, tabindex: "-1" }),
+            h("h2", { id: heading, tabindex: "-1" },
+              symbol({ tagged: "sell", notified: "mark_email_read", confirmed: "task_alt", stopped: "stop_circle" }[id]), title),
             h("span", { class: "ws-stage-count", text: items.length, "aria-hidden": "true" }),
             h("span", { class: "sr-only", text: items.length + " instances" }),
             h("p", { text: description })),
@@ -943,14 +1031,14 @@ export const workspaceView = {
         "non-essential": "Only running instances enter the shutdown plan." + (shutdown?.stopDate ? " Target date " + shutdown.stopDate + "." : ""),
         unclassified: "Choose a priority for instances without one.",
         missing: "Add an owner email to enable Webex notices.",
-        all: "EC2 instances, EBS volumes and unassociated Elastic IPs.",
+        all: "Click a team, owner email or priority to filter. Use the pencil to edit.",
         teams: "Browse resources by their AWS Team tag.",
       }[scope.value];
       const nodeCount = resources.filter(lib.isEksNode).length;
       el("eks-control").hidden = !eks.checked && (!nodeCount || ["mine", "missing"].includes(scope.value));
       el("eks-count").textContent = nodeCount;
       const matches = lib.workspaceRows(resources, { viewer, accounts, excludeNames, excludeKeys, excludeEks: eks.checked,
-        scope: scope.value, account: account.value, priority: cards ? "" : priority.value, team: team.value, query: search.value });
+        scope: scope.value, account: account.value, priority: priority.value, team: team.value, ownerEmail: owner.value, query: search.value });
       const byState = lib.workspaceStateGroups(matches, cards);
       rows = lib.sortWorkspaceRows(byState[instanceState.value], sort.value, direction.value);
       for (const { item, count, value } of stateButtons) {
@@ -1000,11 +1088,16 @@ export const workspaceView = {
     }
     function switchScope(value) {
       scope.value = value;
-      account.value = priority.value = search.value = team.value = instanceState.value = "";
+      account.value = priority.value = search.value = team.value = owner.value = instanceState.value = "";
+      filterText = "";
       update();
     }
     for (const item of root.querySelectorAll("[data-layout]")) item.onclick = () => {
       layout.value = item.dataset.layout;
+      // Only non-essential instances can appear on the board.
+      if (layout.value === "board" && priority.value && priority.value !== "non-essential") {
+        ctx.toast("The board only shows non-essential instances. Remove the priority filter to see them.");
+      }
       render();
       ctx.queryChanged();
     };
@@ -1047,7 +1140,7 @@ export const workspaceView = {
       } finally { saving = false; render(); }
     };
     ctx.bindQuery({ scope: "workspace-scope", layout: "workspace-layout", state: "workspace-state", sort: "workspace-sort", dir: "workspace-direction",
-      q: "workspace-search", account: "workspace-account", team: "workspace-team", priority: "workspace-priority" }, () => {
+      q: "workspace-search", email: "workspace-owner", account: "workspace-account", team: "workspace-team", priority: "workspace-priority" }, () => {
       selected.clear(); limit = page; feedback(""); render();
     });
     ctx.notifyTargets(targets);
@@ -1064,7 +1157,7 @@ export const workspaceView = {
     ctx.onLabels(refreshTeams);
   },
   styles: `
-#view-workspace .ws-main{display:grid;gap:16px;min-width:0;container-type:inline-size}
+#view-workspace .ws-main{display:grid;gap:clamp(10px,1.2vw,16px);min-width:0;container-type:inline-size}
 #view-workspace search{display:grid;gap:12px;min-width:0}
 #view-workspace #workspace-storage:empty,#view-workspace #workspace-glob-status:empty{display:none}
 #view-workspace .ws-eks{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line-2);background:var(--surface);padding:7px 10px;border-radius:9px;font-size:13px;font-weight:600;cursor:pointer}
@@ -1101,7 +1194,14 @@ export const workspaceView = {
 #view-workspace :is(select,input){max-width:100%;min-width:0;font-size:13px}
 #view-workspace #workspace-exclusions{display:grid;gap:6px}
 #view-workspace #workspace-globs{flex:1 1 240px;min-width:0}
-#view-workspace #workspace-search{flex:1 1 210px;max-width:350px}
+#view-workspace .ws-search{flex:1 1 220px;position:relative;min-width:0}
+#view-workspace .ws-search svg{position:absolute;inset:50% auto auto 10px;translate:0 -50%;color:var(--muted)}
+#view-workspace #workspace-search{width:100%;padding-left:34px;background:var(--surface)}
+#view-workspace search button{font-size:12px;min-height:30px}
+#view-workspace search button[aria-expanded=true]{color:var(--accent-ink);border-color:var(--accent)}
+#view-workspace .ws-states button:not([data-state=""])::before,#view-workspace .ws-priority::before{content:"";width:6px;height:6px;background:currentColor;border-radius:50%;flex:none}
+#view-workspace .ws-states button[data-state=running]::before{background:var(--good)}
+#view-workspace .ws-filter-pill b{min-width:0;color:var(--text)}
 #view-workspace .ws-filters{display:grid;gap:12px;padding:16px;border:1px solid var(--line);background:var(--surface);border-radius:12px}
 #view-workspace #workspace-filter-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px 16px;align-items:start}
 #view-workspace .ws-filters fieldset{border:none;padding:0;margin:0;min-width:0}
@@ -1111,22 +1211,43 @@ export const workspaceView = {
 #view-workspace .ws-filter-values button,#view-workspace .ws-filter-pill,#view-workspace .ws-stage-jumps button{font-size:12px;min-width:0;padding:5px 9px;border-color:var(--line);background:var(--surface);border-radius:7px;white-space:normal;overflow-wrap:anywhere;text-align:start}
 #view-workspace .ws-filter-values button[aria-pressed=true],#view-workspace .ws-filter-pill{background:var(--accent-wash);border-color:var(--accent);color:var(--accent-ink)}
 #view-workspace #workspace-reset{justify-self:start}
-#view-workspace .ws-edit-label{min-width:0;padding:4px 6px;background:transparent;border-color:var(--line);font-size:12px;white-space:normal;text-align:start;overflow-wrap:anywhere}
-#view-workspace .ws-edit-hint{font-size:10px;color:var(--accent-ink)}
+#view-workspace .ws-edit-label{min-width:0;padding:3px;background:transparent;border-color:transparent;font-size:12px;white-space:normal;text-align:start;overflow-wrap:anywhere}
+#view-workspace .ws-edit-label svg{color:var(--muted)}
 #workspace-choice h2{font-size:18px}
 #workspace-choice .ws-choice{justify-content:space-between;gap:10px;min-height:42px;white-space:normal;text-align:start}
 #workspace-choice .ws-choice[aria-pressed=true]{background:var(--accent-wash);border-color:var(--accent);color:var(--accent-ink)}
 #view-workspace .ws-team-links button{white-space:normal;overflow-wrap:anywhere;text-align:start;min-width:0;background:var(--surface)}
-#view-workspace .ws-tags{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
-#view-workspace .ws-team-tag{font-size:11px;color:var(--accent-ink);background:var(--accent-wash);border:1px solid var(--line);border-radius:6px;white-space:normal;overflow-wrap:anywhere;text-align:start;padding:2px 5px;max-width:100%}
-#view-workspace .ws-assign-team{color:var(--accent-ink);font-size:12px;border:1px dashed var(--line-2);padding:3px 7px;min-height:26px;background:transparent}
-#view-workspace .ws-assign-team:hover{background:var(--accent-wash);border-color:var(--accent)}
-#workspace-ownership{width:min(510px,calc(100% - 24px));overflow-wrap:anywhere}
+#view-workspace :is(.ws-tags,.ws-pair,.ws-id){display:flex;align-items:center;gap:3px;min-width:0;max-width:100%}
+#view-workspace .ws-tags{flex-wrap:wrap}
+#view-workspace .ws-ownership{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+#view-workspace :is(.ws-copy,.ws-assign-team,.ws-email-edit,.ws-edit-label){min-height:26px;min-width:26px;padding:3px}
+#view-workspace :is(.ws-ownership,.ws-info,.ws-edit-label) svg{width:15px;height:15px}
+#view-workspace .ws-assign-team{font-size:12px;color:var(--accent-ink)}
+#view-workspace .ws-facet{font-size:12px;padding:3px;min-height:26px;text-align:start;min-width:0;white-space:normal;overflow-wrap:anywhere;background:transparent;border:1px solid transparent;border-radius:6px}
+#view-workspace .ws-email{color:var(--muted);font-weight:400}
+#view-workspace .ws-priority{color:var(--tone);background:color-mix(in oklab,var(--tone) 9%,var(--surface));border-color:color-mix(in oklab,var(--tone) 25%,var(--line));padding:3px 7px}
+#view-workspace .ws-pair{--tone:var(--muted)}
+#view-workspace [data-priority=critical]{--tone:light-dark(#a32230,#ff9297)}
+#view-workspace [data-priority=essential]{--tone:light-dark(#155db9,#8bbcff)}
+#view-workspace [data-priority=non-essential]{--tone:var(--accent-ink)}
+#view-workspace :is(.ws-facet,.ws-edit-label,.ws-copy,.ws-email-edit,.ws-assign-team):is(:hover,:focus-visible,[aria-pressed=true]){background:var(--accent-wash);border-color:var(--accent);color:var(--accent-ink)}
+#workspace-ownership{width:min(490px,100%);overflow-wrap:anywhere}
+#workspace-ownership :is(h1,label){display:flex;align-items:center;gap:8px}
+#workspace-ownership svg{color:var(--accent-ink)}
+#workspace-ownership .ws-target{display:grid;gap:8px;padding:12px;background:var(--raised);border-radius:10px}
+#workspace-ownership #workspace-target{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 8px}
+#workspace-ownership #workspace-target strong{color:var(--text);font-size:14px}
+#workspace-ownership .ws-team-info{display:flex;align-items:center;gap:10px;background:var(--accent-wash);border-radius:10px;padding:12px}
+#workspace-ownership #workspace-team-addresses{display:grid;grid-template-columns:minmax(0,1fr)}
+#workspace-ownership #workspace-team-addresses button{justify-content:start;padding:9px;border-radius:8px;overflow-wrap:anywhere}
+#view-workspace #workspace-ownership-title{font-size:21px;margin:0}
+#workspace-ownership-form{gap:22px}
+#workspace-ownership .d-foot{justify-content:end}
+#workspace-team-status{flex-basis:100%}
 #workspace-ownership #workspace-target{font-size:13px;color:var(--muted)}
 #workspace-ownership .field{display:grid;gap:6px;min-width:0}
 #workspace-ownership .field .small{font-weight:400}
 #workspace-ownership input{width:100%;font-size:16px}
-#workspace-ownership .ws-row{justify-content:end}
 #workspace-team-addresses{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 #workspace-team-addresses button{max-width:100%;white-space:normal;overflow-wrap:anywhere;font-size:12px;padding:5px 9px;color:var(--accent-ink);background:var(--accent-wash);border-radius:14px}
 #workspace-team-addresses button:hover{border-color:var(--accent)}
@@ -1141,9 +1262,12 @@ export const workspaceView = {
 #view-workspace #workspace-bulk,#view-workspace #workspace-feedback{background:var(--accent-wash);padding:10px 14px;border-radius:10px;font-size:13px}
 #view-workspace #workspace-clear{margin-inline-end:auto}
 #view-workspace #workspace-message{color:var(--accent-ink)}
-#view-workspace #workspace-summary{display:grid;grid-template-columns:1.3fr 1fr 1fr;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px 0}
-#view-workspace #workspace-summary>div{display:grid;align-content:center;gap:5px;padding-inline:clamp(12px,1.6vw,28px)}
-#view-workspace #workspace-summary>div+div{border-left:1px solid var(--line)}
+#view-workspace #workspace-summary{display:grid;grid-template-columns:1.2fr repeat(3,1fr);gap:12px}
+#view-workspace #workspace-summary>div{display:grid;align-content:center;gap:6px;padding:15px;border:1px solid var(--line);border-radius:14px;background:var(--surface);min-width:0}
+#view-workspace .ws-metric>span:first-child{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--muted)}
+#view-workspace .ws-metric svg{background:color-mix(in oklab,currentColor 12%,transparent);color:var(--accent-ink);padding:5px;border-radius:8px;width:27px;height:27px}
+#view-workspace .ws-metric:nth-child(3) svg{color:var(--warn)}
+#view-workspace .ws-metric:last-child svg{color:var(--acct-5)}
 #view-workspace #workspace-summary strong{font-size:26px;font-variant-numeric:tabular-nums;line-height:1.25}
 #view-workspace #workspace-summary .ws-breakdown{display:flex;align-items:center;gap:18px}
 #view-workspace .ws-ring{width:76px;aspect-ratio:1;display:grid;place-items:center;border-radius:50%;flex:none}
@@ -1153,28 +1277,37 @@ export const workspaceView = {
 #view-workspace .ws-legend i{width:7px;height:7px;border-radius:50%;flex:none}
 #view-workspace .ws-legend b{margin-inline-start:auto;color:var(--text)}
 #view-workspace #workspace-results{min-width:0}
-#view-workspace table{background:var(--surface);width:100%;border:1px solid var(--line);border-radius:14px;border-collapse:separate;border-spacing:0;overflow:hidden}
-#view-workspace :is(th,td){padding:11px 9px;text-align:start;vertical-align:middle;font-size:13px;white-space:normal;overflow-wrap:anywhere}
+#view-workspace table{table-layout:fixed;background:var(--surface);width:100%;border:1px solid var(--line);border-radius:14px;border-collapse:separate;border-spacing:0;overflow:hidden}
+#view-workspace :is(th,td){padding:10px 6px;text-align:start;vertical-align:middle;font-size:13px;white-space:normal;overflow-wrap:anywhere}
 #view-workspace th{background:var(--raised);color:var(--muted);font-size:12px}
 #view-workspace td{border-top:1px solid var(--line);border-bottom:0}
-#view-workspace :is(td,th):last-child{text-align:end;padding-right:14px}
-#view-workspace .ws-owner{width:23%;min-width:150px}
+#view-workspace [data-column=check],#view-workspace [data-column=hide]{width:38px;text-align:center}
+#view-workspace [data-column=cost]{width:80px;text-align:end}
+#view-workspace [data-column=priority]{width:155px}
+#view-workspace [data-column=ownership]{width:22%}
+#view-workspace [data-column=life]{width:16%}
+#view-workspace [data-column=state]{width:18%}
+#view-workspace .life{white-space:normal;max-width:100%;flex-wrap:wrap}
+#view-workspace .life .ws-edit-label{flex:1}
+#view-workspace tbody tr:hover{background:var(--raised)}
 #view-workspace .ws-info{display:grid;grid-template-columns:minmax(0,1fr);gap:3px;justify-items:start;min-width:0;flex:1;overflow-wrap:anywhere}
 #view-workspace .ws-name{white-space:normal;overflow-wrap:anywhere;text-align:start;border:0;padding:0;background:none;font-weight:650}
-#view-workspace .ws-info .acct{white-space:normal;overflow-wrap:anywhere}
-#view-workspace .ws-info .acct>i{flex:none}
-#view-workspace .badge[data-priority=essential]{background-color:color-mix(in oklab,var(--c1) 15%,var(--surface));color:light-dark(#2056ad,#adcfff)}
+#view-workspace .ws-id{color:var(--muted)}
+#view-workspace .ws-id code{font-size:11px;min-width:0}
+#view-workspace .ws-resource-state .acct{width:100%;background:none;border:0;padding:0;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+#view-workspace .ws-resource-state .acct i{display:none}
 #view-workspace .ws-name:hover{color:var(--accent-ink);text-decoration:underline}
 #view-workspace .ws-info .small{color:var(--muted)}
 #view-workspace .ws-resource-state{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
-#view-workspace .ws-resource-state .state{margin:0;padding:1px 7px;border:1px solid var(--line-2);border-radius:12px;background:var(--raised);font-weight:650;text-transform:capitalize}
-#view-workspace .ws-resource-state .state[data-state=running]{border-color:color-mix(in oklab,var(--good) 45%,var(--line-2));background:color-mix(in oklab,var(--good) 12%,var(--surface))}
+#view-workspace .ws-resource-state .state{margin:0;color:var(--muted);font-weight:650;text-transform:capitalize}
+#view-workspace .ws-resource-state .state[data-state=running]{color:light-dark(#067042,#6ce5ae)}
+#view-workspace .ws-resource-state .state:is([data-state=running],[data-state=stopped]) i{background:currentColor}
 #view-workspace .ws-board-scroll{position:relative;overflow-x:auto;scrollbar-width:thin;padding-block-end:8px}
 #view-workspace .ws-board{display:grid;grid-template-columns:repeat(4,minmax(235px,1fr));gap:12px;align-items:stretch}
 #view-workspace .ws-stage-jumps{display:none;flex-wrap:wrap;gap:6px}
 @container (width < 977px){#view-workspace .ws-stage-jumps{display:flex}}
 @container (width < 540px){#view-workspace .ws-board{grid-template-columns:repeat(4,clamp(235px,83cqi,320px));gap:10px}}
-#view-workspace .ws-board section{--stage:var(--c0);display:grid;align-content:start;gap:10px;min-width:0;min-height:190px;background:var(--track);border:1px solid var(--line);border-radius:14px;padding:10px}
+#view-workspace .ws-board section{--stage:var(--c0);display:grid;align-content:start;gap:10px;min-width:0;min-height:190px;background:color-mix(in oklab,var(--stage) 5%,var(--bg));border:1px solid var(--line);border-radius:14px;padding:10px}
 #view-workspace .ws-board [data-drop-target]{border-color:var(--accent);background:var(--accent-wash);outline:2px dashed var(--accent);outline-offset:-4px}
 #view-workspace .ws-board [data-dragging]{opacity:.5}
 #view-workspace .ws-drag-handle{justify-self:start;display:inline-flex;align-items:center;gap:6px;min-height:32px;max-width:100%;white-space:normal;text-align:start;cursor:grab;-webkit-user-select:none;user-select:none}
@@ -1184,7 +1317,12 @@ export const workspaceView = {
 #view-workspace .ws-board [data-stage=notified]{--stage:var(--c1)}
 #view-workspace .ws-board [data-stage=confirmed]{--stage:var(--accent)}
 #view-workspace .ws-stage-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 6px;align-items:start;border-top:3px solid var(--stage);padding:8px 2px 2px}
-#view-workspace .ws-board h2{font-size:14px;font-weight:700}
+#view-workspace .ws-board h2{font-size:14px;font-weight:700;display:flex;align-items:center;gap:7px}
+#view-workspace .ws-board :is(h2 svg,.ws-stage-count){color:color-mix(in oklab,var(--stage) 68%,var(--text))}
+#view-workspace .ws-board :is(.ws-review,.ws-drag-handle){width:100%;font-size:12px;min-height:34px;border-color:var(--line);color:var(--accent-ink)}
+#view-workspace .ws-board .ws-drag-handle{background:var(--accent-wash)}
+#view-workspace .ws-board .ws-drag-handle:hover{border-color:var(--accent)}
+#view-workspace .ws-board :is(ul,li,article){min-width:0;grid-template-columns:minmax(0,1fr)}
 #view-workspace :is(.ws-stage-heading p,.ws-stage-empty){color:var(--muted);font-size:12px}
 #view-workspace .ws-stage-heading p{grid-column:1/-1}
 #view-workspace .ws-stage-count{background:var(--raised);border-radius:12px;padding:1px 7px;font-size:12px;font-variant-numeric:tabular-nums}
@@ -1198,32 +1336,41 @@ export const workspaceView = {
 #view-workspace .ws-board article>div:first-child input{flex:none}
 #view-workspace .ws-board article .ws-name{font-size:14px}
 #view-workspace input[type=checkbox]{cursor:pointer}
-@container (width < 860px){
- #view-workspace #workspace-summary{grid-template-columns:1.4fr 1fr}
- #view-workspace #workspace-summary>div:last-child{display:none}
+#workspace-compact-summary{display:none}
+@container (width < 980px){
+ #view-workspace #workspace-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
  #view-workspace table,#view-workspace tbody{display:block;background:none;border:0}
- #view-workspace thead{display:none}
- #view-workspace tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:10px;position:relative;background:var(--surface);border:1px solid var(--line);padding:15px;border-radius:12px;margin-bottom:12px}
- #view-workspace tbody td{display:block;padding:0;border:none;min-width:0;width:auto}
- #view-workspace tbody td.ws-owner{width:100%;min-width:0}
- #view-workspace tbody td:first-child{position:absolute;right:16px;top:16px}
- #view-workspace tbody td:nth-child(2){grid-column:1/-1;padding-right:25px}
+ #view-workspace thead{display:block;position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #view-workspace tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;position:relative;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+ #view-workspace tbody td[data-column]{display:block;padding:0;border:none;min-width:0;width:auto;text-align:start}
  #view-workspace tbody td[data-label]::before{content:none}
- #view-workspace tbody td:nth-child(n+3)::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+ #view-workspace tbody td[data-column=check]{position:absolute;right:16px;top:16px}
+ #view-workspace tbody td[data-column=info]{grid-column:1/-1;padding-right:30px}
+ #view-workspace tbody td:is([data-column=priority],[data-column=life],[data-column=cost])::before{content:attr(data-label);display:block;color:var(--muted);font-size:12px;margin-bottom:3px}
+ #view-workspace tbody td[data-column=hide]{text-align:end}
 }
 @container (width < 540px){
  #view-workspace .ws-states{width:100%}
- #view-workspace .ws-states button{padding-inline:4px;gap:3px}
+ #view-workspace .ws-states button{padding-inline:3px;gap:3px}
  #view-workspace .ws-states .ws-stage-count{padding-inline:4px}
- #view-workspace #workspace-summary{grid-template-columns:1fr}
- #view-workspace #workspace-summary>div+div{display:none}
- #view-workspace tbody tr{grid-template-columns:1fr}
- #view-workspace .ws-fill{flex-basis:100%}
- #view-workspace .ws-all{margin:0}
- #view-workspace #workspace-exclusions{display:grid;gap:6px}
-#view-workspace #workspace-globs{flex:1 1 240px;min-width:0}
-#view-workspace #workspace-search{flex-basis:100%}
+ #view-workspace #workspace-summary{display:none}
+ #view-workspace #workspace-compact-summary{display:block}
+ #view-workspace #workspace-note{font-size:12px}
+ #view-workspace search{gap:10px}
+ #view-workspace #workspace-eks-control{font-size:12px;border:0;padding:4px}
+ #view-workspace #workspace-eks-count{display:none}
+ #view-workspace .ws-fill,#view-workspace .ws-search{flex-basis:100%}
+ #view-workspace .ws-all{margin:0;font-size:12px}
  #view-workspace .ws-main input:not([type=checkbox]),#view-workspace select{font-size:16px}
+ #view-workspace tbody td:is([data-column=state],[data-column=ownership]){grid-column:1/-1}
+ #view-workspace .ws-resource-state .acct{width:auto}
+ #view-workspace .ws-switch button,#workspace-notify{font-size:12px;padding:6px}
+}
+@media(pointer:coarse){
+ #view-workspace :is(.ws-copy,.ws-edit-label,.ws-email-edit,.ws-exclude,.ws-facet,.ws-name,.ws-review,.ws-drag-handle){min-height:40px}
+ #view-workspace :is(.ws-copy,.ws-email-edit,.ws-exclude,.ws-edit-label){min-width:40px}
+ #view-workspace [data-column=hide]{width:52px}
+ #view-workspace [data-column=priority]{width:170px}
 }
 `,
 };

@@ -65,12 +65,17 @@ test("address-bar helpers work once sent to the browser", async () => {
   assert.equal(urlState.search(parsed.view, [["q", "a100"]]), "view=gpu&q=a100");
 });
 
-test("the host owns the assistant launcher and notifications use a separate live region", () => {
+test("the header launcher starts hidden pending a host handoff and notifications have a separate live region", () => {
   const html = renderCommandCenter({ basePath: "/apps/ec2", appPath: "/apps/ec2", compact: true, configuration: {
     accounts: [], regions: [], agentId: "agent", powerProfiles: [],
   } });
   assert.match(html, /caipe\.agenticApp\.context\.v1/);
-  assert.doesNotMatch(html, /id="ask-aws"/);
+  assert.match(html, /id="ask-aws"[^>]* hidden>/);
+  assert.match(html, /id="nav-collapse"[^>]*aria-controls="dashboard-nav-links"/);
+  assert.match(html, /id="dashboard-nav-toggle"[^>]*aria-controls="mobile-navigation"/);
+  assert.match(html, /<dialog [^>]*id="mobile-navigation"/);
+  assert.match(html, /id="symbol-content_copy"/);
+  for (const [, id] of html.matchAll(/<use href="#(symbol-[a-z_]+)"/g)) assert.ok(html.includes(`id="${id}"`));
   assert.match(html, /id="toasts" popover="manual" aria-live="polite"/);
   assert.ok(html.indexOf('id="label-form"') < html.indexOf('id="detail-body"'));
   assert.match(html, /id="shutdown-find"/);
@@ -82,9 +87,11 @@ test("the detail and power dialogs copy the instance ID separately from other id
   } });
   for (const prefix of ["detail", "power"]) {
     assert.ok(html.includes(`<code class="resource-id" id="${prefix}-id"></code>`));
-    assert.ok(html.includes(`id="${prefix}-copy-id" command="--copy" commandfor="${prefix}-id" hidden>Copy instance ID</button>`));
+    assert.ok(html.includes(`id="${prefix}-copy-id" command="--copy" commandfor="${prefix}-id" hidden>`));
     assert.ok(html.includes(`id="${prefix}-copy-status" role="status"`));
   }
+  assert.ok(html.indexOf('id="power-form"') < html.indexOf('id="power-copy-id"'));
+  assert.ok(html.indexOf('id="power-copy-id"') < html.indexOf('id="power-confirm"'));
   assert.match(html, /<span class="meta" id="detail-account"><\/span>/);
   assert.match(html, /<span class="meta" id="power-sub"><\/span>/);
 });

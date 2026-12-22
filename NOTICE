@@ -31,3 +31,9 @@ reviewers import original files through the gateway, retaining upstream terms.
 Pinned sources are recorded in review-upstream-lock.json alongside the review
 policy. Full license texts and historical attribution are retained in
 ui/apps/agentic-apps/agentic-sdlc/ship-loop/src/lib/agentic-sdlc/review-methods/.
+
+AWS Resource Dashboard
+----------------------
+Material Symbols Outlined by Google, licensed under the Apache License, Version 2.0.
+SVG paths packaged as a local sprite from https://github.com/google/material-design-icons
+revision 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7 (symbols/web, 24px).
