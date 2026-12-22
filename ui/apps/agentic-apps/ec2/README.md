@@ -210,6 +210,12 @@ Grid's own address bar. See [Links](#links).
 | **Resource Explorer** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
 | **Investigations** | Agent investigations of review-signal candidates using AWS MCP and CloudWatch evidence (see [Anomalies](#anomalies)). |
 
+In an instance drawer, **Ask about source** opens an editable Ask AWS draft.
+It includes the instance identity and source evidence from configured repository
+tags. Missing, conflicting or unapproved repositories remain unknown. Review
+the question before sending. Standalone mode shows a question to copy.
+See [infrastructure source configuration](../../_lib/infrastructure-sources.md).
+
 **Ask AWS** opens the host assistant with the current tab, search, shutdown
 plan counts and selected resource as context. Hosts advertising both
 `assistant` and `frameLauncher` let the dashboard provide the button in its

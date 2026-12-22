@@ -2,6 +2,7 @@
 
 import { createServer } from "node:http";
 import { MongoClient } from "mongodb";
+import { correlateInfrastructureSource } from "../../_lib/infrastructure-sources.mjs";
 import { readInfrastructureSourceConfiguration } from "../../_lib/infrastructure-source-config.mjs";
 import { createRequiredAgenticAppJwtVerifier } from "../../_lib/jwt-verify.mjs";
 import { authorizeAgenticAppRuntimeRequest } from "../../_lib/runtime-authorization.mjs";
@@ -490,7 +491,10 @@ async function handleOverview(request, response, url) {
     }
   }
   const teamMember = await teamMembership.isMember(request.caipeIdentity);
-  instances = instances.map((row) => ({ ...row, ownerExclusion: ownerExclusion(row, configuration.ownerExcludeGlobs) }));
+  instances = instances.map((row) => ({
+    ...row, ownerExclusion: ownerExclusion(row, configuration.ownerExcludeGlobs),
+    infrastructureSource: correlateInfrastructureSource(row, configuration.infrastructureSources),
+  }));
   const proposals = proposeLabels({ instances, volumes, addresses, findings: snapshot.findings }, configuration.ownerTagKeys);
   sendJson(response, 200, { success: true, data: {
     ...snapshot, instances, volumes, addresses, proposals, labelStatus,
