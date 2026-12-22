@@ -59,7 +59,11 @@ export function ec2LabelTagConfiguration(env, configuration) {
     if ([ownerKey, ...Object.values(keys)].some((key) => key.toLowerCase() === "team")) throw new Error("Team must be separate from other label keys.");
     keys.team = "Team";
   }
-  return { enabled, keys, ownerKey, roleName, baseRoleArn, accounts, teamProfiles, refreshMs: refreshSeconds * 1000 };
+  const teamClearProfiles = [...new Set(String(env.EC2_TEAM_CLEAR_ACCOUNTS || "").split(",").map((name) => name.trim()).filter(Boolean))];
+  if (teamClearProfiles.some((profile) => !teamProfiles.includes(profile))) {
+    throw new Error("EC2_TEAM_CLEAR_ACCOUNTS must be a subset of EC2_TEAM_TAG_ACCOUNTS.");
+  }
+  return { enabled, keys, ownerKey, roleName, baseRoleArn, accounts, teamProfiles, teamClearProfiles, refreshMs: refreshSeconds * 1000 };
 }
 
 /** Whether labels can be written in the target's account (always true without EC2_LABEL_TAG_ACCOUNTS). */

@@ -20,6 +20,9 @@ test("a Team write requires an enabled account and never implies a change to the
   const options = { teamProfiles: ["primary"], ownerEmailDomains: ["example.org"] };
   const parse = (change) => parseEc2LabelBatch({ items: [{ ...item, ...change }] }, configuration, options)[0];
   assert.throws(() => parseEc2LabelBatch({ items: [item] }, configuration), /unavailable/);
+  const clear = parseEc2LabelBatch({ items: [{ ...item, team: null }] }, configuration, { ...options, teamClearProfiles: ["primary"] })[0];
+  assert.equal(clear.team, null);
+  assert.ok(!Object.hasOwn(clear, "ownerEmail"));
   const change = parse({ ownerEmail: "shared@example.org" });
   assert.equal(change.team, "Example Team");
   assert.equal(change.ownerEmail, "shared@example.org");

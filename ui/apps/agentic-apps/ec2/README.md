@@ -76,7 +76,13 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
 - To create a team, type a new name and choose **Create and assign**. The first
   saved tag makes it available in **Teams**, filters and future suggestions.
   This creates no Grid group or permissions. Reusable shared mailbox shortcuts
-  are configured separately in `EC2_TEAM_OWNERS`.
+  are managed under **Settings → Team management**. An administrator or authorized editor can add,
+  edit or remove a default and turn off inventory email suggestions. This does
+  not update resource tags, change access or send notices. Removing a default
+  leaves any address found in inventory eligible for autocomplete.
+- Open a resource, choose **Reset email** or (where enabled) **Remove Team tag**,
+  then **Save labels**. Removing the email override restores normal owner and
+  alias lookup. The two controls are independent.
 - Changing a picker saves immediately. Press Enter or **Save email** for email edits.
   **Select all** includes all filtered matches, including rows beyond **Show more**.
   Changing a filter clears selection. Bulk priority changes skip read-only accounts
@@ -150,6 +156,9 @@ Without them the page still loads and lists the missing data per account.
 | `EC2_LABEL_WRITES_ENABLED` | `false` | Set `true` where the host grants `ec2:priority:write` (preview). The host signs that scope only on the save request, so the page cannot detect it on load; with this unset, labels show read-only and saves are refused |
 | `EC2_OWNER_EMAIL_DOMAINS` | Unset (any domain) | Comma-separated domains owner emails must use, for example `example.com`. Applies to saved owner emails and to owner labels or tags that are addresses |
 | `EC2_TEAM_TAG_ACCOUNTS` | Unset (off) | Comma-separated writable profiles whose AWS label role permits the exact `Team` key. Requires `EC2_LABEL_STORE=tags`. Existing lowercase or uppercase variants remain readable and must be reconciled before editing. |
+| `EC2_TEAM_CLEAR_ACCOUNTS` | Unset (off) | Subset of team tag profiles with permission to delete the exact `Team` key. |
+| `EC2_TEAM_SETTINGS_TEAMS` | Unset (admins only) | Comma-separated subset of `EC2_EDITOR_TEAMS` whose verified members can manage mailbox defaults. Resource team tags and mailbox names never grant access. |
+| `EC2_TEAM_SETTINGS_ID` | Unset (read only) | Unique directory ID per environment in the priority MongoDB database, collection `team_settings`. Requires label writes and a signed administrator claim or verified settings team membership for edits. The first save replaces the bootstrap list, even when saving an empty directory. Concurrent changes require a reload. |
 | `EC2_TEAM_OWNERS` | Unset | JSON shortcuts such as `{"Example Team":"group@example.org"}` for the team editor. Addresses must meet the owner domain policy. Shortcuts grant no permissions. |
 | `EC2_EDITOR_TEAMS` | Unset | Comma-separated Grid team slugs. Active members may edit labels and, where enabled, use power controls. Membership is read from Grid's `team_membership_sources` (by subject or email) and the team's `members` list, cached for 60 seconds. Requires `EC2_PRIORITY_MONGODB_URI`; the host must still sign the write or power scope |
 | `EC2_LABEL_STORE` | Unset (database) | `tags` keeps every label as an AWS tag on the resource itself (see [Labels as AWS tags](#labels-as-aws-tags)). Every deployment that scans the same accounts then shows the same labels, with no label database to keep in step |
