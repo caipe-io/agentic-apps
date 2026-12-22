@@ -385,6 +385,9 @@ export const workspaceView = {
       open.title = row.resourceId;
       open.className = "ws-name";
       const status = lib.workspaceStatus(row);
+      const instance = row.type === "ec2-instance";
+      const kind = row.instanceType || (instance ? "Instance" : row.type === "ebs-volume" ? "Volume" : "IP");
+      const secondary = instance && status === row.state ? "" : " · " + status;
       const tagged = [...lib.resourceTeams(row)].map(([key, name]) =>
         h("button", { type: "button", class: "ws-team-tag", text: name, title: "Filter by team " + name,
           "aria-label": "Filter by team " + name, onclick: () => {
@@ -392,7 +395,8 @@ export const workspaceView = {
             filterToggle.focus();
           } }));
       const info = h("div", { class: "ws-info" }, open, ctx.accountBadge(row.profile, { region: row.region }),
-        h("span", { class: "small", text: (row.instanceType || (row.type === "ec2-instance" ? "Instance" : row.type === "ebs-volume" ? "Volume" : "IP")) + " · " + status }),
+        h("div", { class: "ws-resource-state" }, instance ? ctx.stateBadge(row) : null,
+          h("span", { class: "small", text: kind + secondary })),
         tagged.length ? h("div", { class: "ws-tags", "aria-label": "Team tags" }, tagged) : null,
         !ctx.canEditResource(row) ? note(ctx.labelReadOnlyReason(row)) : null);
       const keep = row.ownerReply?.decision === "keep";
@@ -614,6 +618,9 @@ export const workspaceView = {
 #view-workspace .badge[data-priority=essential]{background-color:color-mix(in oklab,var(--c1) 15%,var(--surface));color:light-dark(#2056ad,#adcfff)}
 #view-workspace .ws-name:hover{color:var(--accent-ink);text-decoration:underline}
 #view-workspace .ws-info .small{color:var(--muted)}
+#view-workspace .ws-resource-state{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+#view-workspace .ws-resource-state .state{margin:0;padding:1px 7px;border:1px solid var(--line-2);border-radius:12px;background:var(--raised);font-weight:650;text-transform:capitalize}
+#view-workspace .ws-resource-state .state[data-state=running]{border-color:color-mix(in oklab,var(--good) 45%,var(--line-2));background:color-mix(in oklab,var(--good) 12%,var(--surface))}
 #view-workspace .ws-board-scroll{position:relative;overflow-x:auto;scrollbar-width:thin;padding-block-end:8px}
 #view-workspace .ws-board{display:grid;grid-template-columns:repeat(4,minmax(235px,1fr));gap:12px;align-items:stretch}
 #view-workspace .ws-stage-jumps{display:none;flex-wrap:wrap;gap:6px}

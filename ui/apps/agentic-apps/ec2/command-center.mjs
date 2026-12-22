@@ -232,7 +232,13 @@ ${renderMicrofrontendClient("ec2")}
     <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go" hidden>Send</button></div></div>
 </dialog>
 <dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
-  <div class="d-head"><div><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1><p class="meta" id="detail-id"></p></div>
+  <div class="d-head"><div class="detail-heading"><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1>
+    <div class="detail-identifiers">
+      <code id="detail-id"></code>
+      <button type="button" class="ghost" id="detail-copy-id" command="--copy" commandfor="detail-id" hidden>Copy instance ID</button>
+      <span class="meta" id="detail-account"></span>
+    </div>
+    <p class="small" id="detail-copy-status" role="status"></p></div>
     <form method="dialog"><button type="submit" autofocus>Close</button></form></div>
   <div class="d-body">
   <form id="label-form">
@@ -842,6 +848,30 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
 
   // ---------- Detail sheet ----------
   let detailResource;
+  let copyFeedbackTimer;
+  async function copyInstanceId() {
+    const resource = detailResource;
+    if (resource?.type !== "ec2-instance") return;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(resource.resourceId);
+      copied = true;
+    } catch { /* Keep the ID available for manual copying if clipboard access is denied. */ }
+    if (!$("detail").open || detailResource !== resource) return;
+    if (!copied) window.getSelection()?.selectAllChildren($("detail-id"));
+    const status = $("detail-copy-status");
+    const message = copied ? "Instance ID copied." : "Copy unavailable. Copy the selected ID manually.";
+    status.textContent = status.textContent === message ? message + "\u00a0" : message;
+    clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = setTimeout(() => { status.textContent = ""; }, 4000);
+  }
+  if ("CommandEvent" in window) {
+    $("detail-id").addEventListener("command", (event) => {
+      if (event.command === "--copy") void copyInstanceId();
+    });
+  } else {
+    $("detail-copy-id").addEventListener("click", copyInstanceId);
+  }
   function cpuChart(usage) {
     if (!usage?.daily?.length) return h("p", { class: "muted small", text: "No CloudWatch CPU data for the last 14 days." });
     const width = 460; const height = 140; const pad = 24; const max = Math.max(10, Math.ceil(Math.max(...usage.daily) / 10) * 10);
@@ -861,7 +891,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     detailResource = { ...resource };
     $("detail-kind").replaceChildren(h("span", { text: TYPE_LABEL[resource.type] + " · " }), accountBadge(resource.profile, { region: resource.region }));
     $("detail-title").textContent = resource.name || resource.resourceId;
-    $("detail-id").textContent = resource.resourceId + " · account " + resource.accountId;
+    $("detail-id").textContent = resource.resourceId;
+    $("detail-account").textContent = "account " + resource.accountId;
+    $("detail-copy-id").hidden = resource.type !== "ec2-instance";
+    clearTimeout(copyFeedbackTimer);
+    $("detail-copy-status").textContent = "";
     const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
       ["Owner email", resource.ownerEmail ? resource.ownerEmail + (resource.ownerEmailSource === "label" ? "" : " (from " + resource.ownerEmailSource + ")") : "None"],
       resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
@@ -1455,7 +1489,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
-      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
+      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
       savePriorities: async (changes) => {
         const items = changes.map(({ row, priority }) => ({ ...itemFor(row), priority, priorityRevision: row.priorityRevision }));
@@ -1837,6 +1871,11 @@ dialog{border:1px solid var(--line-2);border-radius:16px;background:var(--surfac
 dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/.6);backdrop-filter:blur(2px);overflow:hidden;overscroll-behavior:contain}
 .modal{width:min(1080px,calc(100% - 24px))}.modal.narrow{width:min(640px,calc(100% - 24px))}
 .d-head,.d-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:15px 20px;flex:none}.d-head{border-bottom:1px solid var(--line)}.d-head h1{font-size:20px;letter-spacing:-.02em;overflow-wrap:anywhere}.d-foot{border-top:1px solid var(--line);background:var(--raised)}
+.detail-heading{min-width:0}
+.detail-identifiers{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-block-start:4px}
+#detail-id{font-size:12px;overflow-wrap:anywhere;user-select:text}
+#detail-copy-id{font-size:12px;padding:4px 8px;min-block-size:28px}
+#detail-copy-status:not(:empty){margin-block-start:6px}
 .d-body{padding:16px 20px;display:grid;gap:14px;overflow:auto;overscroll-behavior:contain;align-content:start}
 .sheet{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(540px,100%);border-radius:16px 0 0 16px;border-right:0}.sheet .d-body{flex:1}
 dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh - var(--assistant-space));max-width:100%;max-inline-size:100%}
