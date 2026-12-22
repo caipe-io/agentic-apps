@@ -10,7 +10,7 @@ import { ec2Configuration, resolveEc2Scope } from "./inventory.mjs";
 import { buildEc2AnomalyRequest } from "./anomalies.mjs";
 import { createAwsInventoryService, createAwsScopeClients } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
-import { ownerExclusion, canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
+import { ownerExclusion, canEditEc2Labels, createEc2LabelStore, EC2_LIFECYCLES, normalizeOwnerEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, parseTeamOwners, resourceKind, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 import { proposeLabels, WASTE_RULES } from "./waste.mjs";
 import { createTeamMembership, parseEditorTeams } from "./teams.mjs";
 import { renderCommandCenter } from "./command-center.mjs";
@@ -42,7 +42,7 @@ const tagWriter = labelTags.enabled && labelTags.roleName ? createEc2TagWriter(c
 const labelAccountError = (target) => labelTags.enabled && !labelAccountWritable(labelTags, target)
   ? "Labels can't be saved in " + (target.profile || target.accountId) + " yet: the account has no label role." : null;
 const labelAccounts = labelTags.enabled && labelTags.accounts ? configuration.accounts.filter((account) => labelAccountWritable(labelTags, account)).map((account) => account.profile) : null;
-const tagStores = labelTags.enabled ? createEc2TagLabelStores({ keys: labelTags.keys, ownerKey: labelTags.ownerKey, writer: tagWriter, fleet }) : null;
+const tagStores = labelTags.enabled ? createEc2TagLabelStores({ keys: labelTags.keys, ownerKey: labelTags.ownerKey, teamProfiles: labelTags.teamProfiles, writer: tagWriter, fleet }) : null;
 const priorities = tagStores ? tagStores.priorities : labelDatabase && createEc2PriorityStore(labelDatabase.collection("workload_priorities"), configuration.partition);
 const labels = tagStores ? tagStores.labels : labelDatabase && createEc2LabelStore(labelDatabase.collection("workload_labels"), configuration.partition);
 const priorityEditors = new Set((process.env.EC2_PRIORITY_ALLOWED_SUBJECTS || "")
@@ -53,6 +53,7 @@ if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requ
 const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
 const shutdownSettings = ec2ShutdownConfiguration(process.env);
 const ownerEmailDomains = parseOwnerEmailDomains(process.env.EC2_OWNER_EMAIL_DOMAINS);
+const teamOwners = parseTeamOwners(process.env.EC2_TEAM_OWNERS, ownerEmailDomains);
 // Mail-alias tag keys (EC2_OWNER_ALIAS_TAG_KEYS, none by default) hold the owner's alias; "jdoe" becomes jdoe@<first owner email domain>.
 const ownerAliasTagKeys = parseOwnerAliasTagKeys(process.env.EC2_OWNER_ALIAS_TAG_KEYS);
 // Owner notices are sent as this Webex bot (EC2_WEBEX_BOT_TOKEN, a secret); unset hides the action.
@@ -434,7 +435,7 @@ async function sendOwnerNotice(input, identity, response) {
 async function saveLabelBatch(input, identity, response) {
   if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
   let changes;
-  try { changes = parseEc2LabelBatch(input, configuration, { ownerEmailDomains }); }
+  try { changes = parseEc2LabelBatch(input, configuration, { ownerEmailDomains, teamProfiles: labelTags.teamProfiles }); }
   catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
   const results = [];
   for (const change of changes) {
@@ -442,14 +443,14 @@ async function saveLabelBatch(input, identity, response) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
     const row = fleet.findResource(target);
     if (!row) { results.push({ ...result, error: "The resource is not in the latest scan of this account and region." }); continue; }
-    if (ownerExclusion(row, configuration.ownerExcludeGlobs) && (change.owner || change.ownerEmail)) {
+    if (ownerExclusion(row, configuration.ownerExcludeGlobs) && (change.team || change.owner || change.ownerEmail)) {
       results.push({ ...result, error: "Excluded instances cannot be assigned an individual owner." });
       continue;
     }
     if (labelAccountError(target)) { results.push({ ...result, error: labelAccountError(target) }); continue; }
     try {
-      if (["owner", "ownerEmail", "lifecycle"].some((field) => Object.hasOwn(change, field))) {
-        result.labels = await labels.save({ target, owner: change.owner, ownerEmail: change.ownerEmail, lifecycle: change.lifecycle, revision: change.revision, subject: identity.subject });
+      if (["team", "owner", "ownerEmail", "lifecycle"].some((field) => Object.hasOwn(change, field))) {
+        result.labels = await labels.save({ target, team: change.team, owner: change.owner, ownerEmail: change.ownerEmail, lifecycle: change.lifecycle, revision: change.revision, subject: identity.subject });
       }
       if (Object.hasOwn(change, "priority") && resourceKind(target.resourceId) === "instance") {
         result.priority = await priorities.save({ target: { ...target, instanceId: target.resourceId }, priority: change.priority, revision: change.priorityRevision, subject: identity.subject });
@@ -498,6 +499,7 @@ async function handleOverview(request, response, url) {
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
     labelsWritable: Boolean(labels && labelWritesEnabled),
+    teamProfiles: labelTags.teamProfiles, teamOwners,
     labelAccounts, labelTagKeys: labelTags.enabled ? labelTagKeys(labelTags) : null,
     // Label editors (admins, listed editors, editor teams), where the bot is set up and notices can be recorded.
     canNotifyOwners: Boolean(webexBot && labels && priorities && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),

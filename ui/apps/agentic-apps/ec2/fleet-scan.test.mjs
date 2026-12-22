@@ -35,6 +35,23 @@ test("scans every scope, merges CPU, volumes and Elastic IPs, and survives parti
   assert.equal(fleet.snapshot().findings.some((finding) => finding.kind === "idle"), false);
 });
 
+test("live state updates keep the observed running and stop timestamps distinct", async () => {
+  const scope = { profile: "primary", region: "us-east-1" };
+  const instance = instanceRow(scope, "i-00000001");
+  const inventory = { read: async () => ({ instances: [instance], warnings: [] }) };
+  const clientsForScope = () => ({ cloudwatch: { send: async () => ({}) }, ec2: { send: async () => ({}) } });
+  const fleet = createFleetScan({ ...configuration, accounts: [scope] }, { inventory, clientsForScope, now });
+  await fleet.scan();
+  const observed = { ...instance, retrievedAt: "2026-12-15T11:00:00Z", stoppedAt: "2026-12-10T10:00:00Z" };
+  fleet.applyInstanceState(observed, "stopped");
+  assert.equal(fleet.snapshot().instances[0].stoppedAt, observed.stoppedAt);
+  fleet.applyInstanceState({ ...observed, stoppedAt: null }, "stopped");
+  assert.equal(fleet.snapshot().instances[0].stoppedAt, null);
+  fleet.applyInstanceState(observed, "running");
+  assert.equal(fleet.snapshot().instances[0].retrievedAt, observed.retrievedAt);
+  assert.equal(fleet.snapshot().instances[0].stoppedAt, null);
+});
+
 test("a failed rescan keeps the last good data and marks it stale", async () => {
   let fail = false;
   const inventory = { read: async (scope) => { if (fail) throw Object.assign(new Error("x"), { name: "ExpiredToken" }); return { instances: [instanceRow(scope, "i-00000000000000001")], warnings: [], nextToken: null }; } };

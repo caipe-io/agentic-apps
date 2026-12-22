@@ -13,20 +13,64 @@ resolved owner email, including configured tag aliases. A missing viewer email
 never expands the view to the whole fleet. Use **All Resources** for instances,
 volumes and unassociated Elastic IPs. These filters do not change permissions.
 
+- Collapse the sidebar with the panel icon. The shutdown board defaults to
+  the icon rail. A manual preference applies to both layouts in this browser.
+  On small screens, use the menu button to open navigation.
+- Click a team, owner email or priority to filter by that exact value. Click
+  again or remove its chip to undo. Filters combine with search and state.
+  **Clear filters** preserves exclusions. Shared URLs include active filters,
+  including the full email address when filtering by email.
+- Use the pencil beside a value to edit it. The copy icon beside an instance ID
+  works in a row, on a board card and in the details and confirmation dialogs.
+  Copying leaves the power confirmation field empty.
 - EKS worker instances remain in **All Resources** without an individual owner.
   A nonempty `aws:eks:cluster-name`, `eks:cluster-name`, `eks:eks-cluster-name`
   or `eks:nodegroup-name` tag identifies a node. The dashboard ignores saved
   owners and mail aliases for these instances, skips owner Webex notices and
   excludes them from **My Resources** and **Missing email**. AWS tags stay intact.
-- Open **Filters → Exclude instance names**, enter comma-separated globs like
-  `*-bastion, example-?`, and select **Apply exclusions**. Matches use the full
-  EC2 Name tag, ignoring case. `*` matches any text and `?` one character.
-  The filter hides instances from workspace tables, boards and their Webex
-  batches for your account in this browser. Remove a chip or reset filters to undo.
-  Other users and views keep their existing inventory and notice targets.
+- Choose **Exclude** on a row or board card, or check multiple rows and choose
+  **Exclude selected**. Each exclusion follows the resource ID, account and
+  region, even if another resource has the same name. Choose **Undo** or open
+  **Excluded resources** to restore one or all of these resources.
+- In **All Resources**, check **Exclude EKS nodes** next to **Filters** or choose
+  **Exclude all EKS nodes** on a node. This hides tag-identified nodes across
+  accounts, including new nodes on later scans. Uncheck it to show them again.
+- For name patterns, open **Filters → Exclude instance names**, enter comma-separated
+  patterns like `*-bastion, example-?`, review the match count and choose
+  **Apply exclusions**. Matches use the full EC2 Name tag, ignoring case.
+  `*` matches any text and `?` one character. Remove a chip to undo a pattern.
+- Exclusions apply to workspace tables, boards and their Webex batches for your
+  account in this browser. **Reset filters** clears all three kinds of exclusions.
+  Other users, the separate shutdown plan and AWS resources are unaffected.
 - Use **Critical Resources**, **Non-essential**, **Unclassified** or **Missing email**
   to review the inventory by priority or ownership. **Table** and **Board** share
   the same filters, selection and inline editors. Select a name for details.
+- Choose **Running** or **Stopped** beside search to show only EC2 instances in that
+  state. **All** also includes instances in transition and, in the table, matching
+  volumes and IPs. Counts reflect the other filters. Share a filtered view with
+  `?view=workspace&scope=missing&state=running`.
+- Sort by **Running / Stopped**, **Team**, **Email**, **Name** or **Last active**.
+  Choose the same field again to reverse the order. **Clear sort** restores the
+  inventory order. Sorting keeps your selection and orders cards within each column.
+  **Last active** shows when the inventory last saw an instance running or when it
+  stopped. It does not track logins or CPU use. Missing values always sort last.
+  For example, `?view=workspace&scope=missing&sort=last-active&dir=desc` shows
+  the most recent observations first.
+- Choose **Assign team** or **Edit team** on a row or board card. Search by team
+  name or configured mailbox. Suggestions come from inventory tags and mailbox
+  shortcuts. Matching owners, configured shortcuts and teams in the same account
+  appear first. Use the arrow keys and Enter to choose a suggestion.
+- **Use team** fills the name. **Use both** also fills a configured shared mailbox.
+  **Save assignment** writes the `Team` tag and any entered `OwnerEmail` together.
+  A blank email keeps the current address. Saving sends no notices.
+- In **Owner email**, start typing to find an address from the current inventory
+  or configured mailboxes, or type a new address. **Assign team** also offers up
+  to three suggestions for the selected team. Choosing one fills the field.
+  You can edit it before saving. Unsaved drafts stay out of suggestions.
+- To create a team, type a new name and choose **Create and assign**. The first
+  saved tag makes it available in **Teams**, filters and future suggestions.
+  This creates no Grid group or permissions. Reusable shared mailbox shortcuts
+  are configured separately in `EC2_TEAM_OWNERS`.
 - Changing a picker saves immediately. Press Enter or **Save email** for email edits.
   **Select all** includes all filtered matches, including rows beyond **Show more**.
   Changing a filter clears selection. Bulk priority changes skip read-only accounts
@@ -99,6 +143,8 @@ Without them the page still loads and lists the missing data per account.
 | `EC2_PRIORITY_ALLOWED_SUBJECTS` | Unset | Comma-separated, signed app JWT subjects allowed to edit priority and labels. Callers with a signed `is_admin` claim may edit without being listed |
 | `EC2_LABEL_WRITES_ENABLED` | `false` | Set `true` where the host grants `ec2:priority:write` (preview). The host signs that scope only on the save request, so the page cannot detect it on load; with this unset, labels show read-only and saves are refused |
 | `EC2_OWNER_EMAIL_DOMAINS` | Unset (any domain) | Comma-separated domains owner emails must use, for example `example.com`. Applies to saved owner emails and to owner labels or tags that are addresses |
+| `EC2_TEAM_TAG_ACCOUNTS` | Unset (off) | Comma-separated writable profiles whose AWS label role permits the exact `Team` key. Requires `EC2_LABEL_STORE=tags`. Existing lowercase or uppercase variants remain readable and must be reconciled before editing. |
+| `EC2_TEAM_OWNERS` | Unset | JSON shortcuts such as `{"Example Team":"group@example.org"}` for the team editor. Addresses must meet the owner domain policy. Shortcuts grant no permissions. |
 | `EC2_EDITOR_TEAMS` | Unset | Comma-separated Grid team slugs. Active members may edit labels and, where enabled, use power controls. Membership is read from Grid's `team_membership_sources` (by subject or email) and the team's `members` list, cached for 60 seconds. Requires `EC2_PRIORITY_MONGODB_URI`; the host must still sign the write or power scope |
 | `EC2_LABEL_STORE` | Unset (database) | `tags` keeps every label as an AWS tag on the resource itself (see [Labels as AWS tags](#labels-as-aws-tags)). Every deployment that scans the same accounts then shows the same labels, with no label database to keep in step |
 | `EC2_LABEL_TAG_ROLE_NAME` | Unset (read-only) | With `EC2_LABEL_STORE=tags`: a dedicated role in each account that may only create and delete the label tags. Unset leaves labels read-only, even with `EC2_LABEL_WRITES_ENABLED=true` |
@@ -158,8 +204,11 @@ Grid's own address bar. See [Links](#links).
 | **Resource Explorer** | Resource Explorer inventory of every resource type in the index account, when configured. Only the owner tag is exposed. |
 | **Investigations** | Agent investigations of review-signal candidates using AWS MCP and CloudWatch evidence (see [Anomalies](#anomalies)). |
 
-The host’s **Ask AWS** button opens the assistant with the current tab, search,
-shutdown plan counts and the selected resource as context.
+**Ask AWS** opens the host assistant with the current tab, search, shutdown
+plan counts and selected resource as context. Hosts advertising both
+`assistant` and `frameLauncher` let the dashboard provide the button in its
+header. Older hosts keep their floating button. Standalone mode has no host
+assistant.
 
 ### Add instances to a shutdown plan
 
@@ -252,6 +301,7 @@ Non-essential in one deployment shows up in every other deployment's shutdown pl
 |---|---|---|
 | Priority | `Priority` | `Critical`, `Essential` or `Non-essential` |
 | Owner | first `EC2_OWNER_TAG_KEYS` key | Team or person |
+| Team | `Team` (opt-in) | Team name used by workspace filters |
 | Owner email | `OwnerEmail` | Lowercase address |
 | Lifecycle | `Lifecycle` | `delete`, `recheck-6m` or `check-owner` |
 | Review date | `ReviewAt` | `YYYY-MM-DD` (set with `recheck-6m`) |

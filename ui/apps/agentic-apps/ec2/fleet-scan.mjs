@@ -131,8 +131,10 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
     const entry = results.get(key(target));
     const row = entry?.instances.find((item) => item.instanceId === target.instanceId);
     if (!row) return;
+    // A status check can observe a stop long after it happened.
+    row.retrievedAt = target.retrievedAt;
+    row.stoppedAt = state === "stopped" ? target.stoppedAt ?? null : null;
     row.state = state;
-    if (state === "stopped") row.stoppedAt = new Date(now()).toISOString();
     entry.findings = findWaste(entry, { now: now() });
   }
 

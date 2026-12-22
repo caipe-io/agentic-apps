@@ -1,9 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, aliasTagEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, recheckDate, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
+import { canEditEc2Labels, createEc2LabelStore, normalizeOwnerEmail, aliasTagEmail, parseEc2LabelBatch, parseOwnerAliasTagKeys, parseOwnerEmailDomains, parseOwnerNotice, parseOwnerReply, parseTeamOwners, recheckDate, resourceOwnerEmail, StaleLabelError } from "./labels.mjs";
 
 const configuration = { accounts: [{ profile: "primary", accountId: "111111111111" }], regions: ["us-east-1"] };
 const base = { profile: "primary", accountId: "111111111111", region: "us-east-1", revision: null };
+
+test("team shortcuts validate shared addresses against the owner policy", () => {
+  const domains = ["example.org"];
+  assert.deepEqual(parseTeamOwners(undefined), []);
+  assert.deepEqual(parseTeamOwners('{"Example Team":"group.gen@EXAMPLE.ORG"}', domains),
+    [{ team: "Example Team", ownerEmail: "group.gen@example.org" }]);
+  for (const raw of ["{", "[]", "null", '{"A":"test@example.com"}', '{"A":"a@example.org"," a ":"b@example.org"}']) {
+    assert.throws(() => parseTeamOwners(raw, domains), /EC2_TEAM_OWNERS/);
+  }
+});
+
+test("a Team write requires an enabled account and never implies a change to the owner", () => {
+  const item = { ...base, resourceId: "i-00000001", team: " Example Team " };
+  const options = { teamProfiles: ["primary"], ownerEmailDomains: ["example.org"] };
+  const parse = (change) => parseEc2LabelBatch({ items: [{ ...item, ...change }] }, configuration, options)[0];
+  assert.throws(() => parseEc2LabelBatch({ items: [item] }, configuration), /unavailable/);
+  const change = parse({ ownerEmail: "shared@example.org" });
+  assert.equal(change.team, "Example Team");
+  assert.equal(change.ownerEmail, "shared@example.org");
+  assert.ok(!Object.hasOwn(change, "owner"));
+  assert.ok(!Object.hasOwn(parse({}), "ownerEmail"));
+  for (const team of [null, " ", 123, "example*"]) assert.throws(() => parse({ team }), /team name/);
+  for (const ownerEmail of ["", "other@example.com", "invalid", "ex%ample@example.org"]) assert.throws(() => parse({ ownerEmail }), /email/i);
+});
 
 test("label batches accept instances, volumes and Elastic IPs with owner, lifecycle and priority", () => {
   const [instance, volume, address] = parseEc2LabelBatch({ items: [

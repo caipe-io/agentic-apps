@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shutdownStage, workspaceChanges, workspaceRows, workspaceStatus, workspaceTeams } from "./workspace.mjs";
+import { DASHBOARD_VIEWS, serializeViews } from "../command-center.mjs";
+import { ownerExclusion } from "../labels.mjs";
+import { shutdownDropTarget, shutdownStage, sortWorkspaceRows, workspaceChanges, workspaceRows, workspaceStateGroups, workspaceStatus, workspaceTeams } from "./workspace.mjs";
 
 const ownerEmail = "owner@example.org";
 const primary = { profile: "primary", type: "ec2-instance", ownerEmail, state: "running", priority: "critical" };
@@ -23,6 +25,68 @@ test("priority slices are instance-only and compose with search and account filt
   assert.deepEqual(workspaceRows(resources, { scope: "missing" }), [unknown]);
   assert.deepEqual(workspaceRows(resources, { scope: "all", account: "primary", priority: "other", query: "OWNER" }), [volume]);
   assert.deepEqual(workspaceRows(resources, { scope: "critical", query: "second" }), []);
+});
+
+test("Missing email counts only exact instance states after other filters, before pagination", () => {
+  const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
+  const workspace = views.find((view) => view.id === "workspace").lib;
+  const running = Array.from({ length: 61 }, (_, i) => ({ ...unknown, name: "example-" + i }));
+  const stopped = { ...unknown, state: "stopped", name: "example-worker" };
+  const other = [
+    { ...stopped, state: "stopping" },
+    { ...volume, ownerEmail: null, name: "example-data" },
+    { type: "elastic-ip", name: "example-address" },
+  ];
+  const matches = workspace.workspaceRows([...running, stopped, ...other, { ...stopped, ownerEmail },
+    { ...stopped, name: "other" }, { ...stopped, key: "hidden" }], {
+    scope: "missing", query: "example", excludeKeys: new Set(["hidden"]),
+  });
+  assert.deepEqual(workspace.workspaceStateGroups(matches), {
+    "": [...running, stopped, ...other], running, stopped: [stopped],
+  });
+});
+
+test("board state counts include only eligible cards and keep transitions in All", () => {
+  const stopped = { ...secondary, state: "stopped" };
+  const pending = { ...secondary, state: "pending" };
+  const kept = { ...secondary, ownerReply: { decision: "keep" } };
+  assert.deepEqual(workspaceStateGroups([...resources, stopped, pending, kept], true), {
+    "": [secondary, stopped, pending], running: [secondary], stopped: [stopped],
+  });
+});
+
+test("workspace sorting uses displayed names, email and team, keeping blanks last either way", () => {
+  const first = { ...primary, name: "Worker 2", ownerEmail: "B@example.org", tags: [{ key: "team", value: "  alpha " }] };
+  const second = { ...secondary, name: "worker 10", ownerEmail: "a@example.org", tags: [{ key: "Team", value: "Beta" }] };
+  const unnamed = { ...volume, resourceId: "volume-1", ownerEmail: null };
+  const input = Object.freeze([unnamed, second, first]);
+  assert.deepEqual(sortWorkspaceRows(input, "name", "asc"), [unnamed, first, second]);
+  assert.deepEqual(sortWorkspaceRows(input, "name", "desc"), [second, first, unnamed]);
+  assert.deepEqual(sortWorkspaceRows(input, "email", "asc"), [second, first, unnamed]);
+  assert.deepEqual(sortWorkspaceRows(input, "email", "desc"), [first, second, unnamed]);
+  assert.deepEqual(sortWorkspaceRows(input, "team", "asc"), [first, second, unnamed]);
+  assert.deepEqual(sortWorkspaceRows(input, "team", "desc"), [second, first, unnamed]);
+  assert.equal(sortWorkspaceRows(input, "", ""), input);
+});
+
+test("state sorting groups before pagination and keeps other states and types last", () => {
+  const stopped = { ...secondary, state: "stopped" };
+  const pending = { ...secondary, state: "pending" };
+  const running = Array.from({ length: 61 }, (_, i) => ({ ...primary, name: "example-" + i }));
+  const matches = [volume, pending, ...running, stopped];
+  assert.deepEqual(sortWorkspaceRows(matches, "state", "desc"), [stopped, ...running, volume, pending]);
+  assert.deepEqual(sortWorkspaceRows(matches, "state", "asc"), [...running, stopped, volume, pending]);
+});
+
+test("serialized last active uses running observations and stop times, never launch or missing times", () => {
+  const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
+  const workspace = views.find((view) => view.id === "workspace").lib;
+  const running = { ...primary, retrievedAt: "2026-01-12T11:00:00Z", launchTime: "2024-01-01T00:00:00Z" };
+  const stopped = { ...running, state: "stopped", stoppedAt: "2026-01-12T11:30:00+02:00" };
+  const missing = [{ ...stopped, stoppedAt: "invalid" }, { ...running, state: "stopping" }, volume, primary];
+  const input = [...missing, stopped, running];
+  assert.deepEqual(workspace.sortWorkspaceRows(input, "last-active", "desc"), [running, stopped, ...missing]);
+  assert.deepEqual(workspace.sortWorkspaceRows(input, "last-active", "asc"), [stopped, running, ...missing]);
 });
 
 test("bulk classification skips protected instances, read-only resources, non-instances and unchanged rows", () => {
@@ -49,6 +113,25 @@ test("shutdown stages follow recorded notice, owner reply and EC2 state", () => 
   for (const row of [primary, volume, unknown]) assert.equal(shutdownStage(row), null);
 });
 
+test("board drops open only eligible notice and stop reviews", () => {
+  const permissions = { canReviewNotice: true, canStop: true };
+  const approved = { ...secondary, ownerReply: { decision: "stop" } };
+  assert.equal(shutdownDropTarget(secondary, permissions), "notified");
+  assert.equal(shutdownDropTarget(approved, permissions), "stopped");
+  assert.equal(shutdownDropTarget(secondary, { ...permissions, canReviewNotice: false }), null);
+  assert.equal(shutdownDropTarget(approved, { ...permissions, canStop: false }), null);
+  for (const row of [
+    { ...secondary, notice: {} },
+    { ...secondary, ownerEmail: null },
+    { ...secondary, ownerExclusion: "EKS node" },
+    { ...secondary, ownerReply: { decision: "keep" } },
+    { ...approved, state: "stopping" },
+    { ...approved, state: "stopped" },
+    primary,
+    volume,
+  ]) assert.equal(shutdownDropTarget(row, permissions), null);
+});
+
 test("Team tag filters match exact normalized values and combine with workspace search", () => {
   const platform = { ...primary, name: "gateway", tags: [{ key: "Team", value: "Platform" }] };
   const platformVolume = { ...volume, name: "data", tags: [{ key: "team", value: " platform " }] };
@@ -66,10 +149,83 @@ test("Team tag filters match exact normalized values and combine with workspace 
   assert.deepEqual(workspaceRows(rows, { scope: "critical", team: "platform", account: "secondary" }), []);
 });
 
+test("team suggestions rank matching owners and accounts without copying other resources' email", () => {
+  const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
+  const { teamSuggestions, matchTeams } = views.find((view) => view.id === "workspace").lib;
+  const target = { ...primary, key: "target" };
+  const tagged = (row, value) => ({ ...row, tags: [{ key: "team", value }] });
+  const rows = [
+    tagged(secondary, "Outside"), tagged(secondary, "Outside"),
+    tagged({ ...primary, ownerEmail: null }, "Local"),
+    tagged({ ...secondary, ownerEmail: ownerEmail.toUpperCase() }, "Shared Group"),
+    tagged(target, "Current"), tagged(secondary, "  example  GROUP "), tagged(secondary, "invalid*"),
+  ];
+  const suggestions = teamSuggestions(rows, [{ team: "Example Group", ownerEmail: "shortcut@example.org" }], target);
+  assert.deepEqual(suggestions.map(({ name }) => name), ["Shared Group", "Example Group", "Current", "Local", "Outside"]);
+  assert.equal(suggestions[0].ownerEmail, undefined);
+  assert.equal(suggestions[1].count, 1);
+  assert.equal(suggestions[2].sameOwner, false);
+  assert.deepEqual(matchTeams(suggestions, "sHOrTcUt"), [suggestions[1]]);
+  assert.deepEqual(matchTeams(suggestions, "Group"), suggestions.slice(0, 2));
+  assert.deepEqual(matchTeams(suggestions, "  EXAMPLE  group "), [suggestions[1]]);
+  assert.deepEqual(matchTeams(suggestions, "new team"), []);
+  assert.equal(teamSuggestions([tagged(unknown, "Example")], [], unknown)[0].sameOwner, false);
+});
+
+test("team search puts exact matches and prefixes ahead of higher ranked substrings", () => {
+  const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
+  const { matchTeams } = views.find((view) => view.id === "workspace").lib;
+  const items = ["shared example", "example one", "example"].map((key) => ({ key }));
+  assert.deepEqual(matchTeams(items, "example"), [items[2], items[1], items[0]]);
+  assert.deepEqual(matchTeams(items, ""), items);
+});
+
 test("EKS nodes stay in inventory without appearing in personal or missing-email queues", () => {
   const node = { ...secondary, ownerExclusion: "EKS node", ownerEmail };
   assert.deepEqual(workspaceRows([node, primary], { scope: "mine", viewer: ownerEmail }), [primary]);
   assert.deepEqual(workspaceRows([{ ...node, ownerEmail: null }, unknown], { scope: "missing" }), [unknown]);
   assert.deepEqual(workspaceRows([node], { scope: "all" }), [node]);
   assert.equal(workspaceStatus(node), "EKS node");
+});
+
+test("the serialized EKS filter uses cluster membership, independent of instance names and other owner exclusions", () => {
+  const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
+  const workspace = views.find((view) => view.id === "workspace").lib;
+  const instance = { ...secondary, name: "worker.example.test", instanceId: "i-00000001",
+    tags: [{ key: "eks:nodegroup-name", value: "workers" }] };
+  const node = { ...instance, ownerExclusion: ownerExclusion(instance) };
+  const similar = { ...secondary, name: "worker.example.test" };
+  const other = { ...secondary, name: "eks-example", ownerExclusion: "Name exclusion" };
+  const rows = [node, similar, other, volume];
+  assert.deepEqual(workspace.workspaceRows(rows, { scope: "all", excludeEks: true }), [similar, other, volume]);
+  assert.deepEqual(workspace.workspaceRows(rows, { scope: "non-essential", excludeEks: true, query: "worker" }), [similar]);
+  assert.deepEqual(workspace.workspaceRows(rows, { scope: "all", excludeEks: false }), rows);
+});
+
+test("row exclusions use resource keys, compose with patterns and never expand a name into a wildcard", () => {
+  const first = { ...primary, name: "example, *?", key: "primary:region:i-00000001" };
+  const duplicate = { ...first, key: "secondary:region:i-00000001" };
+  const unnamed = { ...volume, key: "primary:region:vol-00000001" };
+  const match = { ...primary, name: "example-app", key: "primary:region:i-00000002" };
+  const rows = [first, duplicate, unnamed, match];
+  const excludeKeys = new Set([first.key, unnamed.key]);
+  assert.deepEqual(workspaceRows(rows, { scope: "all", excludeKeys }), [duplicate, match]);
+  assert.deepEqual(workspaceRows(rows, { scope: "mine", viewer: ownerEmail, excludeKeys, excludeNames: ["*-app"] }), [duplicate]);
+  excludeKeys.delete(first.key);
+  assert.deepEqual(workspaceRows(rows, { scope: "all", excludeKeys }), [first, duplicate, match]);
+});
+
+test("row filters compose exactly across table, shutdown board and state counts", () => {
+  const { lib } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace");
+  const match = { ...secondary, tags: [{ key: "Team", value: "Example Services" }] };
+  const stopped = { ...match, state: "stopped" };
+  const inventory = [match, stopped, secondary, { ...match, priority: "critical" },
+    { ...match, ownerEmail: "other-second@example.org" }, { ...match, ownerExclusion: "EKS node" }];
+  const filters = { scope: "all", team: "example services", ownerEmail: " SECOND@example.org ", priority: "non-essential" };
+  const rows = lib.workspaceRows(inventory, filters);
+  assert.deepEqual(rows, [match, stopped]);
+  assert.deepEqual(lib.workspaceStateGroups(rows, true), { "": rows, running: [match], stopped: [stopped] });
+  assert.deepEqual(lib.workspaceRows(inventory, { ...filters, ownerEmail: "second" }), []);
+  assert.deepEqual(lib.workspaceRows(inventory, { ...filters, scope: "mine", viewer: ownerEmail }), []);
+  assert.deepEqual(lib.workspaceRows(inventory, { ...filters, query: "unrelated" }), []);
 });

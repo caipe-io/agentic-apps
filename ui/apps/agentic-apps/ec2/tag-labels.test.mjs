@@ -42,6 +42,49 @@ test("configuration: tags store, dedicated role, optional base role and custom k
   ]) assert.throws(() => ec2LabelTagConfiguration({ EC2_LABEL_STORE: "tags", ...env }, configuration), JSON.stringify(env));
 });
 
+test("Team is opt-in for both the tag store and the target's session policy", () => {
+  const config = { ...configuration, accounts: [{ profile: "primary" }, { profile: "secondary" }] };
+  const env = { EC2_LABEL_STORE: "tags", EC2_TEAM_TAG_ACCOUNTS: "primary" };
+  const settings = ec2LabelTagConfiguration(env, config);
+  assert.ok(labelTagKeys(settings, config.accounts[0]).includes("Team"));
+  assert.ok(!labelTagKeys(settings, config.accounts[1]).includes("Team"));
+  assert.ok(!labelTagKeys(ec2LabelTagConfiguration({}, config)).includes("Team"));
+  assert.throws(() => ec2LabelTagConfiguration({ ...env, EC2_LABEL_STORE: "" }, config), /EC2_TEAM_TAG_ACCOUNTS/);
+  assert.throws(() => ec2LabelTagConfiguration({ ...env, EC2_LABEL_TAG_ACCOUNTS: "secondary" }, config), /EC2_TEAM_TAG_ACCOUNTS/);
+  assert.throws(() => ec2LabelTagConfiguration({ ...env, EC2_LABEL_TAG_KEYS: "ownerEmail=Team" }, config), /separate/);
+});
+
+test("team and email share one write and preserve unrelated tags, including the mail alias and owner reply", async () => {
+  const original = [{ key: "MailAlias", value: "previous" }, { key: "ResourceOwner", value: "example" },
+    { key: "ReviewAt", value: "2027-01-01" }, { key: "ShutdownReply", value: "keep user@example.org 2026-12-01T00:00:00Z" }];
+  const aws = fakeAws(original);
+  const { labels } = createEc2TagLabelStores({ keys: { ...keys, team: "Team" }, ownerKey: "ResourceOwner",
+    teamProfiles: [target.profile], writer: aws.writer, fleet: aws.fleet });
+  const [row] = await labels.list([{ ...target, tags: original }]);
+  const change = { target, team: "Example Team", ownerEmail: "group@example.org", revision: row.workloadLabels.revision };
+  const saved = await labels.save(change);
+  assert.deepEqual(aws.calls, [{ resource: target.resourceId, set: [
+    { Key: "OwnerEmail", Value: change.ownerEmail }, { Key: "Team", Value: change.team }], remove: [] }]);
+  assert.deepEqual(aws.tags().slice(0, original.length), original);
+  await labels.save({ target, team: "Other", revision: saved.revision });
+  assert.equal(aws.tags().find(({ key }) => key === "OwnerEmail").value, change.ownerEmail);
+  await assert.rejects(labels.save({ ...change, revision: saved.revision }), StaleLabelError);
+  await assert.rejects(labels.save({ ...change, target: { ...target, profile: "secondary" } }), /disabled/);
+  assert.equal(aws.calls.length, 2);
+});
+
+test("a Team-only resource has a revision and differently cased tags never get a duplicate", async () => {
+  for (const key of ["Team", "team", "TEAM"]) {
+    const aws = fakeAws([{ key, value: "Original" }]);
+    const { labels } = createEc2TagLabelStores({ keys: { ...keys, team: "Team" }, ownerKey: "ResourceOwner",
+      teamProfiles: [target.profile], writer: aws.writer });
+    const [row] = await labels.list([{ ...target, tags: aws.tags() }]);
+    if (key === "Team") assert.ok(row.workloadLabels.revision);
+    await assert.rejects(labels.save({ target, team: "New", revision: null }), StaleLabelError);
+    assert.equal(aws.calls.length, 0);
+  }
+});
+
 test("labels read from tags; anything else is ignored", () => {
   const tags = [
     { key: "Priority", value: "Non-essential" }, { key: "OwnerEmail", value: "Jane@Example.com" }, { key: "Lifecycle", value: "recheck-6m" },

@@ -1,7 +1,8 @@
+import { icon, symbols } from "./symbols.mjs";
 import { renderAgenticAppConversationClient } from "../../_lib/conversation-client.mjs";
 import { renderMicrofrontendClient } from "../../_lib/microfrontend-client.mjs";
 import { createQueryNavigation } from "../../_lib/query-navigation.mjs";
-import { EC2_LIFECYCLES } from "./labels.mjs";
+import { EC2_LIFECYCLES, normalizeOwnerEmail } from "./labels.mjs";
 import { EC2_PRIORITIES, validateEc2PriorityReview } from "./priority.mjs";
 import { runEc2PriorityReview } from "./priority-ui.mjs";
 import { costsView } from "./views/costs.mjs";
@@ -15,6 +16,24 @@ import { ownerMessages, reviewNotices } from "./notices.mjs";
 
 /** Dashboard modules, in order. Each is a module that follows views/CONTRACT.md. */
 export const DASHBOARD_VIEWS = [workspaceView, shutdownView, costsView, gpuView, explorerView, investigationsView];
+
+/** Configured mailboxes first, then addresses used most often in the current inventory. */
+export function ownerEmailSuggestions(resources, presets, normalize, tagStore) {
+  function candidate(row) {
+    if (row.ownerExclusion) return null;
+    const email = normalize(row.ownerEmail);
+    return tagStore && email?.includes("%") ? null : email;
+  }
+  const counts = new Map();
+  for (const row of resources) {
+    const email = candidate(row);
+    if (email) counts.set(email, (counts.get(email) || 0) + 1);
+  }
+  const configured = new Set(presets.map(candidate).filter(Boolean));
+  const emails = new Set([...configured, ...counts.keys()]);
+  return [...emails].sort((a, b) => Number(configured.has(b)) - Number(configured.has(a)) ||
+    (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b));
+}
 
 /** Browser source for the view modules: their init and lib functions, by toString(). */
 export function serializeViews(views) {
@@ -41,11 +60,16 @@ const SPARK = `<svg viewBox="0 0 24 24" class="i" aria-hidden="true"><path d="M1
 /** Search-first landing page: live fleet scan, waste recommendations, agent labeling and instance power. */
 export function renderCommandCenter({ basePath, appPath, compact, configuration }) {
   const views = DASHBOARD_VIEWS.filter((view) => view.id !== "explorer" || configuration.resourceExplorer);
+  const navIcons = {
+    mine: "person", all: "stacks", teams: "groups", critical: "shield", "non-essential": "power_settings_new",
+    unclassified: "label", missing: "mail_off", board: "view_kanban", shutdown: "event_note", investigations: "troubleshoot",
+    overview: "dashboard", costs: "monitoring", gpu: "memory", explorer: "travel_explore",
+  };
   const item = (view, label, scope, layout) => {
     const href = scope && scope !== "mine" ? "?view=workspace&amp;scope=" + scope + (layout ? "&amp;layout=" + layout : "") : "?view=" + view;
     const id = layout ? "nav-shutdown-board" : scope && scope !== "mine" ? "nav-" + scope : "tab-" + view;
     return `<li><a id="${id}" href="${href}" data-view="${view}"${scope ? ` data-scope="${scope}"` : ""}${layout ? ` data-workspace-layout="${layout}"` : ""}
-      ${scope === "mine" ? 'aria-current="page"' : ""}><span class="nav-label">${label}</span>${view === "shutdown" ? '<span class="tabcount" id="tabcount-shutdown" hidden></span>' : ""}</a></li>`;
+      ${scope === "mine" ? 'aria-current="page"' : ""}><span class="nav-label">${label}</span>${icon(navIcons[layout || scope || view])}${view === "shutdown" ? '<span class="tabcount" id="tabcount-shutdown" hidden></span>' : ""}</a></li>`;
   };
   const group = (title, items) => `<div class="nav-group"><p>${title}</p><ul>${items.join("")}</ul></div>`;
   const sidebar = group("Resources", resourceScopes.map(([id, label]) => item("workspace", label, id))) +
@@ -57,19 +81,31 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   const config = JSON.stringify({ basePath, appPath, compact, configuration }).replaceAll("<", "\\u003c");
   const lifecycleOptions = Object.entries(EC2_LIFECYCLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
   const priorityOptions = Object.entries(EC2_PRIORITIES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
+  const resourceIdentifier = (prefix, metadataId) => `
+    <div class="resource-identifiers">
+      <code class="resource-id" id="${prefix}-id"></code>
+      <button type="button" class="ghost resource-id-copy" id="${prefix}-copy-id" command="--copy" commandfor="${prefix}-id" hidden>${icon("content_copy")}Copy instance ID</button>
+      <span class="meta" id="${metadataId}"></span>
+    </div>
+    <p class="small resource-copy-status" id="${prefix}-copy-status" role="status"></p>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}${viewStyles}</style></head><body${compact ? ' class="compact"' : ""} data-view="workspace">
+${symbols}
 <div class="dashboard-scroll">
 <header class="top"><div class="wrap top-inner">
-  <div class="wordmark"><span class="mark" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5M12 12v10"/></svg></span>AWS Resource Dashboard</div>
+  <button type="button" id="nav-collapse" class="ghost" aria-expanded="true" aria-controls="dashboard-nav-links" aria-label="Collapse sidebar">${icon("left_panel_close")}</button>
+  <button type="button" id="dashboard-nav-toggle" class="ghost" aria-expanded="false" aria-controls="mobile-navigation" aria-label="Open navigation">${icon("menu")}</button>
+  <div class="wordmark"><span class="mark">${icon("layers")}</span>AWS Resources</div>
   <div class="agents" id="agents" aria-label="Agents"></div>
   <p class="scan small" id="scan" role="status"></p>
   <button type="button" class="ghost small" id="notify-webex" hidden title="Message the owners of what is on screen, or of the selected resources">${CHAT}Notify on Webex</button>
+  <button type="button" id="ask-aws" aria-expanded="false" hidden>${icon("chat_bubble")}Ask AWS</button>
 </div></header>
 <div class="dashboard-layout">
 <nav class="dashboard-nav" id="dashboard-nav" aria-label="Dashboard">
-  <button type="button" id="dashboard-nav-toggle" aria-expanded="false" aria-controls="dashboard-nav-links">
-    <span>Navigate</span><strong id="dashboard-nav-location">My Resources</strong>
-  </button>
+  <strong class="sr-only" id="dashboard-nav-location">My Resources</strong>
+  <dialog class="sheet" id="mobile-navigation" aria-label="Dashboard navigation" closedby="any">
+    <div class="d-head"><strong>Navigation</strong><form method="dialog"><button class="ghost" aria-label="Close navigation">${icon("close")}</button></form></div>
+  </dialog>
   <div id="dashboard-nav-links">${sidebar}</div>
 </nav>
 <main class="dashboard-main">
@@ -163,6 +199,7 @@ ${panels}
 ${renderMicrofrontendClient("ec2")}
 </div>
 <footer id="dashboard-status" hidden></footer>
+<datalist id="owner-email-options"></datalist>
 <div class="bulkbar" id="bulkbar" role="region" aria-label="Bulk actions" hidden>
   <strong id="bulk-count"></strong>
   <button type="button" class="primary" id="bulk-agents">${SPARK}Label with agents</button>
@@ -171,7 +208,7 @@ ${renderMicrofrontendClient("ec2")}
   <label class="sr-only" for="bulk-life">Set lifecycle on selected</label>
   <select id="bulk-life"><option value="">Set lifecycle…</option>${lifecycleOptions}</select>
   <form class="bulk-email" id="bulk-email-form"><label class="sr-only" for="bulk-email">Owner email for selected</label>
-    <input id="bulk-email" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="owner@example.com">
+    <input id="bulk-email" type="email" list="owner-email-options" maxlength="254" autocomplete="off" spellcheck="false" placeholder="owner@example.com">
     <button type="submit" id="bulk-email-save">Set owner email</button></form>
   <button type="button" id="bulk-notify" hidden>${CHAT}Notify owners on Webex</button>
   <button type="button" class="ghost" id="bulk-clear">Clear</button>
@@ -201,12 +238,13 @@ ${renderMicrofrontendClient("ec2")}
   <div class="d-foot"><p class="small muted" id="approval-count" role="status"></p><button class="primary" type="button" id="apply" disabled>Save labels</button></div>
 </dialog>
 <dialog class="modal narrow" id="power-dialog" aria-labelledby="power-title">
-  <div class="d-head"><div><h1 id="power-title"></h1><p class="small muted" id="power-sub"></p></div></div>
+  <div class="d-head"><div class="resource-heading"><h1 id="power-title"></h1></div></div>
   <form class="d-body" id="power-form">
     <div class="target" id="power-target"></div>
     <ul class="checks" id="power-checks"></ul>
     <label class="field" id="power-life-field">Lifecycle label after stopping
       <select id="power-life"><option value="">Keep current label</option>${lifecycleOptions}</select></label>
+    <div class="confirm-id">${resourceIdentifier("power", "power-sub")}</div>
     <label class="field">Type the instance ID to confirm<input id="power-confirm" autocomplete="off" spellcheck="false" required></label>
     <p class="dry" id="power-status" role="status"></p>
   </form>
@@ -232,19 +270,14 @@ ${renderMicrofrontendClient("ec2")}
     <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go" hidden>Send</button></div></div>
 </dialog>
 <dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
-  <div class="d-head"><div class="detail-heading"><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1>
-    <div class="detail-identifiers">
-      <code id="detail-id"></code>
-      <button type="button" class="ghost" id="detail-copy-id" command="--copy" commandfor="detail-id" hidden>Copy instance ID</button>
-      <span class="meta" id="detail-account"></span>
-    </div>
-    <p class="small" id="detail-copy-status" role="status"></p></div>
+  <div class="d-head"><div class="resource-heading"><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1>
+    ${resourceIdentifier("detail", "detail-account")}</div>
     <form method="dialog"><button type="submit" autofocus>Close</button></form></div>
   <div class="d-body">
   <form id="label-form">
     <h2>Resource labels</h2>
     <label class="field">Owner<input id="label-owner" maxlength="120" autocomplete="off"></label>
-    <label class="field">Owner email<input id="label-owner-email" type="email" maxlength="254" autocomplete="off" spellcheck="false"></label>
+    <label class="field">Owner email<input id="label-owner-email" type="email" list="owner-email-options" maxlength="254" autocomplete="off" spellcheck="false"></label>
     <label class="field" id="label-priority-field">Priority<select id="label-priority"><option value="">Unclassified</option>${priorityOptions}</select></label>
     <label class="field">Lifecycle<select id="label-life"><option value="">None</option>${lifecycleOptions}</select></label>
     <p class="small muted" id="label-hint"></p>
@@ -256,11 +289,11 @@ ${renderMicrofrontendClient("ec2")}
 </dialog>
 <div id="tip" role="presentation" hidden></div>
 <section aria-label="Notifications"><ol id="toasts" popover="manual" aria-live="polite" aria-relevant="additions"></ol></section>
-${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})});</script></body></html>`;
+${renderAgenticAppConversationClient()}<script>(${initializeCommandCenter.toString()})(${config},${JSON.stringify(EC2_PRIORITIES)},${JSON.stringify(EC2_LIFECYCLES)},${validateEc2PriorityReview.toString()},${runEc2PriorityReview.toString()},${serializeViews(views)},${serializeUrlState()},{ownerMessages:(${ownerMessages.toString()}),reviewNotices:(${reviewNotices.toString()})},${normalizeOwnerEmail.toString()},${ownerEmailSuggestions.toString()});</script></body></html>`;
 }
 
 /** Serialized into the browser: everything below runs client-side only. */
-export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null) {
+export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateReview, runReview, VIEW_MODULES = [], URL_STATE = null, NOTICE_LIB = null, normalizeEmail, suggestEmails) {
   const { basePath, appPath, configuration } = boot;
   const route = (path) => (basePath === "/" ? "" : basePath) + path;
   const $ = (id) => document.getElementById(id);
@@ -314,6 +347,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     node.append(...children);
     return node;
   }
+  function symbol(name) {
+    return svg("svg", { class: "symbol", "aria-hidden": "true" }, svg("use", { href: "#symbol-" + name }));
+  }
   async function readJson(response, fallback) {
     // Provided by the shared conversation client.
     // eslint-disable-next-line no-undef
@@ -358,8 +394,10 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     renderAgents();
   }
   function renderAgents() {
-    $("agents").replaceChildren(...["Inventory agent", "Waste agent", "Labeling agent", "Priority agent"].map((name) =>
-      h("span", { class: "agent-chip", "data-busy": state.busy.has(name) || null }, h("span", { class: "dot", "aria-hidden": "true" }), name)));
+    const busy = state.busy.size;
+    $("agents").replaceChildren(h("span", { class: "agent-chip", "data-busy": busy || null,
+      title: busy ? [...state.busy].join(", ") : "Inventory, waste, labeling and priority agents" },
+      h("span", { class: "dot", "aria-hidden": "true" }), busy ? busy + " working" : "4 agents idle"));
   }
 
   // ---------- Data model ----------
@@ -376,7 +414,6 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       findings.set(key, [...(findings.get(key) || []), finding]);
     }
 
-    const emailOf = (value) => { const email = ownerEmailOf(value); return email && emailAllowed(email) ? email : null; };
     // A mail-alias tag (EC2_OWNER_ALIAS_TAG_KEYS): "jdoe" means jdoe@<first allowed domain>.
     const aliasKeys = (data.ownerAliasTagKeys || []).map((key) => key.toLowerCase().replace(/[^a-z0-9]/g, ""));
     const aliasEmail = (tags) => {
@@ -406,7 +443,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const resources = [
       ...data.instances.filter((row) => row.state !== "terminated").map((row) => common(row, "ec2-instance", row.instanceId, {
         ownerExclusion: row.ownerExclusion, state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
-        launchTime: row.launchTime, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
+        launchTime: row.launchTime, retrievedAt: row.retrievedAt, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
         monthly: row.state === "running" && Number.isFinite(row.pricing?.hourlyUsd) ? row.pricing.hourlyUsd * 730 : row.state === "running" ? null : 0, priced: Number.isFinite(row.pricing?.hourlyUsd) })),
       ...data.volumes.map((row) => common(row, "ebs-volume", row.volumeId, { state: row.state, sizeGiB: row.sizeGiB, volumeType: row.volumeType, createdAt: row.createdAt, monthly: row.findings?.[0]?.monthlyUsd ?? null })),
       ...data.addresses.filter((row) => !row.associated).map((row) => common(row, "elastic-ip", row.allocationId, { name: row.publicIp, state: "unassociated", monthly: 3.6 })),
@@ -417,14 +454,19 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     state.proposals = new Map(data.proposals.map((proposal) => [proposal.id, proposal]));
   }
 
-  function ownerEmailOf(value) {
-    const email = typeof value === "string" ? value.trim().toLowerCase() : "";
-    return email.length <= 254 && /^[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email) && !email.includes("..") ? email : null;
+  function emailOf(value) {
+    return normalizeEmail(value, configuration.ownerEmailDomains || []);
   }
-  function emailAllowed(email) {
-    const domains = configuration.ownerEmailDomains || [];
-    return !domains.length || domains.includes(email.slice(email.indexOf("@") + 1));
+  function ownerEmails(rows, presets) {
+    return suggestEmails(rows, presets, emailOf, Boolean(state.data.labelTagKeys));
   }
+  function refreshOwnerEmails() {
+    const emails = ownerEmails(state.resources, state.data.teamOwners || []);
+    $("owner-email-options").replaceChildren(...emails.map((value) => h("option", { value })));
+  }
+  dataListeners.push(refreshOwnerEmails);
+  labelListeners.push(refreshOwnerEmails);
+
   function emailError(email) {
     const domains = configuration.ownerEmailDomains || [];
     return "Enter a valid email address" + (domains.length ? " at " + domains.join(" or ") : "") + ".";
@@ -628,7 +670,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const name = resource.name || resource.resourceId;
     const saved = resource.ownerEmailSource === "label" ? resource.ownerEmail : "";
     const draft = emailDrafts.get(resource.key);
-    const input = h("input", { type: "email", maxlength: 254, autocomplete: "off", spellcheck: "false",
+    const input = h("input", { type: "email", list: "owner-email-options", maxlength: 254, autocomplete: "off", spellcheck: "false",
       "aria-label": "Owner email for " + name, value: draft?.value ?? saved,
       placeholder: resource.ownerEmail && !saved ? resource.ownerEmail : "Add owner email" });
     input.dataset.editKey = resource.key + ":email";
@@ -652,8 +694,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       event.preventDefault();
       const change = emailDrafts.get(resource.key);
       if (!change || save.disabled || input.value !== change.value) return;
-      const email = ownerEmailOf(input.value);
-      if (input.value.trim() && (!email || !emailAllowed(email))) {
+      const email = emailOf(input.value);
+      if (input.value.trim() && !email) {
         input.setAttribute("aria-invalid", "true"); status.textContent = emailError(); input.focus(); return;
       }
       input.readOnly = save.disabled = true; status.textContent = "Saving…";
@@ -812,8 +854,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (!data) { $("scan").textContent = "Connecting…"; return; }
     const ready = data.scopes.filter((scope) => ["ready", "stale"].includes(scope.status)).length;
     const time = data.completedAt ? new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(data.completedAt)) : null;
-    $("scan").replaceChildren(data.scanning ? h("span", { class: "pulse", "aria-hidden": "true" }) : "", data.scanning ? "Scanning " + ready + "/" + data.scopes.length + " account regions" : time ? "Scanned at " + time : "Waiting for first scan", " ",
-      h("button", { type: "button", class: "ghost small", disabled: data.scanning || null, onclick: () => load(true) }, "Rescan"));
+    $("scan").replaceChildren(data.scanning ? h("span", { class: "pulse", "aria-hidden": "true" }) : "", h("span", {}, data.scanning ? "Scanning " + ready + "/" + data.scopes.length + " account regions" : time ? "Scanned at " + time : "Waiting for first scan"),
+      h("button", { type: "button", class: "ghost small", disabled: data.scanning || null, onclick: () => load(true), "aria-label": "Rescan" }, symbol("refresh"), h("span", {}, "Rescan")));
     setAgent("Inventory agent", data.scanning);
     setAgent("Waste agent", data.scanning);
   }
@@ -846,32 +888,50 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
   }
 
+  async function copyId(value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function bindResourceIdentifier(dialogId, prefix, metadataId) {
+    const dialog = $(dialogId), id = $(prefix + "-id");
+    const button = $(prefix + "-copy-id"), status = $(prefix + "-copy-status");
+    let feedbackTimer, version = 0;
+    async function copyInstanceId() {
+      const value = id.textContent;
+      if (button.hidden || !value) return;
+      const requestVersion = ++version;
+      const copied = await copyId(value);
+      if (!dialog.open || version !== requestVersion) return;
+      if (!copied) window.getSelection()?.selectAllChildren(id);
+      const message = copied ? "Instance ID copied." : "Copy unavailable. Copy the selected ID manually.";
+      status.textContent = status.textContent === message ? message + "\u00a0" : message;
+      clearTimeout(feedbackTimer);
+      feedbackTimer = setTimeout(() => { status.textContent = ""; }, 4000);
+    }
+    if ("CommandEvent" in window) {
+      id.addEventListener("command", (event) => {
+        if (event.command === "--copy") void copyInstanceId();
+      });
+    } else {
+      button.addEventListener("click", copyInstanceId);
+    }
+    return (resource, metadata) => {
+      version += 1;
+      clearTimeout(feedbackTimer);
+      status.textContent = "";
+      id.textContent = resource.resourceId;
+      $(metadataId).textContent = metadata;
+      button.hidden = resource.type !== "ec2-instance";
+    };
+  }
+
   // ---------- Detail sheet ----------
   let detailResource;
-  let copyFeedbackTimer;
-  async function copyInstanceId() {
-    const resource = detailResource;
-    if (resource?.type !== "ec2-instance") return;
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(resource.resourceId);
-      copied = true;
-    } catch { /* Keep the ID available for manual copying if clipboard access is denied. */ }
-    if (!$("detail").open || detailResource !== resource) return;
-    if (!copied) window.getSelection()?.selectAllChildren($("detail-id"));
-    const status = $("detail-copy-status");
-    const message = copied ? "Instance ID copied." : "Copy unavailable. Copy the selected ID manually.";
-    status.textContent = status.textContent === message ? message + "\u00a0" : message;
-    clearTimeout(copyFeedbackTimer);
-    copyFeedbackTimer = setTimeout(() => { status.textContent = ""; }, 4000);
-  }
-  if ("CommandEvent" in window) {
-    $("detail-id").addEventListener("command", (event) => {
-      if (event.command === "--copy") void copyInstanceId();
-    });
-  } else {
-    $("detail-copy-id").addEventListener("click", copyInstanceId);
-  }
+  const showDetailIdentifier = bindResourceIdentifier("detail", "detail", "detail-account");
   function cpuChart(usage) {
     if (!usage?.daily?.length) return h("p", { class: "muted small", text: "No CloudWatch CPU data for the last 14 days." });
     const width = 460; const height = 140; const pad = 24; const max = Math.max(10, Math.ceil(Math.max(...usage.daily) / 10) * 10);
@@ -891,11 +951,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     detailResource = { ...resource };
     $("detail-kind").replaceChildren(h("span", { text: TYPE_LABEL[resource.type] + " · " }), accountBadge(resource.profile, { region: resource.region }));
     $("detail-title").textContent = resource.name || resource.resourceId;
-    $("detail-id").textContent = resource.resourceId;
-    $("detail-account").textContent = "account " + resource.accountId;
-    $("detail-copy-id").hidden = resource.type !== "ec2-instance";
-    clearTimeout(copyFeedbackTimer);
-    $("detail-copy-status").textContent = "";
+    showDetailIdentifier(resource, "account " + resource.accountId);
     const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
       ["Owner email", resource.ownerEmail ? resource.ownerEmail + (resource.ownerEmailSource === "label" ? "" : " (from " + resource.ownerEmailSource + ")") : "None"],
       resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
@@ -962,8 +1018,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const owner = $("label-owner").value.trim();
     if (owner !== editableOwner(resource)) item.owner = owner || null;
     const rawEmail = $("label-owner-email").value.trim();
-    const email = rawEmail ? ownerEmailOf(rawEmail) : null;
-    if (rawEmail && !(email && emailAllowed(email))) { $("label-status").textContent = emailError(); $("label-owner-email").focus(); return; }
+    const email = rawEmail ? emailOf(rawEmail) : null;
+    if (rawEmail && !email) { $("label-status").textContent = emailError(); $("label-owner-email").focus(); return; }
     if ((email || null) !== (resource.ownerEmailSource === "label" ? resource.ownerEmail : null)) item.ownerEmail = email || null;
     if (($("label-life").value || null) !== resource.lifecycle) item.lifecycle = $("label-life").value || null;
     if (resource.type === "ec2-instance" && ($("label-priority").value || null) !== resource.priority) Object.assign(item, { priority: $("label-priority").value || null, priorityRevision: resource.priorityRevision });
@@ -1058,8 +1114,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const labelOwner = state.data.labelTagKeys ? null : labels.owner;
     const owner = labelOwner || tagOwner(resource.tags);
     Object.assign(resource, { owner, ownerSource: labelOwner ? "label" : owner ? "tag" : null });
-    const derived = ownerEmailOf(resource.owner);
-    const fromOwner = derived && emailAllowed(derived) ? derived : null;
+    const fromOwner = emailOf(resource.owner);
     const labelEmail = resource.ownerSource === "label" ? fromOwner : null;
     const tagEmail = resource.ownerSource === "label" ? null : fromOwner;
     Object.assign(resource, labels.ownerEmail ? { ownerEmail: labels.ownerEmail, ownerEmailSource: "label" }
@@ -1099,8 +1154,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   });
   $("bulk-email-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const email = ownerEmailOf($("bulk-email").value);
-    if (!email || !emailAllowed(email)) { toast(emailError()); $("bulk-email").focus(); return; }
+    const email = emailOf($("bulk-email").value);
+    if (!email) { toast(emailError()); $("bulk-email").focus(); return; }
     const selected = [...state.selected].map((key) => state.byKey.get(key)).filter(Boolean);
     const items = selected.filter((resource) => !resource.ownerExclusion && canEditResource(resource)).map((resource) => ({ ...itemFor(resource), ownerEmail: email }));
     if (items.length < selected.length) toast((selected.length - items.length) + " excluded or read-only resources skipped.");
@@ -1245,6 +1300,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
 
   // ---------- Instance power ----------
   let power;
+  const showPowerIdentifier = bindResourceIdentifier("power-dialog", "power", "power-sub");
   function check(level, text) { return h("li", {}, h("span", { class: "ck", "data-level": level, "aria-hidden": "true", text: { ok: "✓", warn: "!", block: "×", info: "i" }[level] }), h("span", { text })); }
   async function openPower(resource, action) {
     power?.controller.abort();
@@ -1252,7 +1308,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     power = { resource, action, controller, approval: null, working: false };
     const verb = action === "stop" ? "Stop" : "Start";
     $("power-title").textContent = verb + " " + (resource.name || resource.resourceId);
-    $("power-sub").textContent = resource.resourceId + " · " + accountLabel.get(resource.profile) + " · " + resource.region;
+    showPowerIdentifier(resource, accountLabel.get(resource.profile) + " · " + resource.region);
     $("power-submit").textContent = verb + " instance";
     $("power-submit").className = action === "stop" ? "danger" : "primary";
     $("power-submit").disabled = true;
@@ -1310,7 +1366,12 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         await new Promise((resolve) => setTimeout(resolve, 5000));
         try {
           live = await post("/api/power-request", { kind: "status", profile: resource.profile, accountId: resource.accountId, region: resource.region, instanceId: resource.resourceId }, "Live status is unavailable.");
-          if (resource.state !== live.state) { resource.state = live.state; refreshLabels(); }
+          if (resource.state !== live.state) {
+            resource.state = live.state;
+            resource.retrievedAt = live.retrievedAt;
+            resource.stoppedAt = live.stoppedAt;
+            refreshLabels();
+          }
           $("power-status").textContent = "Live state: " + live.state + ".";
           if (live.state === result.targetState) break;
         } catch (error) { $("power-status").textContent = error.message; }
@@ -1403,7 +1464,35 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   const nav = $("dashboard-nav");
   const destinations = [...nav.querySelectorAll("a[data-view]")];
   const toggleNav = $("dashboard-nav-toggle");
+  const collapse = $("nav-collapse"), mobileNav = $("mobile-navigation");
+  const narrow = matchMedia("(max-width: 1050px)");
+  let sidebarPreference;
+  try { sidebarPreference = localStorage.getItem("ec2.sidebar"); } catch { /* Use the layout default. */ }
+  function syncSidebar() {
+    const compact = sidebarPreference ? sidebarPreference === "compact" :
+      activeView === "workspace" && $("workspace-layout").value === "board";
+    if (collapse.title && document.body.classList.contains("rail") === compact) return;
+    document.body.classList.toggle("rail", compact);
+    collapse.setAttribute("aria-expanded", String(!compact));
+    collapse.title = compact ? "Expand sidebar" : "Collapse sidebar";
+    collapse.setAttribute("aria-label", collapse.title);
+    collapse.replaceChildren(symbol(compact ? "left_panel_open" : "left_panel_close"));
+    for (const link of destinations) link.title = compact ? link.querySelector(".nav-label").textContent : "";
+  }
+  collapse.onclick = () => {
+    sidebarPreference = document.body.classList.contains("rail") ? "expanded" : "compact";
+    try { localStorage.setItem("ec2.sidebar", sidebarPreference); } catch { /* Keep the choice for this page. */ }
+    syncSidebar();
+  };
+  function positionNavigation() {
+    if (!narrow.matches && mobileNav.open) mobileNav.close();
+    (narrow.matches ? mobileNav : nav).append($("dashboard-nav-links"));
+    syncSidebar();
+  }
+  narrow.addEventListener("change", positionNavigation);
+  positionNavigation();
   function syncNavigation() {
+    syncSidebar();
     const scope = $("workspace-scope").value;
     const layout = $("workspace-layout").value;
     const isShutdownBoard = activeView === "workspace" && scope === "non-essential" && layout === "board";
@@ -1450,19 +1539,15 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     showView("workspace", { focus: true });
     if (!changingView) commitUrl("push");
   }
-  toggleNav.addEventListener("click", () => {
-    toggleNav.setAttribute("aria-expanded", String(toggleNav.getAttribute("aria-expanded") !== "true"));
-  });
-  nav.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !toggleNav.getClientRects().length || toggleNav.getAttribute("aria-expanded") !== "true") return;
-    event.preventDefault();
-    toggleNav.setAttribute("aria-expanded", "false");
-    toggleNav.focus();
-  });
+  toggleNav.onclick = () => {
+    mobileNav.showModal();
+    toggleNav.setAttribute("aria-expanded", "true");
+  };
+  mobileNav.onclose = () => toggleNav.setAttribute("aria-expanded", "false");
   for (const link of destinations) link.addEventListener("click", (event) => {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !URL_STATE) return;
     event.preventDefault();
-    toggleNav.setAttribute("aria-expanded", "false");
+    if (mobileNav.open) mobileNav.close();
     if (link.dataset.scope) {
       if (link.getAttribute("aria-current") === "page") showView("workspace", { focus: true });
       else openResourceScope(link.dataset.scope, link.dataset.workspaceLayout);
@@ -1482,15 +1567,33 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const entry = { root, show: [] };
     views.set(module.id, entry);
     const ctx = {
-      root, boot, lib: module.lib, route, h, svg, money, getJson, postJson,
+      root, boot, lib: module.lib, route, h, svg, symbol, copyId, money, getJson, postJson,
       data: () => state.data, resources: () => state.resources,
       onData: (listener) => { dataListeners.push(listener); }, onShow: (listener) => { entry.show.push(listener); },
       openResourceScope,
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
-      canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
+      canEditResource, labelReadOnlyReason, ownerEmailEditor, ownerEmails, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
+      hasEmailDraft: (key) => emailDrafts.has(key),
+      saveTeam: async (row, team, ownerEmail) => {
+        const current = state.byKey.get(row.key);
+        if (!current || !canEditResource(current) || current.ownerExclusion || current.labelRevision !== row.labelRevision ||
+            !state.data.teamProfiles?.includes(current.profile)) return "Resource or permissions changed. Reload and try again.";
+        if (emailDrafts.has(row.key)) return "Save or discard your pending email edit first.";
+        const item = { ...itemFor(row), team };
+        if (ownerEmail) {
+          if (!emailOf(ownerEmail)) return emailError();
+          item.ownerEmail = ownerEmail;
+        }
+        const [result] = await saveLabels([item]);
+        if (result.error) return result.error;
+        refreshLabels();
+        if (!result.labelTags?.some((tag) => tag.key === "Team" && tag.value === team) ||
+            (ownerEmail && result.labels?.ownerEmail !== ownerEmail)) return "Save could not be verified. Reload to check the tags.";
+        return null;
+      },
       savePriorities: async (changes) => {
         const items = changes.map(({ row, priority }) => ({ ...itemFor(row), priority, priorityRevision: row.priorityRevision }));
         const results = await saveLabels(items);
@@ -1498,6 +1601,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         return results;
       },
       canEditLabels: () => Boolean(state.data?.canEditLabels), canManagePower: () => Boolean(state.data?.canManagePower),
+      canPower,
+      reviewStop: (key) => {
+        const resource = state.byKey.get(key);
+        if (resource?.state === "running" && canPower(resource)) void openPower(resource, "stop");
+      },
       canNotifyOwners: () => Boolean(state.data?.canNotifyOwners), canKeepOnline: () => Boolean(state.data?.canKeepOnline),
       link: () => linkParams, onLink: (listener) => { linkListeners.push(listener); },
       bindQuery: (fields, apply) => { entry.query = { root, fields, apply }; },
@@ -1704,6 +1812,27 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     document.body.classList.add("embedded");
     $("dashboard-status").hidden = false;
     $("dashboard-status").append($("scan"), $("agents"));
+    const ask = $("ask-aws");
+    // Keep toasts clear of the entire header, including wrapped actions at high zoom.
+    new ResizeObserver(([entry]) => {
+      document.body.style.setProperty("--header-height", entry.target.offsetHeight + "px");
+    }).observe(document.querySelector(".top"));
+    const send = (action, extra = {}) => window.parent.postMessage({
+      type: "caipe.agenticApp.assistant." + action + ".v1", version: "1.0", appId: "ec2", ...extra,
+    }, location.origin);
+    ask.onclick = () => send(ask.getAttribute("aria-expanded") === "true" ? "close" : "open");
+    addEventListener("message", ({ source, origin, data }) => {
+      if (source !== window.parent || origin !== location.origin || data?.appId !== "ec2" || data.version !== "1.0") return;
+      if (data.type === "caipe.agenticApp.assistant.state.v1") ask.setAttribute("aria-expanded", String(data.open === true));
+      if (data.type !== "caipe.agenticApp.bridge.capabilities.v1") return;
+      const ready = data.capabilities?.frameLauncher === true && data.capabilities.assistant === true;
+      ask.hidden = !ready;
+      document.body.classList.toggle("header-assistant", ready);
+      $("dashboard-status").hidden = ready;
+      if (ready) $("notify-webex").before($("agents"), $("scan"));
+      else $("dashboard-status").append($("scan"), $("agents"));
+      if (ready) send("launcher", { ready });
+    });
   }
   renderAgents(); renderFeed(); renderScan();
   // Older links keep working (see url-state.mjs): #view=, #q=, ?tab=, ?instanceId= and ?search=.
@@ -1718,9 +1847,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
 
 const STYLES = `
 :root{color-scheme:light dark;
---bg:light-dark(hsl(220 18% 96%),hsl(230 25% 5%));--surface:light-dark(#fff,hsl(230 25% 8%));--text:light-dark(hsl(224 71% 4%),hsl(210 40% 98%));
---muted:light-dark(hsl(220 12% 39%),hsl(215 20% 68%));--line:light-dark(hsl(220 13% 87%),hsl(230 20% 17%));--track:light-dark(hsl(220 14% 94%),hsl(230 20% 12%));
---accent:light-dark(hsl(173 80% 30%),hsl(173 70% 45%));
+--bg:light-dark(hsl(220 18% 96%),#0b1017);--surface:light-dark(#fff,#121923);--text:light-dark(hsl(224 71% 4%),hsl(210 40% 98%));
+--muted:light-dark(hsl(220 12% 39%),hsl(215 20% 68%));--line:light-dark(hsl(220 13% 87%),#273243);--track:light-dark(hsl(220 14% 94%),hsl(230 20% 12%));
+--accent:light-dark(hsl(173 80% 30%),#60ddca);
 --raised:color-mix(in oklab,var(--surface) 94%,var(--text));--raised-2:color-mix(in oklab,var(--surface) 88%,var(--text));--line-2:color-mix(in oklab,var(--line) 70%,var(--text));
 --faint:color-mix(in oklab,var(--muted) 80%,var(--surface));--accent-ink:color-mix(in oklab,var(--accent) 70%,var(--text));--accent-wash:color-mix(in oklab,var(--accent) 13%,var(--surface));
 --c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c0:light-dark(#b7bfcc,#4b5468);
@@ -1745,7 +1874,8 @@ a{color:var(--accent-ink)}svg.i{width:16px;height:16px;flex:none;fill:none;strok
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .wrap{max-width:1360px;margin-inline:auto;padding-inline:clamp(14px,3vw,36px)}
 .top{position:sticky;top:0;z-index:5;border-bottom:1px solid var(--line);background:color-mix(in oklab,var(--bg) 85%,transparent);backdrop-filter:blur(10px)}
-.top-inner{min-height:56px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}.wordmark{display:flex;align-items:center;gap:10px;font-weight:700}
+svg.symbol{width:18px;height:18px;flex:none;fill:currentColor;pointer-events:none}
+.top-inner{max-width:1720px;padding-inline:16px;min-height:56px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}.wordmark{display:flex;align-items:center;gap:10px;font-weight:700}
 .mark{display:grid;place-items:center;width:30px;height:30px;color:var(--accent-ink);background:var(--accent-wash);border:1px solid color-mix(in oklab,var(--accent) 40%,var(--line));border-radius:9px}
 .agents{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}.agent-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:3px 9px;border:1px solid var(--line);border-radius:99px;background:var(--surface)}
 .agent-chip .dot{width:7px;height:7px;border-radius:50%;background:var(--good)}.agent-chip[data-busy]{color:var(--accent-ink);border-color:var(--accent)}.agent-chip[data-busy] .dot{background:var(--accent);animation:pulse 1s ease-in-out infinite}
@@ -1756,27 +1886,40 @@ a{color:var(--accent-ink)}svg.i{width:16px;height:16px;flex:none;fill:none;strok
 .dashboard-nav .nav-group+.nav-group{border-top:1px solid var(--line);margin-top:13px;padding-top:12px}
 .nav-group p{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:0 12px 6px}
 .nav-group ul{display:grid;gap:2px}
-.nav-group a{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:33px;padding:5px 10px;border-radius:7px;border-inline-start:2px solid transparent;color:var(--text);font-size:13px;text-decoration:none}
+.nav-group a{display:flex;align-items:center;justify-content:flex-start;gap:10px;min-height:38px;padding:5px 10px;border-radius:7px;border-inline-start:2px solid transparent;color:var(--text);font-size:13px;text-decoration:none}
 .nav-group a:hover{background:var(--raised)}
 .nav-group a[aria-current=page]{font-weight:700;border-inline-start-color:var(--accent);background:var(--accent-wash);color:var(--accent-ink)}
 .dashboard-main{min-width:0;padding-inline:clamp(14px,2.2vw,32px)}
 .dashboard-main [data-view-panel]:focus{outline:none}
+.nav-group .symbol{order:-1;color:var(--muted)}
+.nav-group a:is(:hover,[aria-current]) .symbol{color:var(--accent-ink)}
+.nav-group .tabcount{margin-inline-start:auto}
+#nav-collapse,#dashboard-nav-toggle{padding:8px}
+#ask-aws{color:var(--accent-ink);border-color:color-mix(in oklab,var(--accent) 30%,var(--line));background:var(--accent-wash);font-size:13px}
+#ask-aws:hover,#ask-aws[aria-expanded=true]{border-color:var(--accent)}
+#scan button{border-color:var(--line);min-height:32px}
+#mobile-navigation{margin:0;width:min(300px,90vw);border-radius:0 16px 16px 0}
+#mobile-navigation #dashboard-nav-links{overflow:auto;padding:14px}
+#mobile-navigation a{min-height:44px}
+@media(width > 1050px){
+  .dashboard-nav{height:calc(100dvh - 57px - var(--assistant-space))}
+  .rail .dashboard-layout{grid-template-columns:64px minmax(0,1fr)}
+  .rail .dashboard-nav{padding-inline:10px}
+  .rail .nav-group :is(p,.nav-label,.tabcount){position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .rail .nav-group a{justify-content:center;padding:0;border:0}
+  .rail .nav-group .symbol{width:21px;height:21px}
+}
 @media(max-width:1050px){
   .dashboard-layout{display:block}
-  .dashboard-nav{position:static;max-height:none;overflow:visible;padding:0;border:0;border-bottom:1px solid var(--line)}
-  #dashboard-nav-toggle{display:flex;justify-content:flex-start;gap:12px;width:100%;min-height:48px;border:0;border-radius:0;padding:9px 16px;background:var(--surface);text-align:start;white-space:normal}
-  #dashboard-nav-toggle span{color:var(--muted);font-size:12px}
-  #dashboard-nav-toggle strong{color:var(--accent-ink)}
-  #dashboard-nav-toggle::after{content:"";inline-size:7px;block-size:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin-inline-start:auto;margin-inline-end:2px}
-  #dashboard-nav-toggle[aria-expanded=true]::after{transform:rotate(225deg)}
-  #dashboard-nav-toggle[aria-expanded=false]+div{display:none}
-  #dashboard-nav-links{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:12px;padding:10px 12px 14px}
-  .dashboard-nav .nav-group+.nav-group{border:0;margin-top:0;padding-top:0}
-  .nav-group a{min-height:38px}
+  .dashboard-nav{position:static;max-height:none;overflow:visible;padding:0;border:0}
+  #dashboard-nav-toggle{display:inline-flex}
+  #nav-collapse{display:none}
 }
-@media(max-width:550px){
-  #dashboard-nav-links{grid-template-columns:1fr 1fr;gap:12px}
-  .nav-group:first-child{grid-row:span 2}
+@media(max-width:640px){
+  .top-inner{padding-inline:8px;font-size:13px}
+  .top-inner .mark,.top-inner #scan span,.top-inner #notify-webex .i{display:none}
+  .top-inner #scan button,#ask-aws{padding:7px}
+  .top-inner #notify-webex{font-size:11px}
 }
 .tabcount{min-inline-size:1.5em;padding:0 6px;border-radius:999px;background:var(--accent-wash);color:var(--text);font-size:.75rem;font-variant-numeric:tabular-nums;text-align:center}
 .viewpanel{padding-block:18px 48px}
@@ -1871,11 +2014,11 @@ dialog{border:1px solid var(--line-2);border-radius:16px;background:var(--surfac
 dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/.6);backdrop-filter:blur(2px);overflow:hidden;overscroll-behavior:contain}
 .modal{width:min(1080px,calc(100% - 24px))}.modal.narrow{width:min(640px,calc(100% - 24px))}
 .d-head,.d-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:15px 20px;flex:none}.d-head{border-bottom:1px solid var(--line)}.d-head h1{font-size:20px;letter-spacing:-.02em;overflow-wrap:anywhere}.d-foot{border-top:1px solid var(--line);background:var(--raised)}
-.detail-heading{min-width:0}
-.detail-identifiers{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-block-start:4px}
-#detail-id{font-size:12px;overflow-wrap:anywhere;user-select:text}
-#detail-copy-id{font-size:12px;padding:4px 8px;min-block-size:28px}
-#detail-copy-status:not(:empty){margin-block-start:6px}
+.resource-heading{min-width:0}
+.resource-identifiers{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-block-start:4px}
+.resource-id{font-size:12px;overflow-wrap:anywhere;user-select:text}
+.resource-id-copy{font-size:12px;padding:4px 8px;min-block-size:28px}
+.resource-copy-status:not(:empty){margin-block-start:6px}
 .d-body{padding:16px 20px;display:grid;gap:14px;overflow:auto;overscroll-behavior:contain;align-content:start}
 .sheet{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(540px,100%);border-radius:16px 0 0 16px;border-right:0}.sheet .d-body{flex:1}
 dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh - var(--assistant-space));max-width:100%;max-inline-size:100%}
@@ -1892,7 +2035,8 @@ dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh
 .owner-cell{min-width:155px;gap:5px}.life{flex-wrap:wrap}select.badge.badge-select{min-height:32px}select[aria-busy=true]{opacity:.65;cursor:progress}
 @media(max-width:760px){.top{position:static}.top-inner{gap:6px;padding-block:8px}.agents{display:none}.scan{margin-inline-start:auto}.email-edit input[type=email],#label-form input{font-size:16px}}
 @media(prefers-reduced-motion:no-preference){.sheet[open]{animation:slide-in .22s ease-out}.modal[open]{animation:rise .18s ease-out}}
-@keyframes slide-in{from{translate:40px 0;opacity:.4}}@keyframes rise{from{translate:0 10px;opacity:.6}}@keyframes pulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+#mobile-navigation{--slide-offset:-40px}
+@keyframes slide-in{from{translate:var(--slide-offset,40px) 0;opacity:.4}}@keyframes rise{from{translate:0 10px;opacity:.6}}@keyframes pulse{50%{opacity:.35}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 .pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}.step{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:var(--raised);display:grid;gap:3px}
 .step b{font-size:13px;display:flex;align-items:center;gap:6px}.step span{font-size:12px;color:var(--muted)}.step .st{width:9px;height:9px;border-radius:50%;background:var(--c0)}
 .step[data-status=running]{border-color:var(--accent)}.step[data-status=running] .st{background:var(--accent);animation:pulse .8s infinite}.step[data-status=done] .st{background:var(--good)}
@@ -1912,8 +2056,16 @@ dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh
 /* The embedding shell owns the floating assistant at the lower right. */
 :root{--assistant-space:calc(80px + env(safe-area-inset-bottom,0px));scroll-padding-block:120px var(--assistant-space)}
 body:not(.embedded){--assistant-space:12px}
+body.header-assistant{--assistant-space:0px}
+.header-assistant #toasts{top:calc(var(--header-height,56px) + 12px)}
+.header-assistant #notify-webex{margin-inline-start:0}
+@media(max-width:480px){.header-assistant #ask-aws{margin-inline-start:auto}}
+.confirm-id{background:var(--raised);padding:10px;border-radius:10px}
+.confirm-id .resource-identifiers{margin:0}
+.confirm-id code{font-size:14px}
+.resource-id-copy{color:var(--accent-ink)}
 .embedded .dashboard-scroll{height:calc(100dvh - var(--assistant-space));overflow:auto;scroll-padding-block:116px 12px}
-.embedded #notify-webex{margin-inline-start:auto}
+.embedded:not(.header-assistant) #notify-webex{margin-inline-start:auto}
 #dashboard-status{block-size:var(--assistant-space);display:flex;align-items:center;gap:12px;padding-inline:clamp(12px,3vw,36px) 164px;border-block-start:1px solid var(--line);background:var(--surface);overflow:auto}
 #dashboard-status .scan{margin:0;flex-wrap:wrap}#dashboard-status .agents{margin:0}
 dialog:not(.sheet){max-height:calc(100dvh - var(--assistant-space) - 12px);inset-block:0 var(--assistant-space);margin-block:auto;overflow:auto}
