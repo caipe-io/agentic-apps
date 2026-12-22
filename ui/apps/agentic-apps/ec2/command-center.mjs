@@ -57,6 +57,13 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   const config = JSON.stringify({ basePath, appPath, compact, configuration }).replaceAll("<", "\\u003c");
   const lifecycleOptions = Object.entries(EC2_LIFECYCLES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
   const priorityOptions = Object.entries(EC2_PRIORITIES).map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
+  const resourceIdentifier = (prefix, metadataId) => `
+    <div class="resource-identifiers">
+      <code class="resource-id" id="${prefix}-id"></code>
+      <button type="button" class="ghost resource-id-copy" id="${prefix}-copy-id" command="--copy" commandfor="${prefix}-id" hidden>Copy instance ID</button>
+      <span class="meta" id="${metadataId}"></span>
+    </div>
+    <p class="small resource-copy-status" id="${prefix}-copy-status" role="status"></p>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>AWS Resource Dashboard</title><style>${STYLES}${viewStyles}</style></head><body${compact ? ' class="compact"' : ""} data-view="workspace">
 <div class="dashboard-scroll">
 <header class="top"><div class="wrap top-inner">
@@ -201,7 +208,7 @@ ${renderMicrofrontendClient("ec2")}
   <div class="d-foot"><p class="small muted" id="approval-count" role="status"></p><button class="primary" type="button" id="apply" disabled>Save labels</button></div>
 </dialog>
 <dialog class="modal narrow" id="power-dialog" aria-labelledby="power-title">
-  <div class="d-head"><div><h1 id="power-title"></h1><p class="small muted" id="power-sub"></p></div></div>
+  <div class="d-head"><div class="resource-heading"><h1 id="power-title"></h1>${resourceIdentifier("power", "power-sub")}</div></div>
   <form class="d-body" id="power-form">
     <div class="target" id="power-target"></div>
     <ul class="checks" id="power-checks"></ul>
@@ -232,13 +239,8 @@ ${renderMicrofrontendClient("ec2")}
     <div class="actions"><button type="button" id="notify-cancel">Cancel</button><button type="button" class="primary" id="notify-go" hidden>Send</button></div></div>
 </dialog>
 <dialog class="sheet" id="detail" aria-labelledby="detail-title" closedby="any">
-  <div class="d-head"><div class="detail-heading"><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1>
-    <div class="detail-identifiers">
-      <code id="detail-id"></code>
-      <button type="button" class="ghost" id="detail-copy-id" command="--copy" commandfor="detail-id" hidden>Copy instance ID</button>
-      <span class="meta" id="detail-account"></span>
-    </div>
-    <p class="small" id="detail-copy-status" role="status"></p></div>
+  <div class="d-head"><div class="resource-heading"><p class="small muted" id="detail-kind"></p><h1 id="detail-title"></h1>
+    ${resourceIdentifier("detail", "detail-account")}</div>
     <form method="dialog"><button type="submit" autofocus>Close</button></form></div>
   <div class="d-body">
   <form id="label-form">
@@ -406,7 +408,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const resources = [
       ...data.instances.filter((row) => row.state !== "terminated").map((row) => common(row, "ec2-instance", row.instanceId, {
         ownerExclusion: row.ownerExclusion, state: row.state, instanceType: row.instanceType, vcpu: row.vcpu, memoryGiB: row.memoryGiB, gpu: row.gpu, platform: row.platform, osVersion: row.osVersion,
-        launchTime: row.launchTime, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
+        launchTime: row.launchTime, retrievedAt: row.retrievedAt, stoppedAt: row.stoppedAt, usage: row.usage, priority: row.workloadPriority?.value || null, priorityRevision: row.workloadPriority?.revision || null,
         monthly: row.state === "running" && Number.isFinite(row.pricing?.hourlyUsd) ? row.pricing.hourlyUsd * 730 : row.state === "running" ? null : 0, priced: Number.isFinite(row.pricing?.hourlyUsd) })),
       ...data.volumes.map((row) => common(row, "ebs-volume", row.volumeId, { state: row.state, sizeGiB: row.sizeGiB, volumeType: row.volumeType, createdAt: row.createdAt, monthly: row.findings?.[0]?.monthlyUsd ?? null })),
       ...data.addresses.filter((row) => !row.associated).map((row) => common(row, "elastic-ip", row.allocationId, { name: row.publicIp, state: "unassociated", monthly: 3.6 })),
@@ -846,32 +848,46 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     }
   }
 
+  function bindResourceIdentifier(dialogId, prefix, metadataId) {
+    const dialog = $(dialogId), id = $(prefix + "-id");
+    const button = $(prefix + "-copy-id"), status = $(prefix + "-copy-status");
+    let feedbackTimer, version = 0;
+    async function copyInstanceId() {
+      const value = id.textContent;
+      if (button.hidden || !value) return;
+      const requestVersion = ++version;
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      } catch { /* Keep the ID available for manual copying if clipboard access is denied. */ }
+      if (!dialog.open || version !== requestVersion) return;
+      if (!copied) window.getSelection()?.selectAllChildren(id);
+      const message = copied ? "Instance ID copied." : "Copy unavailable. Copy the selected ID manually.";
+      status.textContent = status.textContent === message ? message + "\u00a0" : message;
+      clearTimeout(feedbackTimer);
+      feedbackTimer = setTimeout(() => { status.textContent = ""; }, 4000);
+    }
+    if ("CommandEvent" in window) {
+      id.addEventListener("command", (event) => {
+        if (event.command === "--copy") void copyInstanceId();
+      });
+    } else {
+      button.addEventListener("click", copyInstanceId);
+    }
+    return (resource, metadata) => {
+      version += 1;
+      clearTimeout(feedbackTimer);
+      status.textContent = "";
+      id.textContent = resource.resourceId;
+      $(metadataId).textContent = metadata;
+      button.hidden = resource.type !== "ec2-instance";
+    };
+  }
+
   // ---------- Detail sheet ----------
   let detailResource;
-  let copyFeedbackTimer;
-  async function copyInstanceId() {
-    const resource = detailResource;
-    if (resource?.type !== "ec2-instance") return;
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(resource.resourceId);
-      copied = true;
-    } catch { /* Keep the ID available for manual copying if clipboard access is denied. */ }
-    if (!$("detail").open || detailResource !== resource) return;
-    if (!copied) window.getSelection()?.selectAllChildren($("detail-id"));
-    const status = $("detail-copy-status");
-    const message = copied ? "Instance ID copied." : "Copy unavailable. Copy the selected ID manually.";
-    status.textContent = status.textContent === message ? message + "\u00a0" : message;
-    clearTimeout(copyFeedbackTimer);
-    copyFeedbackTimer = setTimeout(() => { status.textContent = ""; }, 4000);
-  }
-  if ("CommandEvent" in window) {
-    $("detail-id").addEventListener("command", (event) => {
-      if (event.command === "--copy") void copyInstanceId();
-    });
-  } else {
-    $("detail-copy-id").addEventListener("click", copyInstanceId);
-  }
+  const showDetailIdentifier = bindResourceIdentifier("detail", "detail", "detail-account");
   function cpuChart(usage) {
     if (!usage?.daily?.length) return h("p", { class: "muted small", text: "No CloudWatch CPU data for the last 14 days." });
     const width = 460; const height = 140; const pad = 24; const max = Math.max(10, Math.ceil(Math.max(...usage.daily) / 10) * 10);
@@ -891,11 +907,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     detailResource = { ...resource };
     $("detail-kind").replaceChildren(h("span", { text: TYPE_LABEL[resource.type] + " · " }), accountBadge(resource.profile, { region: resource.region }));
     $("detail-title").textContent = resource.name || resource.resourceId;
-    $("detail-id").textContent = resource.resourceId;
-    $("detail-account").textContent = "account " + resource.accountId;
-    $("detail-copy-id").hidden = resource.type !== "ec2-instance";
-    clearTimeout(copyFeedbackTimer);
-    $("detail-copy-status").textContent = "";
+    showDetailIdentifier(resource, "account " + resource.accountId);
     const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
       ["Owner email", resource.ownerEmail ? resource.ownerEmail + (resource.ownerEmailSource === "label" ? "" : " (from " + resource.ownerEmailSource + ")") : "None"],
       resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
@@ -1245,6 +1257,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
 
   // ---------- Instance power ----------
   let power;
+  const showPowerIdentifier = bindResourceIdentifier("power-dialog", "power", "power-sub");
   function check(level, text) { return h("li", {}, h("span", { class: "ck", "data-level": level, "aria-hidden": "true", text: { ok: "✓", warn: "!", block: "×", info: "i" }[level] }), h("span", { text })); }
   async function openPower(resource, action) {
     power?.controller.abort();
@@ -1252,7 +1265,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     power = { resource, action, controller, approval: null, working: false };
     const verb = action === "stop" ? "Stop" : "Start";
     $("power-title").textContent = verb + " " + (resource.name || resource.resourceId);
-    $("power-sub").textContent = resource.resourceId + " · " + accountLabel.get(resource.profile) + " · " + resource.region;
+    showPowerIdentifier(resource, accountLabel.get(resource.profile) + " · " + resource.region);
     $("power-submit").textContent = verb + " instance";
     $("power-submit").className = action === "stop" ? "danger" : "primary";
     $("power-submit").disabled = true;
@@ -1310,7 +1323,12 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         await new Promise((resolve) => setTimeout(resolve, 5000));
         try {
           live = await post("/api/power-request", { kind: "status", profile: resource.profile, accountId: resource.accountId, region: resource.region, instanceId: resource.resourceId }, "Live status is unavailable.");
-          if (resource.state !== live.state) { resource.state = live.state; refreshLabels(); }
+          if (resource.state !== live.state) {
+            resource.state = live.state;
+            resource.retrievedAt = live.retrievedAt;
+            resource.stoppedAt = live.stoppedAt;
+            refreshLabels();
+          }
           $("power-status").textContent = "Live state: " + live.state + ".";
           if (live.state === result.targetState) break;
         } catch (error) { $("power-status").textContent = error.message; }
@@ -1491,6 +1509,24 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       toast, activity, refresh: () => load(false),
       canEditResource, labelReadOnlyReason, ownerEmailEditor, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
+      hasEmailDraft: (key) => emailDrafts.has(key),
+      saveTeam: async (row, team, ownerEmail) => {
+        const current = state.byKey.get(row.key);
+        if (!current || !canEditResource(current) || current.ownerExclusion || current.labelRevision !== row.labelRevision ||
+            !state.data.teamProfiles?.includes(current.profile)) return "Resource or permissions changed. Reload and try again.";
+        if (emailDrafts.has(row.key)) return "Save or discard your pending email edit first.";
+        const item = { ...itemFor(row), team };
+        if (ownerEmail) {
+          if (!ownerEmailOf(ownerEmail) || !emailAllowed(ownerEmail)) return emailError();
+          item.ownerEmail = ownerEmail;
+        }
+        const [result] = await saveLabels([item]);
+        if (result.error) return result.error;
+        refreshLabels();
+        if (!result.labelTags?.some((tag) => tag.key === "Team" && tag.value === team) ||
+            (ownerEmail && result.labels?.ownerEmail !== ownerEmail)) return "Save could not be verified. Reload to check the tags.";
+        return null;
+      },
       savePriorities: async (changes) => {
         const items = changes.map(({ row, priority }) => ({ ...itemFor(row), priority, priorityRevision: row.priorityRevision }));
         const results = await saveLabels(items);
@@ -1498,6 +1534,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         return results;
       },
       canEditLabels: () => Boolean(state.data?.canEditLabels), canManagePower: () => Boolean(state.data?.canManagePower),
+      canPower,
+      reviewStop: (key) => {
+        const resource = state.byKey.get(key);
+        if (resource?.state === "running" && canPower(resource)) void openPower(resource, "stop");
+      },
       canNotifyOwners: () => Boolean(state.data?.canNotifyOwners), canKeepOnline: () => Boolean(state.data?.canKeepOnline),
       link: () => linkParams, onLink: (listener) => { linkListeners.push(listener); },
       bindQuery: (fields, apply) => { entry.query = { root, fields, apply }; },
@@ -1871,11 +1912,11 @@ dialog{border:1px solid var(--line-2);border-radius:16px;background:var(--surfac
 dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/.6);backdrop-filter:blur(2px);overflow:hidden;overscroll-behavior:contain}
 .modal{width:min(1080px,calc(100% - 24px))}.modal.narrow{width:min(640px,calc(100% - 24px))}
 .d-head,.d-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:15px 20px;flex:none}.d-head{border-bottom:1px solid var(--line)}.d-head h1{font-size:20px;letter-spacing:-.02em;overflow-wrap:anywhere}.d-foot{border-top:1px solid var(--line);background:var(--raised)}
-.detail-heading{min-width:0}
-.detail-identifiers{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-block-start:4px}
-#detail-id{font-size:12px;overflow-wrap:anywhere;user-select:text}
-#detail-copy-id{font-size:12px;padding:4px 8px;min-block-size:28px}
-#detail-copy-status:not(:empty){margin-block-start:6px}
+.resource-heading{min-width:0}
+.resource-identifiers{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-block-start:4px}
+.resource-id{font-size:12px;overflow-wrap:anywhere;user-select:text}
+.resource-id-copy{font-size:12px;padding:4px 8px;min-block-size:28px}
+.resource-copy-status:not(:empty){margin-block-start:6px}
 .d-body{padding:16px 20px;display:grid;gap:14px;overflow:auto;overscroll-behavior:contain;align-content:start}
 .sheet{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(540px,100%);border-radius:16px 0 0 16px;border-right:0}.sheet .d-body{flex:1}
 dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh - var(--assistant-space));max-width:100%;max-inline-size:100%}

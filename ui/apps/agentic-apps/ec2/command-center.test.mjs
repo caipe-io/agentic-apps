@@ -47,12 +47,15 @@ test("the host owns the assistant launcher and notifications use a separate live
   assert.match(html, /id="shutdown-find"/);
 });
 
-test("the detail drawer copies the instance ID separately from the account", () => {
+test("the detail and power dialogs copy the instance ID separately from other identifiers", () => {
   const html = renderCommandCenter({ basePath: "/apps/ec2", appPath: "/apps/ec2", compact: true, configuration: {
     accounts: [], regions: [], agentId: "agent", powerProfiles: [],
   } });
-  assert.match(html, /<code id="detail-id"><\/code>/);
-  assert.match(html, /id="detail-copy-id" command="--copy" commandfor="detail-id" hidden>Copy instance ID<\/button>/);
+  for (const prefix of ["detail", "power"]) {
+    assert.ok(html.includes(`<code class="resource-id" id="${prefix}-id"></code>`));
+    assert.ok(html.includes(`id="${prefix}-copy-id" command="--copy" commandfor="${prefix}-id" hidden>Copy instance ID</button>`));
+    assert.ok(html.includes(`id="${prefix}-copy-status" role="status"`));
+  }
   assert.match(html, /<span class="meta" id="detail-account"><\/span>/);
-  assert.match(html, /id="detail-copy-status" role="status"/);
+  assert.match(html, /<span class="meta" id="power-sub"><\/span>/);
 });

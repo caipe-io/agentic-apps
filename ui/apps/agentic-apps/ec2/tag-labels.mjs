@@ -50,7 +50,16 @@ export function ec2LabelTagConfiguration(env, configuration) {
   const known = new Set((configuration.accounts || []).flatMap((account) => [account.profile, account.accountId].filter(Boolean)));
   for (const entry of accountEntries) if (!known.has(entry)) throw new Error("EC2_LABEL_TAG_ACCOUNTS names an unknown account: " + entry);
   const accounts = accountEntries.length ? new Set(accountEntries) : null;
-  return { enabled, keys, ownerKey, roleName, baseRoleArn, accounts, refreshMs: refreshSeconds * 1000 };
+  const teamProfiles = [...new Set(String(env.EC2_TEAM_TAG_ACCOUNTS || "").split(",").map((name) => name.trim()).filter(Boolean))];
+  if (teamProfiles.length) {
+    if (!enabled || teamProfiles.some((profile) => !configuration.accounts?.some((account) =>
+      account.profile === profile && labelAccountWritable({ accounts }, account)))) {
+      throw new Error("EC2_TEAM_TAG_ACCOUNTS requires writable profiles with EC2_LABEL_STORE=tags.");
+    }
+    if ([ownerKey, ...Object.values(keys)].some((key) => key.toLowerCase() === "team")) throw new Error("Team must be separate from other label keys.");
+    keys.team = "Team";
+  }
+  return { enabled, keys, ownerKey, roleName, baseRoleArn, accounts, teamProfiles, refreshMs: refreshSeconds * 1000 };
 }
 
 /** Whether labels can be written in the target's account (always true without EC2_LABEL_TAG_ACCOUNTS). */
@@ -67,8 +76,9 @@ export function labelWriteError(error) {
 }
 
 /** Every tag key the store reads or writes, owner included. */
-export function labelTagKeys(settings) {
-  return [...new Set([...Object.values(settings.keys), settings.ownerKey])];
+export function labelTagKeys(settings, target) {
+  const keys = [...new Set([...Object.values(settings.keys), settings.ownerKey])];
+  return target && !settings.teamProfiles?.includes(target.profile) ? keys.filter((key) => key !== settings.keys.team) : keys;
 }
 
 /** Letters, numbers, spaces and + - = . _ : / @ only, at most 256 characters: safe for every AWS tag value. */
@@ -108,7 +118,7 @@ export function labelsFromTags(tags, keys) {
   const noticeMatch = (get("notice") || "").match(/^(\d{4}-\d{2}-\d{2}T[\d:.]+Z)(?: (\S+))?$/);
   const notice = noticeMatch ? { at: noticeMatch[1], by: noticeMatch[2] || null } : null;
   const ownerEmail = get("ownerEmail") ? get("ownerEmail").toLowerCase() : null;
-  const present = LABEL_FIELDS.some((field) => map.has(keys[field]));
+  const present = LABEL_FIELDS.some((field) => map.has(keys[field])) || (keys.team && map.has(keys.team));
   return { priority, labels: present ? { owner: null, ownerEmail, lifecycle, reviewAt, ownerReply, notice } : null };
 }
 
@@ -119,6 +129,7 @@ export function labelTagChanges(fields, keys, ownerKey) {
   if (Object.hasOwn(fields, "priority")) put(keys.priority, fields.priority === null ? null : EC2_PRIORITIES[fields.priority]);
   if (Object.hasOwn(fields, "owner")) put(ownerKey, fields.owner);
   if (Object.hasOwn(fields, "ownerEmail")) put(keys.ownerEmail, fields.ownerEmail);
+  if (fields.team !== undefined) put(keys.team, fields.team);
   if (Object.hasOwn(fields, "lifecycle")) put(keys.lifecycle, fields.lifecycle);
   if (Object.hasOwn(fields, "reviewAt")) put(keys.reviewAt, fields.reviewAt);
   if (Object.hasOwn(fields, "reply")) put(keys.reply, fields.reply);
@@ -143,10 +154,11 @@ function recheckDate(nowMs) {
  * Reads come from the scanned rows; each save re-reads the live tags, checks the revision, writes,
  * and updates the scan so the page shows the change at once.
  */
-export function createEc2TagLabelStores({ keys, ownerKey, writer, fleet, now = Date.now }) {
+export function createEc2TagLabelStores({ keys, ownerKey, teamProfiles = [], writer, fleet, now = Date.now }) {
   // Owner replies and notices do not change the revision, like the database store, so a notice
   // sent meanwhile does not make an open label edit stale.
   const labelKeys = ["ownerEmail", "lifecycle", "reviewAt"].map((field) => keys[field]);
+  if (keys.team) labelKeys.push(keys.team);
   const priorityKeys = [keys.priority];
   const id = (target) => target.resourceId ?? target.instanceId;
   async function write(target, fields, check) {
@@ -186,12 +198,13 @@ export function createEc2TagLabelStores({ keys, ownerKey, writer, fleet, now = D
         return { ...row, workloadLabels: found ? { ...found, revision: tagRevision(row.tags, labelKeys), updatedAt: null } : null };
       });
     },
-    async save({ target, owner, ownerEmail, lifecycle, revision }) {
-      const fields = { owner, ownerEmail };
+    async save({ target, owner, ownerEmail, team, lifecycle, revision }) {
+      if (team !== undefined && (!keys.team || !teamProfiles.includes(target.profile))) throw new Error("Team writes are disabled in this account.");
+      const fields = { owner, ownerEmail, team };
       if (lifecycle !== undefined) { fields.lifecycle = lifecycle; fields.reviewAt = lifecycle === "recheck-6m" ? recheckDate(now()) : null; }
       const tags = await write(target, fields, (live) => {
-        const current = labelsFromTags(live, keys).labels;
-        if (revision === null ? Boolean(current && (current.ownerEmail || current.lifecycle || current.reviewAt)) : revision !== tagRevision(live, labelKeys)) throw new StaleLabelError();
+        if (team !== undefined && live.some(({ key }) => key.trim().toLowerCase() === "team" && key !== keys.team)) throw new StaleLabelError();
+        if (revision === null ? live.some(({ key }) => labelKeys.includes(key)) : revision !== tagRevision(live, labelKeys)) throw new StaleLabelError();
       });
       const saved = labelsFromTags(tags, keys).labels || {};
       const ownerTag = tags.find((tag) => tag.key === ownerKey)?.value || null;
@@ -235,7 +248,7 @@ export function createEc2TagWriter(configuration, settings, {
     const credentials = createAwsScopeCredentials(
       { ...configuration, crossAccountRoleName: settings.roleName },
       { fromNodeProviderChain, fromTemporaryCredentials, fromTokenFile },
-      { sessionName: "ec2-labels", region: target.region, env, sessionPolicy: labelTagSessionPolicy(configuration.partition, target, labelTagKeys(settings)) },
+      { sessionName: "ec2-labels", region: target.region, env, sessionPolicy: labelTagSessionPolicy(configuration.partition, target, labelTagKeys(settings, target)) },
     )(target);
     return new EC2Client({ region: target.region, credentials, maxAttempts: 2 });
   },

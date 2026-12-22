@@ -148,8 +148,36 @@ export function resolveEc2LabelTarget(input, configuration) {
   return { ...scope, accountId: input.accountId, resourceId: input.resourceId };
 }
 
-/** One bulk request: each item may change owner, owner email, lifecycle and (instances only) priority. */
-export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [] } = {}) {
+export function validTeamName(value) {
+  const name = typeof value === "string" ? value.trim().normalize("NFC").replace(/ +/g, " ") : "";
+  return /^[\p{L}\p{N}][\p{L}\p{N} +\-=._:/@]{0,119}$/u.test(name) ? name : "";
+}
+
+export function teamName(value) {
+  const name = validTeamName(value);
+  if (!name) throw new Error("Use a team name starting with a letter or number and up to 120 AWS tag characters.");
+  return name;
+}
+
+/** Optional shortcuts for shared mailboxes. These never grant dashboard permissions. */
+export function parseTeamOwners(value, domains = []) {
+  if (!value?.trim()) return [];
+  let teams;
+  try { teams = JSON.parse(value); }
+  catch { throw new Error("EC2_TEAM_OWNERS must be a JSON object mapping team names to email addresses."); }
+  if (!teams || typeof teams !== "object" || Array.isArray(teams)) throw new Error("EC2_TEAM_OWNERS must be a JSON object.");
+  const seen = new Set();
+  return Object.entries(teams).map(([name, address]) => {
+    const team = teamName(name);
+    const ownerEmail = normalizeOwnerEmail(address, domains);
+    if (!ownerEmail || ownerEmail.includes("%") || seen.has(team.toLowerCase())) throw new Error("EC2_TEAM_OWNERS requires unique teams and allowed, tag-safe email addresses.");
+    seen.add(team.toLowerCase());
+    return { team, ownerEmail };
+  });
+}
+
+/** One bulk request: each item may change team, owner, owner email, lifecycle and (instances only) priority. */
+export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [], teamProfiles = [] } = {}) {
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > EC2_LABEL_BATCH_LIMIT) {
     throw new Error("Apply between 1 and " + EC2_LABEL_BATCH_LIMIT + " label changes at a time.");
   }
@@ -161,6 +189,10 @@ export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [
     if (seen.has(key)) throw new Error("Each resource can appear once per request.");
     seen.add(key);
     const change = { target };
+    if (Object.hasOwn(item, "team")) {
+      if (!teamProfiles.includes(target.profile)) throw new Error("Team tag editing is unavailable in this account.");
+      change.team = teamName(item.team);
+    }
     if (Object.hasOwn(item, "owner")) {
       if (item.owner !== null && (typeof item.owner !== "string" || !OWNER.test(item.owner.trim()))) throw new Error("Owners use up to 120 letters, numbers and common punctuation.");
       change.owner = item.owner === null ? null : item.owner.trim();
@@ -171,6 +203,7 @@ export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [
         throw new Error(ownerEmailDomains.length ? "Owner emails must be valid addresses at " + ownerEmailDomains.join(" or ") + "." : "Owner emails must be valid email addresses.");
       }
       change.ownerEmail = email;
+      if (change.team && (!email || email.includes("%"))) throw new Error("Choose an owner email that can be stored as an AWS tag.");
     }
     if (Object.hasOwn(item, "lifecycle")) {
       if (item.lifecycle !== null && (typeof item.lifecycle !== "string" || !Object.hasOwn(EC2_LIFECYCLES, item.lifecycle))) throw new Error("Choose DELETE, Recheck in 6 months or Check with owner.");
@@ -185,7 +218,7 @@ export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [
     }
     if (!(item.revision === null || (typeof item.revision === "string" && REVISION.test(item.revision)))) throw new Error("Reload the resource before changing its labels.");
     change.revision = item.revision;
-    if (!["owner", "ownerEmail", "lifecycle", "priority"].some((field) => Object.hasOwn(change, field))) throw new Error("Each item needs at least one label change.");
+    if (!["team", "owner", "ownerEmail", "lifecycle", "priority"].some((field) => Object.hasOwn(change, field))) throw new Error("Each item needs at least one label change.");
     return change;
   });
 }

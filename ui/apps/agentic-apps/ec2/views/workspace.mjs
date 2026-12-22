@@ -1,4 +1,5 @@
 import { matchesInstanceName, parseInstanceGlobs } from "../instance-globs.mjs";
+import { validTeamName } from "../labels.mjs";
 
 // These helpers are serialized together with the view.
 export function teamKey(value) {
@@ -27,14 +28,50 @@ export function workspaceTeams(resources) {
   return [...teams.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function workspaceRows(resources, { scope, viewer, account, priority, team, query, excludeNames = [], accounts = [] }) {
+// Only configured shortcuts can supply an address. Other resources inform ranking only.
+export function teamSuggestions(resources, presets, target) {
+  const byKey = new Map();
+  const email = teamKey(target.ownerEmail);
+  for (const { team, ownerEmail } of presets) {
+    const key = teamKey(team);
+    byKey.set(key, { key, name: team, ownerEmail, sameOwner: !!email && email === teamKey(ownerEmail), inAccount: 0, count: 0 });
+  }
+  for (const row of resources) {
+    for (const value of resourceTeams(row).values()) {
+      const name = validTeamName(value);
+      if (!name) continue;
+      const key = teamKey(name);
+      const item = byKey.get(key) || { key, name, sameOwner: false, inAccount: 0, count: 0 };
+      item.count++;
+      if (row.profile === target.profile) item.inAccount++;
+      if (row.key !== target.key && email && email === teamKey(row.ownerEmail)) item.sameOwner = true;
+      byKey.set(key, item);
+    }
+  }
+  return [...byKey.values()].sort((a, b) => Number(b.sameOwner) - Number(a.sameOwner) ||
+    Number(!!b.ownerEmail) - Number(!!a.ownerEmail) || b.inAccount - a.inAccount ||
+    b.count - a.count || a.name.localeCompare(b.name));
+}
+
+export function matchTeams(suggestions, text) {
+  const query = teamKey(text).replace(/ +/g, " ");
+  const rank = (item) => item.key === query ? 0 : item.key.startsWith(query) ? 1 : 2;
+  return suggestions.filter((item) => item.key.includes(query) || item.ownerEmail?.includes(query))
+    .sort((a, b) => rank(a) - rank(b));
+}
+
+export function isEksNode(row) {
+  return row.type === "ec2-instance" && row.ownerExclusion === "EKS node";
+}
+
+export function workspaceRows(resources, { scope, viewer, account, priority, team, query, excludeNames = [], excludeKeys, excludeEks, accounts = [] }) {
   const email = String(viewer || "").trim().toLowerCase();
   const names = new Map(accounts.map((item) => [item.profile, item.label]));
   const teamFilter = teamKey(team);
   const terms = teamKey(query).split(/\s+/).filter(Boolean);
   return resources.filter((row) => {
     const instance = row.type === "ec2-instance";
-    if (instance && matchesInstanceName(row.name, excludeNames)) return false;
+    if (excludeKeys?.has(row.key) || (excludeEks && isEksNode(row)) || (instance && matchesInstanceName(row.name, excludeNames))) return false;
     const group = instance ? row.priority || "unclassified" : "other";
     if (scope === "mine" && (row.ownerExclusion || !email || row.ownerEmail?.trim().toLowerCase() !== email)) return false;
     if (scope === "missing" && (row.ownerExclusion || row.ownerEmail)) return false;
@@ -53,6 +90,49 @@ export function workspaceRows(resources, { scope, viewer, account, priority, tea
   });
 }
 
+// The full result also includes volumes, IPs and instances in transition.
+export function workspaceStateGroups(matches, board = false) {
+  const all = board ? matches.filter(shutdownStage) : matches;
+  return {
+    "": all,
+    running: all.filter((row) => row.type === "ec2-instance" && row.state === "running"),
+    stopped: all.filter((row) => row.type === "ec2-instance" && row.state === "stopped"),
+  };
+}
+
+// These are power-state observations, independent of CPU utilization or logins.
+export function lastActiveTime(row) {
+  if (row.type !== "ec2-instance") return null;
+  const stamp = row.state === "running" ? row.retrievedAt : row.state === "stopped" ? row.stoppedAt : null;
+  const time = stamp ? Date.parse(stamp) : NaN;
+  return Number.isFinite(time) ? time : null;
+}
+
+export function sortWorkspaceRows(rows, field, direction) {
+  if (!field) return rows;
+  const compare = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }).compare;
+  const sign = direction === "desc" ? -1 : 1;
+  const name = (row) => row.name || row.resourceId || "";
+  function value(row) {
+    switch (field) {
+      case "name": return name(row) || null;
+      case "email": return row.ownerEmail?.trim() || null;
+      case "team": return resourceTeams(row).values().next().value ?? null;
+      case "last-active": return lastActiveTime(row);
+      case "state":
+        if (row.type !== "ec2-instance") return null;
+        return row.state === "running" ? 0 : row.state === "stopped" ? 1 : null;
+      default: return null;
+    }
+  }
+  // Compute tag and date keys once per match. Unknowns always follow known values.
+  return rows.map((row) => ({ row, key: value(row) })).sort((a, b) => {
+    if (a.key == null || b.key == null) return Number(a.key == null) - Number(b.key == null);
+    const order = typeof a.key === "number" ? a.key - b.key : compare(a.key, b.key);
+    return sign * order || compare(name(a.row), name(b.row));
+  }).map(({ row }) => row);
+}
+
 export function workspaceStatus(row) {
   if (row.ownerReply?.decision === "keep") return "Keep online requested";
   if (row.type !== "ec2-instance" || row.priority !== "non-essential" || row.state !== "running") return row.state;
@@ -68,6 +148,14 @@ export function shutdownStage(row) {
   if (!["running", "stopping", "pending"].includes(row.state)) return null;
   if (row.ownerReply?.decision === "stop") return "confirmed";
   return row.notice ? "notified" : "tagged";
+}
+
+export function shutdownDropTarget(row, { canReviewNotice, canStop }) {
+  if (row.state !== "running") return null;
+  const stage = shutdownStage(row);
+  if (stage === "tagged" && canReviewNotice && row.ownerEmail && !row.ownerExclusion) return "notified";
+  if (stage === "confirmed" && canStop) return "stopped";
+  return null;
 }
 
 export function workspaceChanges(rows, priority, canEdit) {
@@ -90,7 +178,9 @@ const icon = (path) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><p
 export const workspaceView = {
   id: "workspace",
   label: "Workspace",
-  lib: { matchesInstanceName, parseInstanceGlobs, workspaceRows, workspaceStatus, workspaceChanges, shutdownStage, resourceTeams, workspaceTeams, teamKey },
+  lib: { matchesInstanceName, parseInstanceGlobs, isEksNode, workspaceRows, workspaceStateGroups, sortWorkspaceRows, lastActiveTime,
+    workspaceStatus, workspaceChanges, shutdownStage, shutdownDropTarget, resourceTeams, workspaceTeams, teamKey,
+    validTeamName, teamSuggestions, matchTeams },
   markup: `
   <select id="workspace-scope" aria-label="Resource view" hidden>
     ${resourceScopes.map(([id, title]) => `<option value="${id}">${title}</option>`).join("")}
@@ -106,32 +196,66 @@ export const workspaceView = {
       <button id="workspace-notify" class="primary" hidden>${icon("M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z")}<span>Notify via Webex</span></button>
     </div>
     <section id="workspace-summary" aria-label="Resource summary" hidden></section>
-    <div class="ws-row">
-      <input type="search" id="workspace-search" aria-label="Search workspace" placeholder="Search resources, owners or teams" maxlength="200">
-      <select id="workspace-account" aria-label="Account" hidden><option value="">All accounts</option></select>
-      <select id="workspace-team" aria-label="Team" data-url-open hidden><option value="">All teams</option></select>
-      <select id="workspace-priority" aria-label="Filter by priority" hidden><option value="">All priorities</option></select>
-      <button type="button" id="workspace-filter-toggle" aria-expanded="false" aria-controls="workspace-filters">Filters</button>
-      <label class="ws-all"><input type="checkbox" id="workspace-all"> Select all <span id="workspace-total"></span></label>
-    </div>
-    <div class="ws-row" id="workspace-active-filters" aria-label="Applied filters" hidden></div>
-    <div id="workspace-filters" class="ws-filters" hidden>
-      <div id="workspace-filter-options"></div>
-      <form id="workspace-exclusions">
-        <label for="workspace-globs">Exclude instance names</label>
+    <search aria-label="Resource filters">
+      <div class="ws-row">
+        <input type="search" id="workspace-search" aria-label="Search workspace" placeholder="Search resources, owners or teams" maxlength="200">
+        <select id="workspace-state" aria-label="Instance state" hidden>
+          <option value="">All</option><option value="running">Running</option><option value="stopped">Stopped</option>
+        </select>
+        <div class="ws-switch ws-states" id="workspace-states" role="group" aria-label="Instance state"></div>
+        <select id="workspace-account" aria-label="Account" hidden><option value="">All accounts</option></select>
+        <select id="workspace-team" aria-label="Team" data-url-open hidden><option value="">All teams</option></select>
+        <select id="workspace-priority" aria-label="Filter by priority" hidden><option value="">All priorities</option></select>
+        <button type="button" id="workspace-filter-toggle" aria-expanded="false" aria-controls="workspace-filters">Filters</button>
+        <label class="ws-eks" id="workspace-eks-control" for="workspace-eks" title="Hide nodes identified by EKS tags across all accounts in this browser" hidden>
+          <input type="checkbox" id="workspace-eks" autocomplete="off"> Exclude EKS nodes <span class="ws-stage-count" id="workspace-eks-count"></span><span class="sr-only"> across all accounts</span>
+        </label>
+        <button type="button" id="workspace-manage" aria-expanded="false" aria-controls="workspace-hidden" hidden></button>
+        <label class="ws-all"><input type="checkbox" id="workspace-all"> Select all <span id="workspace-total"></span></label>
+      </div>
+      <div class="ws-row" id="workspace-active-filters" role="group" aria-label="Applied filters" hidden></div>
+      <div class="ws-filters" id="workspace-hidden" hidden>
         <div class="ws-row">
-          <input id="workspace-globs" type="text" placeholder="*-bastion, example-?" aria-describedby="workspace-glob-help" autocomplete="off">
-          <button type="submit">Apply exclusions</button>
+          <div class="ws-fill"><h2>Excluded resources</h2><p class="small muted">Hidden from your workspace and its Webex batches in this browser. Other filters still apply when you restore a resource.</p></div>
+          <button type="button" id="workspace-restore">Restore all</button>
         </div>
-        <p id="workspace-glob-help" class="small muted">Separate patterns with commas. * matches any text and ? matches one character. Hides matching VMs from this browser’s workspace and its Webex batches only.</p>
-        <span id="workspace-glob-status" class="small" role="status"></span>
-      </form>
-      <button class="ghost" id="workspace-reset" hidden>Reset filters</button>
-    </div>
+        <ul id="workspace-hidden-list"></ul>
+      </div>
+      <div id="workspace-filters" class="ws-filters" hidden>
+        <div id="workspace-filter-options"></div>
+        <form id="workspace-exclusions" aria-label="Name exclusions">
+          <label for="workspace-globs">Exclude instance names</label>
+          <p id="workspace-glob-help" class="small muted">Separate names with commas. Use * for any text or ? for one character. Matches hide instances across accounts in this browser’s workspace and its Webex batches.</p>
+          <div class="ws-row">
+            <input id="workspace-globs" type="text" placeholder="*-bastion, example-?" aria-describedby="workspace-glob-help workspace-glob-status" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <button type="submit">Apply exclusions</button>
+          </div>
+          <span id="workspace-glob-status" class="small" role="status"></span>
+        </form>
+        <button class="ghost" id="workspace-reset" hidden>Reset filters</button>
+      </div>
+      <p id="workspace-storage" class="small muted" role="status"></p>
+    </search>
     <div class="ws-row ws-team-links" id="workspace-team-links" role="group" aria-label="Browse teams" hidden></div>
+    <select id="workspace-sort" aria-label="Sort field" hidden>
+      <option value="">Default</option><option value="state">Running / Stopped</option>
+      <option value="team">Team</option><option value="email">Email</option>
+      <option value="name">Name</option><option value="last-active">Last active</option>
+    </select>
+    <select id="workspace-direction" aria-label="Sort direction" hidden>
+      <option value="">Default</option><option value="asc">Ascending</option><option value="desc">Descending</option>
+    </select>
+    <div class="ws-row ws-sort" role="group" aria-label="Sort resources">
+      <span class="small muted">Sort by</span>
+      <div class="ws-row" id="workspace-sort-fields"></div>
+      <span class="small muted" role="status" id="workspace-sort-status"></span>
+      <button type="button" id="workspace-sort-clear" hidden>Clear sort</button>
+    </div>
+    <p class="small muted" id="workspace-active-help" hidden>Last active shows when EC2 was last seen running or when it stopped. Times are local.</p>
     <div class="ws-row" id="workspace-bulk" hidden>
       <strong id="workspace-selected" role="status"></strong>
       <button id="workspace-clear" class="ghost">Clear</button>
+      <button type="button" id="workspace-exclude-selected">Exclude selected</button>
       <select id="workspace-assign" aria-label="Set priority for selected instances" hidden><option value="">Set priority…</option></select>
       <button type="button" id="workspace-assign-button" aria-haspopup="dialog">Set priority</button>
       <button id="workspace-message">Notify selected</button>
@@ -144,6 +268,26 @@ export const workspaceView = {
   <dialog id="workspace-choice" class="modal narrow" aria-labelledby="workspace-choice-title">
     <div class="d-head"><h2 id="workspace-choice-title"></h2><form method="dialog"><button>Cancel</button></form></div>
     <div class="d-body ws-choice-list" id="workspace-choice-list"></div>
+  </dialog>
+  <dialog id="workspace-ownership" class="modal narrow" aria-labelledby="workspace-ownership-title">
+    <div class="d-head"><div><h1 id="workspace-ownership-title">Assign team</h1><p id="workspace-target"></p></div></div>
+    <form id="workspace-ownership-form" class="d-body" method="dialog">
+      <p class="small muted" id="workspace-current"></p>
+      <div class="field"><label for="workspace-team-name">Team</label>
+        <input id="workspace-team-name" name="team" required maxlength="120" autocomplete="off" spellcheck="false" placeholder="Search teams or shared mailboxes" aria-describedby="workspace-team-hint" aria-controls="workspace-presets">
+        <span id="workspace-team-hint" class="small muted"></span>
+        <div id="workspace-presets" role="group" aria-label="Suggested teams"></div>
+      </div>
+      <div class="field"><label for="workspace-team-email">Owner email</label>
+        <input id="workspace-team-email" name="ownerEmail" type="email" maxlength="254" autocomplete="off" spellcheck="false" placeholder="Keep current email" aria-describedby="workspace-email-hint">
+        <span id="workspace-email-hint" class="small muted">Leave blank to keep the current email. An entered address overrides the alias.</span>
+      </div>
+      <p id="workspace-team-status" role="status" class="small"></p>
+      <div class="ws-row">
+        <button type="button" id="workspace-team-cancel">Cancel</button>
+        <button type="submit" class="primary" id="workspace-team-save">Save assignment</button>
+      </div>
+    </form>
   </dialog>`,
   init: function initWorkspace(ctx) {
     const { h, lib, root } = ctx;
@@ -154,7 +298,14 @@ export const workspaceView = {
     let teams = [];
     let filterText = "";
     let excludeNames = [], storageKey;
+    // Each group of row exclusions has its own Undo, even after another group is hidden.
+    const excludeKeys = new Map();
+    const eks = el("eks"), manage = el("manage"), storage = el("storage");
     const globs = el("globs"), globStatus = el("glob-status");
+    function showExcluded(open) {
+      el("hidden").hidden = !open;
+      manage.setAttribute("aria-expanded", String(open));
+    }
     function loadExclusions() {
       const viewer = ctx.data()?.viewer;
       const identity = viewer?.subject || viewer?.email;
@@ -162,31 +313,116 @@ export const workspaceView = {
       if (storageKey === key) return;
       storageKey = key;
       excludeNames = [];
+      excludeKeys.clear();
+      eks.checked = false;
+      showExcluded(false);
+      storage.textContent = "";
       try {
-        if (key) excludeNames = lib.parseInstanceGlobs(localStorage.getItem(key) || "");
+        if (key) {
+          excludeNames = lib.parseInstanceGlobs(localStorage.getItem(key) || "");
+          const saved = JSON.parse(localStorage.getItem(key + ":resources") || "{}");
+          eks.checked = saved.eks === true;
+          if (Array.isArray(saved.keys)) for (const id of saved.keys) {
+            if (typeof id === "string") excludeKeys.set(id, null);
+          }
+        }
       } catch {
-        globStatus.textContent = "Could not load saved exclusions in this browser.";
+        storage.textContent = "Could not load saved exclusions in this browser.";
       }
       globs.value = excludeNames.join(", ");
+      globStatus.textContent = "";
+      globs.removeAttribute("aria-invalid");
+    }
+    function persist(suffix, value) {
+      storage.textContent = "";
+      try {
+        if (!storageKey) storage.textContent = "Exclusions apply to this tab until reload.";
+        else if (value) localStorage.setItem(storageKey + suffix, value);
+        else localStorage.removeItem(storageKey + suffix);
+      } catch {
+        storage.textContent = "Browser storage unavailable. Changes apply until reload.";
+      }
     }
     function saveExclusions(patterns) {
       excludeNames = patterns;
       globs.value = patterns.join(", ");
       globStatus.textContent = "";
-      try {
-        if (!storageKey) globStatus.textContent = "Exclusions apply to this tab until reload.";
-        else if (patterns.length) localStorage.setItem(storageKey, globs.value);
-        else localStorage.removeItem(storageKey);
-      } catch {
-        globStatus.textContent = "Browser storage unavailable. Changes apply until reload.";
-      }
+      globs.removeAttribute("aria-invalid");
+      persist("", globs.value);
     }
+    function saveResources() {
+      persist(":resources", eks.checked || excludeKeys.size ? JSON.stringify({ eks: eks.checked, keys: [...excludeKeys.keys()] }) : "");
+    }
+    function restore(keys) {
+      for (const key of keys) excludeKeys.delete(key);
+      saveResources();
+      render();
+      (manage.hidden ? filterToggle : manage).focus();
+    }
+    function exclude(items, source) {
+      const names = [...el("results").querySelectorAll(".ws-name")];
+      const index = names.indexOf(source);
+      const batch = Symbol();
+      const keys = items.map((row) => row.key);
+      for (const key of keys) excludeKeys.set(key, batch);
+      saveResources();
+      render();
+      const subject = items.length === 1 ? items[0].name || items[0].resourceId : items.length + " resources";
+      ctx.toast("Excluded " + subject + " from your workspace and its Webex batches.", {
+        label: "Undo", run: () => {
+          const remaining = keys.filter((key) => excludeKeys.get(key) === batch);
+          if (remaining.length) restore(remaining);
+        },
+      });
+      // Keep keyboard navigation near the removed row, including on a long board.
+      const remaining = el("results").querySelectorAll(".ws-name");
+      (remaining[Math.min(index, remaining.length - 1)] || manage).focus();
+    }
+    manage.onclick = () => { showExcluded(el("hidden").hidden); renderExcluded(); };
+    el("restore").onclick = () => restore([...excludeKeys.keys()]);
+    el("exclude-selected").onclick = () => { if (selected.size) exclude(current()); };
+    function renderExcluded() {
+      manage.hidden = !excludeKeys.size;
+      manage.textContent = "Excluded resources (" + excludeKeys.size + ")";
+      if (manage.hidden) showExcluded(false);
+      if (el("hidden").hidden) return;
+      const resources = new Map(ctx.resources().map((row) => [row.key, row]));
+      el("hidden-list").replaceChildren(...Array.from(excludeKeys.keys(), (key) => {
+        const row = resources.get(key);
+        const title = row?.name || row?.resourceId || key;
+        return h("li", { class: "ws-row" },
+          h("div", { class: "ws-fill" }, h("strong", { text: title }),
+            note(row ? [row.profile, row.region, row.resourceId].join(" · ") : "Outside the current inventory")),
+          h("button", { type: "button", "aria-label": "Restore " + title + " " + key, onclick: () => restore([key]) }, "Restore"));
+      }));
+    }
+    function setEks(checked) {
+      eks.checked = checked;
+      saveResources();
+      render();
+      (el("eks-control").hidden ? filterToggle : eks).focus();
+    }
+    eks.onchange = () => setEks(eks.checked);
+    globs.oninput = () => {
+      globs.removeAttribute("aria-invalid");
+      globStatus.textContent = "";
+      if (!globs.value.trim()) return;
+      try {
+        const patterns = lib.parseInstanceGlobs(globs.value);
+        const count = ctx.resources().filter((row) => row.type === "ec2-instance" && lib.matchesInstanceName(row.name, patterns)).length;
+        globStatus.textContent = count + (count === 1 ? " matching instance" : " matching instances") + " across all accounts";
+      } catch {
+        // Report invalid patterns only when the user submits the form.
+      }
+    };
     el("exclusions").onsubmit = (event) => {
       event.preventDefault();
       try {
         saveExclusions(lib.parseInstanceGlobs(globs.value));
       } catch (error) {
         globStatus.textContent = error.message;
+        globs.setAttribute("aria-invalid", "true");
+        globs.focus();
         return;
       }
       update();
@@ -218,6 +454,56 @@ export const workspaceView = {
     const targets = () => noticeRows().map((r) => r.key);
     const feedback = (text) => { el("feedback").textContent = text; el("feedback").hidden = !text; };
     const button = (text, onclick) => h("button", { type: "button", text, onclick });
+    const instanceState = el("state");
+    const sort = el("sort"), direction = el("direction");
+    const defaultDirection = (field) => field === "last-active" ? "desc" : "asc";
+    const sortButtons = [...sort.options].slice(1).map(({ value, text }) => {
+      const item = button(text, () => {
+        direction.value = sort.value === value ? (direction.value === "asc" ? "desc" : "asc") : defaultDirection(value);
+        sort.value = value;
+        render();
+        ctx.queryChanged();
+      });
+      const arrow = h("span", { "aria-hidden": "true" });
+      item.append(arrow);
+      el("sort-fields").append(item);
+      return { value, item, arrow };
+    });
+    el("sort-clear").onclick = () => {
+      const active = sortButtons.find(({ value }) => value === sort.value);
+      sort.value = direction.value = "";
+      render();
+      ctx.queryChanged();
+      active?.item.focus();
+    };
+    function renderSort() {
+      if (!sort.value) direction.value = "";
+      else if (!direction.value) direction.value = defaultDirection(sort.value);
+      const desc = direction.value === "desc";
+      for (const { value, item, arrow } of sortButtons) {
+        const active = sort.value === value;
+        item.setAttribute("aria-pressed", String(active));
+        arrow.textContent = active ? (desc ? "↓" : "↑") : "↕";
+      }
+      el("sort-clear").hidden = !sort.value;
+      el("active-help").hidden = sort.value !== "last-active";
+      const order = sort.value === "state" ? (desc ? "Stopped first" : "Running first")
+        : sort.value === "last-active" ? (desc ? "Newest first" : "Oldest first") : (desc ? "Z to A" : "A to Z");
+      const status = el("sort-status");
+      const message = sort.value ? order : "";
+      if (status.textContent !== message) status.textContent = message;
+    }
+    const stateButtons = [...instanceState.options].map(({ value, text }) => {
+      const item = button(text, () => {
+        if (instanceState.value === value) return;
+        instanceState.value = value;
+        update();
+      });
+      const count = h("span", { class: "ws-stage-count" });
+      item.append(count);
+      el("states").append(item);
+      return { item, count, value };
+    });
     const note = (text) => h("span", { class: "small muted", text });
     const filterFields = [["Account", account], ["Team", team], ["Priority", priority]];
     const filterToggle = el("filter-toggle");
@@ -227,6 +513,7 @@ export const workspaceView = {
       const filters = el("active-filters");
       const count = current.length + excludeNames.length;
       filters.hidden = !count;
+      renderExcluded();
       filters.replaceChildren(...current.map(([label, input]) => h("button", {
         type: "button", class: "ws-filter-pill", "aria-label": "Remove " + label.toLowerCase() + " filter " + input.selectedOptions[0].textContent,
         onclick: () => { input.value = ""; update(); filterToggle.focus(); },
@@ -238,7 +525,7 @@ export const workspaceView = {
         }, "Exclude " + pattern, h("span", { "aria-hidden": "true", text: "×" })));
       }
       filterToggle.textContent = count ? "Filters (" + count + ")" : "Filters";
-      el("reset").hidden = !count && !search.value;
+      el("reset").hidden = !count && !search.value && !instanceState.value && !eks.checked && !excludeKeys.size;
       if (el("filters").hidden) return;
 
       const options = el("filter-options");
@@ -347,6 +634,7 @@ export const workspaceView = {
       el("total").textContent = "(" + rows.length + ")";
       el("bulk").hidden = !size;
       el("selected").textContent = size + " selected";
+      el("exclude-selected").disabled = saving;
       el("assign-button").hidden = !ctx.canEditLabels();
       assign.disabled = saving || !current().some((r) => r.type === "ec2-instance" && ctx.canEditResource(r));
       el("assign-button").disabled = assign.disabled;
@@ -368,11 +656,117 @@ export const workspaceView = {
       links.hidden = !el("filters").hidden || scope.value !== "teams" || layout.value === "board" ||
         Boolean(team.value || account.value || priority.value || search.value) || !teams.length || teams.length > 8;
       if (links.hidden) return;
-      links.replaceChildren(...teams.map(({ key, name, count }) =>
+      links.replaceChildren(...lib.workspaceTeams(rows).map(({ key, name, count }) =>
         h("button", { type: "button", onclick: () => {
           showTeam(key);
           filterToggle.focus();
         } }, name, h("span", { class: "ws-stage-count", text: count }))));
+    }
+    const ownership = el("ownership"), teamForm = el("ownership-form");
+    const teamName = el("team-name"), teamEmail = el("team-email"), teamStatus = el("team-status");
+    let assigning = false;
+    el("team-cancel").onclick = () => ownership.close();
+    ownership.oncancel = (event) => { if (assigning) event.preventDefault(); };
+    function openTeam(row) {
+      if (ctx.hasEmailDraft(row.key)) {
+        ctx.toast("Save your email edit or press Escape in the email field before assigning a team.");
+        return;
+      }
+      const name = row.name || row.resourceId;
+      const current = row.tags.find(({ key }) => key === "Team")?.value || "";
+      const snapshot = { ...row };
+      teamName.value = current;
+      teamEmail.value = "";
+      teamStatus.textContent = "";
+      el("target").textContent = [name, row.profile, row.region, row.resourceId].join(" · ");
+      el("current").textContent = "Current team · " + (current || "Unassigned") + "   /   Owner email · " + (row.ownerEmail || "None");
+      const suggestions = lib.teamSuggestions(ctx.resources(), ctx.data().teamOwners || [], row);
+      const presets = el("presets"), save = el("team-save"), hint = el("team-hint");
+      function existing() {
+        const key = lib.teamKey(lib.validTeamName(teamName.value));
+        return suggestions.find((item) => item.key === key);
+      }
+      let filledEmail = false;
+      function clearShortcut() {
+        if (filledEmail) teamEmail.value = "";
+        filledEmail = false;
+      }
+      function suggest(query) {
+        const matches = lib.matchTeams(suggestions, query);
+        const known = existing();
+        const creating = !known && lib.validTeamName(teamName.value);
+        save.textContent = creating ? "Create and assign" : "Save assignment";
+        hint.textContent = creating ? "New team · " + creating + " will be available in Teams after saving."
+          : known ? "Existing team · " + known.name
+          : "Choose a suggestion or type a new name to create a team.";
+        presets.replaceChildren(...matches.slice(0, 4).map((item) => {
+          const reason = item.sameOwner ? "Same owner email" : item.inAccount ? "Same account" : "Across accounts";
+          const detail = item.ownerEmail || (reason + " · " + item.count + (item.count === 1 ? " resource total" : " resources total"));
+          return h("button", { type: "button", onclick: () => {
+            teamStatus.textContent = "";
+            clearShortcut();
+            teamName.value = item.name;
+            if (item.ownerEmail) {
+              teamEmail.value = item.ownerEmail;
+              filledEmail = true;
+            }
+            suggest(item.name);
+            presets.hidden = true;
+            (item.ownerEmail ? save : teamEmail).focus();
+          } }, h("strong", { text: item.name }), note(detail), h("span", { text: item.ownerEmail ? "Use both" : "Use team" }));
+        }));
+        presets.hidden = !matches.length;
+      }
+      teamEmail.oninput = () => { filledEmail = false; teamStatus.textContent = ""; };
+      teamName.oninput = () => { teamStatus.textContent = ""; clearShortcut(); suggest(teamName.value); };
+      teamName.onfocus = () => { if (presets.hidden) suggest(teamName.value); };
+      teamName.onkeydown = (event) => {
+        if (event.isComposing) return;
+        if (event.key === "ArrowDown" && !presets.hidden) {
+          event.preventDefault();
+          presets.firstElementChild.focus();
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          teamEmail.focus();
+        }
+      };
+      presets.onkeydown = (event) => {
+        if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+        event.preventDefault();
+        if (event.key === "ArrowUp") (event.target.previousElementSibling || teamName).focus();
+        else event.target.nextElementSibling?.focus();
+      };
+      teamForm.onsubmit = async (event) => {
+        event.preventDefault();
+        if (assigning) return;
+        const value = existing()?.name || lib.validTeamName(teamName.value);
+        const email = teamEmail.value.trim().toLowerCase();
+        if (!value) { teamName.focus(); teamStatus.textContent = "Start with a letter or number and use up to 120 valid AWS tag characters."; return; }
+        if (value === current && !email) { teamStatus.textContent = "This team is already assigned."; return; }
+        assigning = true;
+        for (const control of teamForm.elements) control.disabled = true;
+        teamStatus.textContent = "Saving assignment…";
+        try {
+          const error = await ctx.saveTeam(snapshot, value, email);
+          if (error) { teamStatus.textContent = error; return; }
+          ownership.close();
+          ctx.toast("Assigned " + name + " to " + value + (email ? " · " + email : "") + ".");
+        } finally {
+          assigning = false;
+          for (const control of teamForm.elements) control.disabled = false;
+          if (ownership.open) teamName.focus();
+        }
+      };
+      suggest("");
+      ownership.showModal();
+      teamName.select();
+    }
+    const activeDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+    function activeLabel(row) {
+      const time = lib.lastActiveTime(row);
+      if (time === null) return note("Last active unknown");
+      return h("time", { class: "small", datetime: new Date(time).toISOString(),
+        text: (row.state === "running" ? "Seen running " : "Stopped ") + activeDate.format(time) });
     }
     function fields(row) {
       const name = row.name || row.resourceId;
@@ -394,9 +788,22 @@ export const workspaceView = {
             showTeam(key);
             filterToggle.focus();
           } }));
+      if (ctx.canEditResource(row) && !row.ownerExclusion && ctx.data().teamProfiles?.includes(row.profile)) {
+        const action = tagged.length ? "Edit team" : "Assign team";
+        const conflict = row.tags.some(({ key }) => lib.teamKey(key) === "team" && key !== "Team");
+        tagged.push(conflict ? note("Different tag casing. Reconcile with Team before editing.") :
+          h("button", { type: "button", class: "ws-assign-team", text: action, "aria-label": action + " for " + name,
+            "aria-haspopup": "dialog", disabled: saving, onclick: () => openTeam(row) }));
+      }
+      const hide = h("button", { type: "button", class: "ws-exclude", disabled: saving,
+        "aria-label": "Exclude " + name + " " + row.resourceId, title: "Hide only this resource from your workspace and Webex batches",
+        onclick: () => exclude([row], open) },
+        ctx.svg("svg", { class: "i", viewBox: "0 0 24 24", "aria-hidden": "true" },
+          ctx.svg("path", { d: "M3 3l18 18M9 5.5a11 11 0 0 1 13 6.5 17 17 0 0 1-3 4M6 6.5A17 17 0 0 0 2 12q8 12 16 5.5M10 10a3 3 0 0 0 4 4" })), "Exclude");
       const info = h("div", { class: "ws-info" }, open, ctx.accountBadge(row.profile, { region: row.region }),
         h("div", { class: "ws-resource-state" }, instance ? ctx.stateBadge(row) : null,
-          h("span", { class: "small", text: kind + secondary })),
+          h("span", { class: "small", text: kind + secondary }), hide),
+        instance && sort.value === "last-active" ? activeLabel(row) : null,
         tagged.length ? h("div", { class: "ws-tags", "aria-label": "Team tags" }, tagged) : null,
         !ctx.canEditResource(row) ? note(ctx.labelReadOnlyReason(row)) : null);
       const keep = row.ownerReply?.decision === "keep";
@@ -405,26 +812,88 @@ export const workspaceView = {
         badge.querySelector('[value="non-essential"]').disabled = true;
         badge.title = "Keep online requested. Open resource details to review the reply.";
       }
+      const email = ctx.ownerEmailEditor(row) || note("Missing email");
+      const owner = lib.isEksNode(row) ? h("div", { class: "ws-node" }, email,
+        h("button", { type: "button", class: "ws-exclude", onclick: () => setEks(true) }, "Exclude all EKS nodes")) : email;
       return [check, info, editBadge(badge, "Priority", name) || note("Not applicable"), editBadge(ctx.lifecycleBadge(row), "Lifecycle", name),
-        ctx.ownerEmailEditor(row) || note("Missing email"), h("strong", { class: "num", text: ctx.money(row.monthly) })];
+        owner, h("strong", { class: "num", text: ctx.money(row.monthly) })];
     }
     function table(items) {
       const labels = ["Select", "Resource", "Priority", "Lifecycle", "Owner email", "Cost / mo"];
       return h("table", { "aria-label": scope.selectedOptions[0].textContent },
-        h("thead", {}, h("tr", {}, labels.map((text) => h("th", { scope: "col" }, text === "Select" ? h("span", { class: "sr-only", text }) : text)))),
+        h("thead", {}, h("tr", {}, labels.map((text) => {
+          const sorted = sort.value && text === (sort.value === "email" ? "Owner email" : "Resource");
+          return h("th", { scope: "col", "aria-sort": sorted ? (direction.value === "desc" ? "descending" : "ascending") : null },
+            text === "Select" ? h("span", { class: "sr-only", text }) : text);
+        }))),
         h("tbody", {}, items.map((row) => h("tr", {}, fields(row).map((cell, i) => h("td", { "data-label": labels[i], class: i === 4 ? "ws-owner" : null }, cell))))));
     }
+    const boardResults = el("results");
+    let boardDrag;
+    const dropTarget = (row) => lib.shutdownDropTarget(row, {
+      canReviewNotice: ctx.canReviewNotices() && ctx.canEditResource(row), canStop: ctx.canPower(row),
+    });
+    function reviewBoardDrop(key, destination) {
+      const row = rows.find((item) => item.key === key);
+      if (!row || dropTarget(row) !== destination) return;
+      if (destination === "notified") ctx.notify([key], { scope: row.name || row.resourceId });
+      else ctx.reviewStop(key);
+    }
+    function endBoardDrag() {
+      if (!boardDrag) return;
+      delete boardDrag.card.dataset.dragging;
+      delete boardDrag.lane.dataset.dropTarget;
+      boardDrag = null;
+    }
+    function startBoardDrag(event, card, row, destination) {
+      endBoardDrag();
+      const lane = boardResults.querySelector('[data-stage="' + destination + '"]');
+      if (!lane || !event.dataTransfer) { event.preventDefault(); return; }
+      const bounds = card.getBoundingClientRect();
+      event.dataTransfer.setData("application/x-ec2-board-card", "card");
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setDragImage(card, event.clientX - bounds.left, event.clientY - bounds.top);
+      boardDrag = { key: row.key, card, lane };
+      card.dataset.dragging = "";
+      lane.dataset.dropTarget = "";
+    }
+    boardResults.addEventListener("dragover", (event) => {
+      if (!boardDrag?.lane.contains(event.target)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    });
+    boardResults.addEventListener("drop", (event) => {
+      if (!boardDrag?.lane.contains(event.target)) return;
+      event.preventDefault();
+      const { key, lane } = boardDrag;
+      endBoardDrag();
+      reviewBoardDrop(key, lane.dataset.stage);
+    });
     function board(lanes) {
       const columns = stages.map(({ id, title, description, empty }) => {
         const items = lanes.get(id);
         const heading = "workspace-stage-" + id;
         const cards = items.slice(0, limit).map((row) => {
           const [check, info, badge, life, email, cost] = fields(row);
-          return h("li", {}, h("article", {},
+          const card = h("article", {},
             h("div", { class: "ws-row" }, info, check),
             email,
             h("div", { class: "ws-row" }, badge, life),
-            h("div", { class: "ws-card-cost" }, note("Est. monthly cost"), cost)));
+            h("div", { class: "ws-card-cost" }, note("Est. monthly cost"), cost));
+          const destination = dropTarget(row);
+          if (destination) {
+            const label = destination === "notified" ? "Review Webex notice" : "Review stop";
+            const lane = destination === "notified" ? "Notified" : "Stopped";
+            card.append(h("button", {
+              type: "button", class: "ws-drag-handle", draggable: "true",
+              title: "Drag to " + lane + " or select to " + label.toLowerCase(),
+              "aria-label": label + " for " + (row.name || row.resourceId),
+              ondragstart: (event) => startBoardDrag(event, card, row, destination),
+              ondragend: endBoardDrag,
+              onclick: () => reviewBoardDrop(row.key, destination),
+            }, h("span", { "aria-hidden": "true", text: "⠿" }), label));
+          }
+          return h("li", {}, card);
         });
         return h("section", { "data-stage": id, "aria-labelledby": heading },
           h("div", { class: "ws-stage-heading" },
@@ -437,17 +906,20 @@ export const workspaceView = {
       return h("div", { class: "ws-board" }, columns);
     }
     function render() {
+      // Normalize the URL controls even when inventory hasn't loaded yet.
+      renderSort();
       if (root.hidden || !ctx.data()) return;
+      endBoardDrag();
       const viewer = ctx.data().viewer?.email;
       const resources = ctx.resources();
+      loadExclusions();
       for (const item of root.querySelectorAll("[data-layout]")) item.setAttribute("aria-pressed", String(item.dataset.layout === layout.value));
       const cards = layout.value === "board";
       const currentTeam = teams.find(({ key }) => key === lib.teamKey(team.value));
       el("title").textContent = cards && scope.value === "non-essential" ? "Shutdown board"
         : scope.value === "teams" && currentTeam ? currentTeam.name + " resources" : scope.selectedOptions[0].textContent;
-      renderTeamLinks();
 
-      el("note").textContent = cards ? "Track Non-essential EC2 instances from tagging through shutdown. Use Table to review the full inventory." : {
+      el("note").textContent = cards ? "Drag eligible cards to Notified or Stopped to review the next action." : {
         mine: viewer ? "Resources linked to " + viewer + " across AWS accounts." : "No signed-in email available. Choose All Resources to browse inventory.",
         critical: "Critical instances stay online during shutdown.",
         "non-essential": "Only running instances enter the shutdown plan." + (shutdown?.stopDate ? " Target date " + shutdown.stopDate + "." : ""),
@@ -456,15 +928,20 @@ export const workspaceView = {
         all: "EC2 instances, EBS volumes and unassociated Elastic IPs.",
         teams: "Browse resources by their AWS Team tag.",
       }[scope.value];
-      loadExclusions();
-      rows = lib.workspaceRows(resources, { viewer, accounts, excludeNames, scope: scope.value, account: account.value, priority: cards ? "" : priority.value, team: team.value, query: search.value });
+      const nodeCount = resources.filter(lib.isEksNode).length;
+      el("eks-control").hidden = !eks.checked && (!nodeCount || ["mine", "missing"].includes(scope.value));
+      el("eks-count").textContent = nodeCount;
+      const matches = lib.workspaceRows(resources, { viewer, accounts, excludeNames, excludeKeys, excludeEks: eks.checked,
+        scope: scope.value, account: account.value, priority: cards ? "" : priority.value, team: team.value, query: search.value });
+      const byState = lib.workspaceStateGroups(matches, cards);
+      rows = lib.sortWorkspaceRows(byState[instanceState.value], sort.value, direction.value);
+      for (const { item, count, value } of stateButtons) {
+        item.setAttribute("aria-pressed", String(value === instanceState.value));
+        count.textContent = byState[value].length;
+      }
+      renderTeamLinks();
       const lanes = new Map(stages.map(({ id }) => [id, []]));
-      if (cards) rows = rows.filter((row) => {
-        const stage = lib.shutdownStage(row);
-        if (!stage) return false;
-        lanes.get(stage).push(row);
-        return true;
-      });
+      if (cards) for (const row of rows) lanes.get(lib.shutdownStage(row)).push(row);
       const keys = new Set(rows.map((r) => r.key));
       for (const key of selected) if (!keys.has(key)) selected.delete(key);
       summary();
@@ -505,7 +982,7 @@ export const workspaceView = {
     }
     function switchScope(value) {
       scope.value = value;
-      account.value = priority.value = search.value = team.value = "";
+      account.value = priority.value = search.value = team.value = instanceState.value = "";
       update();
     }
     for (const item of root.querySelectorAll("[data-layout]")) item.onclick = () => {
@@ -515,7 +992,14 @@ export const workspaceView = {
     };
 
     search.oninput = account.onchange = priority.onchange = team.onchange = update;
-    el("reset").onclick = () => { saveExclusions([]); switchScope(scope.value); filterToggle.focus(); };
+    el("reset").onclick = () => {
+      saveExclusions([]);
+      excludeKeys.clear();
+      eks.checked = false;
+      saveResources();
+      switchScope(scope.value);
+      filterToggle.focus();
+    };
     el("all").onchange = () => {
       selected.clear();
       if (el("all").checked) for (const r of rows) selected.add(r.key);
@@ -544,23 +1028,40 @@ export const workspaceView = {
           (failures.length ? " · " + failures.length + " failed. " + failures[0].error : ""));
       } finally { saving = false; render(); }
     };
-    ctx.bindQuery({ scope: "workspace-scope", layout: "workspace-layout", q: "workspace-search", account: "workspace-account", team: "workspace-team", priority: "workspace-priority" }, () => {
+    ctx.bindQuery({ scope: "workspace-scope", layout: "workspace-layout", state: "workspace-state", sort: "workspace-sort", dir: "workspace-direction",
+      q: "workspace-search", account: "workspace-account", team: "workspace-team", priority: "workspace-priority" }, () => {
       selected.clear(); limit = page; feedback(""); render();
     });
     ctx.notifyTargets(targets);
     ctx.onShow(render);
-    ctx.onData((_, resources) => {
+    function refreshTeams(resources) {
       const selectedTeam = lib.teamKey(team.value);
       teams = lib.workspaceTeams(resources);
       team.replaceChildren(new Option("All teams", ""), ...teams.map(({ key, name }) => new Option(name, key)));
       if (selectedTeam && !teams.some(({ key }) => key === selectedTeam)) team.append(new Option(selectedTeam, selectedTeam));
       team.value = selectedTeam;
       render();
-    });
-    ctx.onLabels(render);
+    }
+    ctx.onData((_, resources) => refreshTeams(resources));
+    ctx.onLabels(refreshTeams);
   },
   styles: `
 #view-workspace .ws-main{display:grid;gap:16px;min-width:0;container-type:inline-size}
+#view-workspace search{display:grid;gap:12px;min-width:0}
+#view-workspace #workspace-storage:empty,#view-workspace #workspace-glob-status:empty{display:none}
+#view-workspace .ws-eks{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line-2);background:var(--surface);padding:7px 10px;border-radius:9px;font-size:13px;font-weight:600;cursor:pointer}
+#view-workspace .ws-eks:has(:checked),#view-workspace #workspace-manage{background:var(--accent-wash);border-color:var(--accent);color:var(--accent-ink)}
+#view-workspace .ws-eks:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+#view-workspace .ws-exclude{min-height:26px;padding:2px 5px;font-size:12px;gap:4px;background:transparent;border-color:transparent;color:var(--muted)}
+#view-workspace .ws-exclude svg{width:14px;height:14px}
+#view-workspace .ws-node{display:grid;gap:4px;justify-items:start}
+#view-workspace .ws-node .ws-exclude{padding-inline:0;color:var(--accent-ink)}
+#view-workspace .ws-exclude:hover,#view-workspace .ws-exclude:focus-visible{background:var(--accent-wash);color:var(--accent-ink)}
+#view-workspace #workspace-hidden h2{font-size:15px;margin-block-end:4px}
+#view-workspace #workspace-hidden-list{max-height:35dvh;overflow:auto;font-size:13px}
+#view-workspace #workspace-hidden-list li{padding:8px 4px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#view-workspace #workspace-hidden-list strong{display:block}
+@media(pointer:coarse){#view-workspace :is(.ws-exclude,.ws-eks,#workspace-manage,#workspace-restore,#workspace-exclude-selected,#workspace-hidden-list button){min-height:48px}}
 #view-workspace .ws-switch button{font-size:13px;background:none;border-color:transparent;color:var(--muted)}
 #view-workspace .ws-switch button[aria-pressed=true],#view-workspace .ws-switch button:hover{background:var(--accent-wash);color:var(--accent-ink)}
 #view-workspace .ws-row,#view-workspace .ws-all{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
@@ -568,6 +1069,17 @@ export const workspaceView = {
 #view-workspace h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.04em;line-height:1.25;margin-bottom:5px}
 #view-workspace .ws-switch{display:flex;padding:3px;background:var(--surface);border:1px solid var(--line);border-radius:11px}
 #view-workspace .ws-switch button{padding:6px 10px}
+#view-workspace .ws-states{max-width:100%;flex-wrap:wrap}
+#view-workspace .ws-states button{gap:5px;padding-inline:8px;flex:auto}
+#view-workspace .ws-states button[aria-pressed=true]{border-color:var(--accent)}
+#view-workspace .ws-sort{gap:5px}
+#view-workspace #workspace-sort-fields{display:contents}
+#view-workspace .ws-sort>span{padding-inline:5px}
+#view-workspace .ws-sort button{padding:5px 8px;gap:5px;font-size:12px;color:var(--muted);border-color:transparent;background:none}
+#view-workspace .ws-sort button:is(:hover,[aria-pressed=true]){background:var(--accent-wash);color:var(--accent-ink)}
+#view-workspace .ws-sort button[aria-pressed=true]{border-color:var(--accent)}
+#view-workspace #workspace-sort-clear{text-decoration:underline;text-underline-offset:3px}
+@media(pointer:coarse){#view-workspace :is(.ws-states,.ws-sort) button{min-height:48px}}
 #view-workspace :is(select,input){max-width:100%;min-width:0;font-size:13px}
 #view-workspace #workspace-exclusions{display:grid;gap:6px}
 #view-workspace #workspace-globs{flex:1 1 240px;min-width:0}
@@ -589,6 +1101,21 @@ export const workspaceView = {
 #view-workspace .ws-team-links button{white-space:normal;overflow-wrap:anywhere;text-align:start;min-width:0;background:var(--surface)}
 #view-workspace .ws-tags{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%}
 #view-workspace .ws-team-tag{font-size:11px;color:var(--accent-ink);background:var(--accent-wash);border:1px solid var(--line);border-radius:6px;white-space:normal;overflow-wrap:anywhere;text-align:start;padding:2px 5px;max-width:100%}
+#view-workspace .ws-assign-team{color:var(--accent-ink);font-size:12px;border:1px dashed var(--line-2);padding:3px 7px;min-height:26px;background:transparent}
+#view-workspace .ws-assign-team:hover{background:var(--accent-wash);border-color:var(--accent)}
+#workspace-ownership{width:min(510px,calc(100% - 24px));overflow-wrap:anywhere}
+#workspace-ownership #workspace-target{font-size:13px;color:var(--muted)}
+#workspace-ownership .field{display:grid;gap:6px;min-width:0}
+#workspace-ownership .field .small{font-weight:400}
+#workspace-ownership input{width:100%;font-size:16px}
+#workspace-ownership .ws-row{justify-content:end}
+#workspace-presets{display:grid;gap:4px;padding:3px;max-height:30dvh;overflow:auto;scroll-padding:4px}
+#workspace-presets button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;text-align:start;white-space:normal;padding:8px 10px;font-size:13px;color:var(--text)}
+#workspace-presets strong{font-weight:650}
+#workspace-presets button:is(:focus-visible,:hover){background:var(--accent-wash);border-color:var(--accent)}
+#workspace-presets button span:last-child{grid-column:2;grid-row:1/3;font-size:12px;color:var(--accent-ink)}
+#workspace-team-status:empty{display:none}
+@media(pointer:coarse){#view-workspace .ws-assign-team,#workspace-ownership button{min-height:48px}}
 #view-workspace .ws-all{font-size:13px;margin-inline-start:auto}
 #view-workspace #workspace-bulk,#view-workspace #workspace-feedback{background:var(--accent-wash);padding:10px 14px;border-radius:10px;font-size:13px}
 #view-workspace #workspace-clear{margin-inline-end:auto}
@@ -627,6 +1154,11 @@ export const workspaceView = {
 @container (width < 977px){#view-workspace .ws-stage-jumps{display:flex}}
 @container (width < 540px){#view-workspace .ws-board{grid-template-columns:repeat(4,clamp(235px,83cqi,320px));gap:10px}}
 #view-workspace .ws-board section{--stage:var(--c0);display:grid;align-content:start;gap:10px;min-width:0;min-height:190px;background:var(--track);border:1px solid var(--line);border-radius:14px;padding:10px}
+#view-workspace .ws-board [data-drop-target]{border-color:var(--accent);background:var(--accent-wash);outline:2px dashed var(--accent);outline-offset:-4px}
+#view-workspace .ws-board [data-dragging]{opacity:.5}
+#view-workspace .ws-drag-handle{justify-self:start;display:inline-flex;align-items:center;gap:6px;min-height:32px;max-width:100%;white-space:normal;text-align:start;cursor:grab;-webkit-user-select:none;user-select:none}
+#view-workspace .ws-drag-handle:active{cursor:grabbing}
+@media(forced-colors:active){#view-workspace .ws-board [data-drop-target]{outline-color:Highlight}}
 #view-workspace .ws-board [data-stage=tagged]{--stage:var(--warn)}
 #view-workspace .ws-board [data-stage=notified]{--stage:var(--c1)}
 #view-workspace .ws-board [data-stage=confirmed]{--stage:var(--accent)}
@@ -659,6 +1191,9 @@ export const workspaceView = {
  #view-workspace tbody td:nth-child(n+3)::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
 }
 @container (width < 540px){
+ #view-workspace .ws-states{width:100%}
+ #view-workspace .ws-states button{padding-inline:4px;gap:3px}
+ #view-workspace .ws-states .ws-stage-count{padding-inline:4px}
  #view-workspace #workspace-summary{grid-template-columns:1fr}
  #view-workspace #workspace-summary>div+div{display:none}
  #view-workspace tbody tr{grid-template-columns:1fr}
