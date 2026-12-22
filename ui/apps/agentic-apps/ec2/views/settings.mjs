@@ -94,7 +94,7 @@ export const settingsView = {
       inventory.disabled = !admin || busy;
       el("access").textContent = data.teamSettingsRevision === null ? "Settings unavailable. Reload to try again."
         : !data.teamSettingsAvailable ? "Team mailboxes are managed by deployment configuration."
-        : !admin ? "Only dashboard administrators can edit these settings." : "";
+        : !admin ? "You have read-only access to team settings." : "";
       const items = (data.teamOwners || []).map(({ team, ownerEmail }, i) => h("li", {},
         h("div", {}, h("strong", { text: team }), h("span", { text: ownerEmail })),
         admin ? h("div", {},

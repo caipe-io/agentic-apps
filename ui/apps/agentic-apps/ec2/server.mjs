@@ -52,7 +52,15 @@ const priorityEditors = new Set((process.env.EC2_PRIORITY_ALLOWED_SUBJECTS || ""
 // Members of these Grid teams may save labels and use Stop/Start where those are enabled.
 const editorTeams = parseEditorTeams(process.env.EC2_EDITOR_TEAMS);
 if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requires EC2_PRIORITY_MONGODB_URI to read Grid teams.");
-const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
+const gridDatabase = editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null;
+const teamMembership = createTeamMembership(gridDatabase, editorTeams);
+const settingsTeams = parseEditorTeams(process.env.EC2_TEAM_SETTINGS_TEAMS);
+if (settingsTeams.some((slug) => !editorTeams.includes(slug))) {
+  throw new Error("EC2_TEAM_SETTINGS_TEAMS must be a subset of EC2_EDITOR_TEAMS.");
+}
+// Use the signed subject and Grid membership records. A resource Team tag grants no access.
+const settingsMembership = settingsTeams.length === editorTeams.length
+  ? teamMembership : createTeamMembership(gridDatabase, settingsTeams);
 const shutdownSettings = ec2ShutdownConfiguration(process.env);
 const ownerEmailDomains = parseOwnerEmailDomains(process.env.EC2_OWNER_EMAIL_DOMAINS);
 const defaultTeams = parseTeamOwners(process.env.EC2_TEAM_OWNERS, ownerEmailDomains);
@@ -292,8 +300,8 @@ async function handlePriorityRequest(request, response) {
       return;
     }
     if (input.kind === "team-settings") {
-      if (!canManageTeamSettings(identity)) {
-        sendJson(response, 403, { success: false, error: "Only administrators can change team settings." });
+      if (!canManageTeamSettings(identity, await settingsMembership.isMember(identity))) {
+        sendJson(response, 403, { success: false, error: "You do not have permission to change team settings." });
         return;
       }
       if (!teamSettings) {
@@ -541,7 +549,7 @@ async function handleOverview(request, response, url) {
     labelsWritable: Boolean(labels && labelWritesEnabled),
     teamProfiles: labelTags.teamProfiles, teamClearProfiles: labelTags.teamClearProfiles, teamOwners: settings.teamOwners, suggestInventory: settings.suggestInventory,
     teamSettingsRevision: settings.revision, teamSettingsAvailable: settingsAvailable,
-    canManageTeamSettings: settingsAvailable && labelWritesEnabled && canManageTeamSettings(request.caipeIdentity),
+    canManageTeamSettings: settingsAvailable && labelWritesEnabled && canManageTeamSettings(request.caipeIdentity, await settingsMembership.isMember(request.caipeIdentity)),
     labelAccounts, labelTagKeys: labelTags.enabled ? labelTagKeys(labelTags) : null,
     // Label editors (admins, listed editors, editor teams), where the bot is set up and notices can be recorded.
     canNotifyOwners: Boolean(webexBot && labels && priorities && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),

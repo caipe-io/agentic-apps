@@ -2,8 +2,8 @@ import { normalizeOwnerEmail, teamName } from "./labels.mjs";
 
 export class SettingsConflict extends Error {}
 
-export function canManageTeamSettings(identity) {
-  return Boolean(identity?.subject && identity.raw?.is_admin === true && identity.scopes?.includes("ec2:read"));
+export function canManageTeamSettings(identity, settingsTeamMember = false) {
+  return Boolean(identity?.subject && (identity.raw?.is_admin === true || settingsTeamMember === true) && identity.scopes?.includes("ec2:read"));
 }
 
 // Team names remain values, never database keys. A saved empty list replaces deployment defaults.

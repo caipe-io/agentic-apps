@@ -6,9 +6,15 @@ const domains = ["example.org"];
 const team = { team: "Example Team", ownerEmail: "group@example.org" };
 const initial = { revision: 0, teamOwners: [team], suggestInventory: true };
 
-test("only authenticated read-scoped administrators can manage the directory", () => {
+test("directory access requires a signed administrator or verified settings team member with read scope", () => {
   const admin = { subject: "example", scopes: ["ec2:read"], raw: { is_admin: true } };
   assert.equal(canManageTeamSettings(admin), true);
+  const member = { ...admin, raw: {} };
+  assert.equal(canManageTeamSettings(member, true), true);
+  assert.equal(canManageTeamSettings(member, false), false);
+  assert.equal(canManageTeamSettings(member, "true"), false);
+  assert.equal(canManageTeamSettings({ ...member, scopes: [] }, true), false);
+  assert.equal(canManageTeamSettings({ ...member, subject: "" }, true), false);
   for (const id of [null, {}, { ...admin, subject: "" }, { ...admin, scopes: [] }, { ...admin, raw: { is_admin: "true" } }]) {
     assert.equal(canManageTeamSettings(id), false);
   }
