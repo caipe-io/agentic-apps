@@ -18,6 +18,16 @@ export function resourceTeams(resource) {
   return teams;
 }
 
+export function teamEditReason(row, profiles, readOnlyReason) {
+  if (readOnlyReason) return readOnlyReason;
+  if (row.ownerExclusion) return row.ownerExclusion + " · ownership editing is excluded.";
+  if (!profiles?.includes(row.profile)) return "Team editing is off for " + row.profile + ".";
+  if (row.tags?.some(({ key }) => teamKey(key) === "team" && key !== "Team")) {
+    return "Different tag casing. Reconcile with Team before editing.";
+  }
+  return "";
+}
+
 export function workspaceTeams(resources) {
   const teams = new Map();
   for (const row of resources) {
@@ -183,7 +193,7 @@ export const workspaceView = {
   label: "Workspace",
   lib: { matchesEc2LaunchWizard, matchesInstanceName, parseInstanceGlobs, isEksNode, workspaceRows, workspaceStateGroups, sortWorkspaceRows, lastActiveTime,
     workspaceStatus, workspaceChanges, shutdownStage, shutdownDropTarget, resourceTeams, workspaceTeams, teamKey,
-    validTeamName, teamSuggestions, matchTeams },
+    validTeamName, teamSuggestions, matchTeams, teamEditReason },
   markup: `
   <select id="workspace-scope" aria-label="Resource view" hidden>
     ${resourceScopes.map(([id, title]) => `<option value="${id}">${title}</option>`).join("")}
@@ -886,14 +896,14 @@ export const workspaceView = {
       const kind = row.instanceType || (instance ? "Instance" : row.type === "ebs-volume" ? "Volume" : "IP");
       const tagged = [...lib.resourceTeams(row)].map(([key, label]) =>
         rowFilter(team, key, "team", label, "ws-team-tag", "groups"));
-      if (ctx.canEditResource(row) && !row.ownerExclusion && ctx.data().teamProfiles?.includes(row.profile)) {
-        const action = tagged.length ? "Edit team" : "Assign team";
-        const conflict = row.tags.some(({ key }) => lib.teamKey(key) === "team" && key !== "Team");
-        tagged.push(conflict ? note("Different tag casing. Reconcile with Team before editing.") :
-          h("button", { type: "button", class: "ws-assign-team ghost", title: action, "aria-label": action + " for " + name,
-            "aria-haspopup": "dialog", disabled: saving, onclick: () => openTeam(row) },
-          symbol(tagged.length ? "edit" : "group_add"), tagged.length ? null : action));
-      }
+      const action = tagged.length ? "Edit team" : "Assign team";
+      const reason = lib.teamEditReason(row, ctx.data().teamProfiles, ctx.canEditResource(row) ? "" : ctx.labelReadOnlyReason(row));
+      tagged.push(h("button", { type: "button", class: "ws-assign-team ghost", title: reason || action,
+        "aria-label": action + " for " + name, "aria-haspopup": "dialog", disabled: saving,
+        "aria-disabled": reason ? "true" : null, "aria-description": reason || null,
+        onclick: reason ? null : () => openTeam(row) },
+      symbol(tagged.length ? "edit" : "group_add"), tagged.length && !reason ? null : action));
+      if (reason) tagged.push(h("span", { class: "small muted ws-team-reason", text: reason }));
       const hide = h("button", { type: "button", class: "ws-exclude", disabled: saving,
         "aria-label": "Exclude " + name + " " + row.resourceId, title: "Exclude this resource from your workspace and Webex batches",
         onclick: () => exclude([row], open) }, symbol("visibility_off"));
@@ -915,7 +925,7 @@ export const workspaceView = {
       }
       const email = ownerField(row, name);
       const ownership = h("div", { class: "ws-ownership" },
-        h("div", { class: "ws-tags" }, tagged.length ? tagged : note("No team")),
+        h("div", { class: "ws-tags" }, tagged),
         lib.isEksNode(row) ? h("div", { class: "ws-node" }, email,
           h("button", { type: "button", class: "ws-exclude", onclick: () => setEks(true) }, "Exclude all EKS nodes")) : email);
       const group = row.priority || "unclassified";
@@ -1230,6 +1240,8 @@ export const workspaceView = {
 #view-workspace .ws-team-links button{white-space:normal;overflow-wrap:anywhere;text-align:start;min-width:0;background:var(--surface)}
 #view-workspace :is(.ws-tags,.ws-pair,.ws-id){display:flex;align-items:center;gap:3px;min-width:0;max-width:100%}
 #view-workspace .ws-tags{flex-wrap:wrap}
+#view-workspace .ws-assign-team[aria-disabled=true]{color:var(--muted);cursor:not-allowed;background:none}
+#view-workspace .ws-team-reason{flex-basis:100%;overflow-wrap:anywhere}
 #view-workspace .ws-ownership{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
 #view-workspace :is(.ws-copy,.ws-assign-team,.ws-email-edit,.ws-edit-label){min-height:26px;min-width:26px;padding:3px}
 #view-workspace :is(.ws-ownership,.ws-info,.ws-edit-label) svg{width:15px;height:15px}

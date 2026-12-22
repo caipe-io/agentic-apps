@@ -243,3 +243,17 @@ test("Launch Wizard combines both signals with workspace filters and excludes no
   assert.deepEqual(filter("security-group"), [grouped, both]);
   assert.deepEqual(filter("any", { account: "primary" }), [tagged]);
 });
+
+test("team editing explains disabled actions and respects each account and resource", () => {
+  const { lib } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace");
+  const profiles = ["primary", "secondary"];
+  for (const row of [primary, secondary, volume]) assert.equal(lib.teamEditReason(row, profiles), "");
+  assert.match(lib.teamEditReason(secondary, ["primary"]), /secondary/);
+  assert.match(lib.teamEditReason(primary, undefined), /off/);
+  assert.equal(lib.teamEditReason(primary, profiles, "Read only"), "Read only");
+  assert.match(lib.teamEditReason({ ...primary, ownerExclusion: "EKS node" }, profiles), /EKS node/);
+  for (const key of ["TEAM", "team", " Team "]) {
+    assert.match(lib.teamEditReason({ ...primary, tags: [{ key }] }, profiles), /casing/);
+  }
+  assert.equal(lib.teamEditReason({ ...primary, tags: [{ key: "Team" }] }, profiles), "");
+});
