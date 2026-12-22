@@ -49,7 +49,7 @@ test("the landing page embeds escaped configuration and the shared clients", () 
 test("view helpers reach each other by name once sent to the browser", async () => {
   const { DASHBOARD_VIEWS, serializeViews } = await import("./command-center.mjs");
   const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
-  assert.deepEqual(views.map((view) => view.id), ["workspace", "shutdown", "costs", "gpu", "explorer", "investigations"]);
+  assert.deepEqual(views.map((view) => view.id), ["workspace", "shutdown", "costs", "gpu", "explorer", "investigations", "settings"]);
   const gpu = views.find((view) => view.id === "gpu");
   const fleet = gpu.lib.gpuFleet([{ type: "ec2-instance", gpu: true, instanceType: "g5.xlarge", state: "running", monthly: 700, findings: [], usage: { avgCpu: 1 } }]);
   assert.equal(fleet.models[0].model, "NVIDIA A10G");

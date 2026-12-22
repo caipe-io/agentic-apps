@@ -10,6 +10,7 @@ import { runEc2PriorityReview } from "./priority-ui.mjs";
 import { costsView } from "./views/costs.mjs";
 import { explorerView } from "./views/explorer.mjs";
 import { gpuView } from "./views/gpu.mjs";
+import { settingsView } from "./views/settings.mjs";
 import { investigationsView } from "./views/investigations.mjs";
 import { shutdownView } from "./views/shutdown.mjs";
 import { dashboardSearch, LEGACY_TABS, readDashboardLocation, readQueryFields, writeQueryFields } from "./url-state.mjs";
@@ -17,7 +18,7 @@ import { resourceScopes, workspaceView } from "./views/workspace.mjs";
 import { ownerMessages, reviewNotices } from "./notices.mjs";
 
 /** Dashboard modules, in order. Each is a module that follows views/CONTRACT.md. */
-export const DASHBOARD_VIEWS = [workspaceView, shutdownView, costsView, gpuView, explorerView, investigationsView];
+export const DASHBOARD_VIEWS = [workspaceView, shutdownView, costsView, gpuView, explorerView, investigationsView, settingsView];
 
 /** Configured mailboxes first, then addresses used most often in the current inventory. */
 export function ownerEmailSuggestions(resources, presets, normalize, tagStore) {
@@ -65,7 +66,7 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   const navIcons = {
     mine: "person", all: "stacks", teams: "groups", critical: "shield", "non-essential": "power_settings_new",
     unclassified: "label", missing: "mail_off", board: "view_kanban", shutdown: "event_note", investigations: "troubleshoot",
-    overview: "dashboard", costs: "monitoring", gpu: "memory", explorer: "travel_explore",
+    overview: "dashboard", costs: "monitoring", gpu: "memory", explorer: "travel_explore", settings: "tune",
   };
   const item = (view, label, scope, layout) => {
     const href = scope && scope !== "mine" ? "?view=workspace&amp;scope=" + scope + (layout ? "&amp;layout=" + layout : "") : "?view=" + view;
@@ -77,7 +78,8 @@ export function renderCommandCenter({ basePath, appPath, compact, configuration 
   const sidebar = group("Resources", resourceScopes.map(([id, label]) => item("workspace", label, id))) +
     group("Operations", [item("workspace", "Shutdown board", "non-essential", "board"), item("shutdown", "Shutdown plan"), item("investigations", "Investigations")]) +
     group("Insights", [item("overview", "Fleet overview"), item("costs", "Costs &amp; analytics"), item("gpu", "GPU"),
-      ...(configuration.resourceExplorer ? [item("explorer", "Resource Explorer")] : [])]);
+      ...(configuration.resourceExplorer ? [item("explorer", "Resource Explorer")] : [])]) +
+    group("Settings", [item("settings", "Team management")]);
   const panels = views.map((view) => `<section class="viewpanel" id="view-${view.id}" data-view-panel aria-labelledby="${view.id === "workspace" ? "workspace-title" : "tab-" + view.id}" tabindex="-1"${view === workspaceView ? "" : " hidden"}>${view.markup}</section>`).join("");
   const viewStyles = views.map((view) => view.styles).join("\n");
   const config = JSON.stringify({ basePath, appPath, compact, configuration }).replaceAll("<", "\\u003c");
@@ -282,6 +284,10 @@ ${renderMicrofrontendClient("ec2")}
     <label class="field">Owner email<input id="label-owner-email" type="email" list="owner-email-options" maxlength="254" autocomplete="off" spellcheck="false"></label>
     <label class="field" id="label-priority-field">Priority<select id="label-priority"><option value="">Unclassified</option>${priorityOptions}</select></label>
     <label class="field">Lifecycle<select id="label-life"><option value="">None</option>${lifecycleOptions}</select></label>
+    <div class="label-actions" id="label-resets" hidden>
+      <button type="button" id="reset-owner-email" class="ghost">Reset email</button>
+      <label id="reset-team-field"><input type="checkbox" id="reset-team"> Remove Team tag</label>
+    </div>
     <p class="small muted" id="label-hint"></p>
     <div class="label-actions"><button class="primary" type="submit" id="label-save" disabled>Save labels</button>
     <p class="small muted" id="label-status" role="status"></p></div>
@@ -461,7 +467,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     return normalizeEmail(value, configuration.ownerEmailDomains || []);
   }
   function ownerEmails(rows, presets) {
-    return suggestEmails(rows, presets, emailOf, Boolean(state.data.labelTagKeys));
+    return suggestEmails(state.data.suggestInventory === false ? [] : rows, presets, emailOf, Boolean(state.data.labelTagKeys));
   }
   function refreshOwnerEmails() {
     const emails = ownerEmails(state.resources, state.data.teamOwners || []);
@@ -1016,6 +1022,14 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       $("label-owner").placeholder = $("label-owner-email").placeholder = resource.ownerExclusion + " · no individual owner";
     }
     $("label-save").disabled = true;
+    $("reset-owner-email").disabled = !editable;
+    $("reset-owner-email").hidden = !editable || resource.ownerExclusion || resource.ownerEmailSource !== "label";
+    const canRemoveTeam = editable && !resource.ownerExclusion && state.data.teamClearProfiles?.includes(resource.profile) &&
+      resource.tags.some((tag) => tag.key === "Team");
+    $("reset-team").checked = false;
+    $("reset-team").disabled = !canRemoveTeam;
+    $("reset-team-field").hidden = !canRemoveTeam;
+    $("label-resets").hidden = $("reset-owner-email").hidden && !canRemoveTeam;
     $("label-hint").textContent = resource.ownerReply?.decision === "keep" ? "Owner requested Keep online. Marking Non-essential puts this instance back in the plan." : "Non-essential adds an instance to the shutdown plan. Saving does not stop it or notify its owner.";
     $("label-hint").hidden = !editable || resource.type !== "ec2-instance";
     $("label-status").classList.toggle("notice", !editable);
@@ -1031,10 +1045,17 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (state.data.labelTagKeys) return resource.tags.find((tag) => tag.key === (state.data.ownerTagKeys[0] || "Owner"))?.value || "";
     return resource.ownerSource === "label" ? resource.owner : "";
   }
+  $("reset-owner-email").onclick = () => {
+    const field = $("label-owner-email");
+    field.value = "";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    $("label-status").textContent = "Save labels to remove the email override. An owner or alias may supply a fallback.";
+    field.focus();
+  };
   $("label-form").addEventListener("input", () => {
     const row = detailResource;
     if (!row || !canEditResource(row)) return;
-    $("label-save").disabled = $("label-owner").value.trim() === editableOwner(row) &&
+    $("label-save").disabled = !$("reset-team").checked && $("label-owner").value.trim() === editableOwner(row) &&
       $("label-owner-email").value.trim().toLowerCase() === (row.ownerEmailSource === "label" ? row.ownerEmail : "") &&
       $("label-life").value === (row.lifecycle || "") && $("label-priority").value === (row.priority || "");
     $("label-status").textContent = "";
@@ -1044,6 +1065,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const resource = detailResource;
     if (!resource || $("label-save").disabled || !canEditResource(resource)) return;
     const item = itemFor(resource);
+    if ($("reset-team").checked) item.team = null;
     const owner = $("label-owner").value.trim();
     if (owner !== editableOwner(resource)) item.owner = owner || null;
     const rawEmail = $("label-owner-email").value.trim();
@@ -1052,7 +1074,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if ((email || null) !== (resource.ownerEmailSource === "label" ? resource.ownerEmail : null)) item.ownerEmail = email || null;
     if (($("label-life").value || null) !== resource.lifecycle) item.lifecycle = $("label-life").value || null;
     if (resource.type === "ec2-instance" && ($("label-priority").value || null) !== resource.priority) Object.assign(item, { priority: $("label-priority").value || null, priorityRevision: resource.priorityRevision });
-    if (!["owner", "ownerEmail", "lifecycle", "priority"].some((key) => Object.hasOwn(item, key))) { $("label-status").textContent = "Nothing changed."; return; }
+    if (!["team", "owner", "ownerEmail", "lifecycle", "priority"].some((key) => Object.hasOwn(item, key))) { $("label-status").textContent = "Nothing changed."; return; }
     if (item.priority === null && !resource.priorityRevision) delete item.priority;
     for (const el of $("label-form").elements) el.disabled = true;
     $("label-status").textContent = "Saving…";
@@ -1606,6 +1628,12 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       canEditResource, labelReadOnlyReason, ownerEmailEditor, ownerEmails, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
       hasEmailDraft: (key) => emailDrafts.has(key),
+      saveTeamSettings: async (settings) => {
+        const updated = await post("/api/workload-priority", { kind: "team-settings", ...settings }, "Team settings could not be saved.");
+        labelVersion += 1;
+        Object.assign(state.data, { teamOwners: updated.teamOwners, teamSettingsRevision: updated.revision, suggestInventory: updated.suggestInventory });
+        refreshOwnerEmails();
+      },
       saveTeam: async (row, team, ownerEmail) => {
         const current = state.byKey.get(row.key);
         if (!current || !canEditResource(current) || current.ownerExclusion || current.labelRevision !== row.labelRevision ||
@@ -2060,6 +2088,7 @@ dialog.sheet{height:calc(100dvh - var(--assistant-space));max-height:calc(100dvh
 .source-card textarea{width:100%;min-width:0;resize:vertical}
 #detail-body{display:grid;gap:14px;min-width:0}
 #label-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr));gap:12px;padding:16px;background:var(--raised);border:1px solid var(--line);border-radius:12px}
+#label-form #reset-team{width:auto}
 #label-form h2,#label-hint,.label-actions{grid-column:1/-1}
 #label-form h2{font-size:15px}#label-form :is(input,select),#label-form .field{min-width:0;width:100%}
 .label-actions{display:flex;gap:12px;align-items:center}.label-actions p{overflow-wrap:anywhere}

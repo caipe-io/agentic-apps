@@ -46,6 +46,9 @@ test("Team is opt-in for both the tag store and the target's session policy", ()
   const config = { ...configuration, accounts: [{ profile: "primary" }, { profile: "secondary" }] };
   const env = { EC2_LABEL_STORE: "tags", EC2_TEAM_TAG_ACCOUNTS: "primary" };
   const settings = ec2LabelTagConfiguration(env, config);
+  assert.deepEqual(settings.teamClearProfiles, []);
+  assert.throws(() => ec2LabelTagConfiguration({ ...env, EC2_TEAM_CLEAR_ACCOUNTS: "secondary" }, config), /subset/);
+  assert.deepEqual(ec2LabelTagConfiguration({ ...env, EC2_TEAM_CLEAR_ACCOUNTS: "primary" }, config).teamClearProfiles, ["primary"]);
   assert.ok(labelTagKeys(settings, config.accounts[0]).includes("Team"));
   assert.ok(!labelTagKeys(settings, config.accounts[1]).includes("Team"));
   assert.ok(!labelTagKeys(ec2LabelTagConfiguration({}, config)).includes("Team"));
@@ -66,11 +69,14 @@ test("team and email share one write and preserve unrelated tags, including the 
   assert.deepEqual(aws.calls, [{ resource: target.resourceId, set: [
     { Key: "OwnerEmail", Value: change.ownerEmail }, { Key: "Team", Value: change.team }], remove: [] }]);
   assert.deepEqual(aws.tags().slice(0, original.length), original);
-  await labels.save({ target, team: "Other", revision: saved.revision });
+  const other = await labels.save({ target, team: "Other", revision: saved.revision });
   assert.equal(aws.tags().find(({ key }) => key === "OwnerEmail").value, change.ownerEmail);
   await assert.rejects(labels.save({ ...change, revision: saved.revision }), StaleLabelError);
   await assert.rejects(labels.save({ ...change, target: { ...target, profile: "secondary" } }), /disabled/);
   assert.equal(aws.calls.length, 2);
+  await labels.save({ target, team: null, revision: other.revision });
+  assert.deepEqual(aws.calls.at(-1).remove, ["Team"]);
+  assert.deepEqual(aws.tags(), [...original, { key: "OwnerEmail", value: change.ownerEmail }]);
 });
 
 test("a Team-only resource has a revision and differently cased tags never get a duplicate", async () => {

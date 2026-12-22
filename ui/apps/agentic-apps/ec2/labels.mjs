@@ -177,7 +177,7 @@ export function parseTeamOwners(value, domains = []) {
 }
 
 /** One bulk request: each item may change team, owner, owner email, lifecycle and (instances only) priority. */
-export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [], teamProfiles = [] } = {}) {
+export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [], teamProfiles = [], teamClearProfiles = [] } = {}) {
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > EC2_LABEL_BATCH_LIMIT) {
     throw new Error("Apply between 1 and " + EC2_LABEL_BATCH_LIMIT + " label changes at a time.");
   }
@@ -191,7 +191,7 @@ export function parseEc2LabelBatch(input, configuration, { ownerEmailDomains = [
     const change = { target };
     if (Object.hasOwn(item, "team")) {
       if (!teamProfiles.includes(target.profile)) throw new Error("Team tag editing is unavailable in this account.");
-      change.team = teamName(item.team);
+      change.team = item.team === null && teamClearProfiles.includes(target.profile) ? null : teamName(item.team);
     }
     if (Object.hasOwn(item, "owner")) {
       if (item.owner !== null && (typeof item.owner !== "string" || !OWNER.test(item.owner.trim()))) throw new Error("Owners use up to 120 letters, numbers and common punctuation.");

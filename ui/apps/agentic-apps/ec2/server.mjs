@@ -24,6 +24,7 @@ import { buildEc2PriorityReview, EC2_PRIORITY_WRITE_SCOPE, parseEc2PriorityChang
 import { createEc2PriorityStore, StalePriorityError } from "./priority-store.mjs";
 import { createResourceExplorerInventory, readResourceFilters, resourceExplorerScope } from "./resource-explorer.mjs";
 import { createEc2TagLabelStores, createEc2TagWriter, ec2LabelTagConfiguration, labelAccountWritable, labelTagKeys, labelWriteError } from "./tag-labels.mjs";
+import { createTeamSettings, validateTeamSettings, canManageTeamSettings, SettingsConflict } from "./team-settings.mjs";
 import { ownerMessages } from "./notices.mjs";
 
 const configuration = { ...ec2Configuration(), infrastructureSources: readInfrastructureSourceConfiguration() };
@@ -54,7 +55,10 @@ if (editorTeams.length && !priorityMongo) throw new Error("EC2_EDITOR_TEAMS requ
 const teamMembership = createTeamMembership(editorTeams.length ? priorityMongo.db(process.env.EC2_GRID_MONGODB_DATABASE || "caipe") : null, editorTeams);
 const shutdownSettings = ec2ShutdownConfiguration(process.env);
 const ownerEmailDomains = parseOwnerEmailDomains(process.env.EC2_OWNER_EMAIL_DOMAINS);
-const teamOwners = parseTeamOwners(process.env.EC2_TEAM_OWNERS, ownerEmailDomains);
+const defaultTeams = parseTeamOwners(process.env.EC2_TEAM_OWNERS, ownerEmailDomains);
+const settingsId = process.env.EC2_TEAM_SETTINGS_ID?.trim();
+const teamSettings = labelDatabase && settingsId
+  ? createTeamSettings(labelDatabase.collection("team_settings"), settingsId, defaultTeams, ownerEmailDomains) : null;
 // Mail-alias tag keys (EC2_OWNER_ALIAS_TAG_KEYS, none by default) hold the owner's alias; "jdoe" becomes jdoe@<first owner email domain>.
 const ownerAliasTagKeys = parseOwnerAliasTagKeys(process.env.EC2_OWNER_ALIAS_TAG_KEYS);
 // Owner notices are sent as this Webex bot (EC2_WEBEX_BOT_TOKEN, a secret); unset hides the action.
@@ -287,6 +291,28 @@ async function handlePriorityRequest(request, response) {
       sendJson(response, 403, { success: false, error: "Your app access does not include priority editing." });
       return;
     }
+    if (input.kind === "team-settings") {
+      if (!canManageTeamSettings(identity)) {
+        sendJson(response, 403, { success: false, error: "Only administrators can change team settings." });
+        return;
+      }
+      if (!teamSettings) {
+        sendJson(response, 503, { success: false, error: "Team settings storage is unavailable." });
+        return;
+      }
+      const settings = validateTeamSettings(input, ownerEmailDomains);
+      try {
+        const data = await teamSettings.save(settings, identity.subject);
+        console.info("[ec2-team-settings] Saved", { subject: identity.subject, decisionId: identity.decisionId, revision: data.revision, count: data.teamOwners.length });
+        sendJson(response, 200, { success: true, data });
+      } catch (error) {
+        const stale = error instanceof SettingsConflict;
+        if (!stale) console.warn("[ec2-team-settings] Save failed", { error: error.name });
+        sendJson(response, stale ? 409 : 503, { success: false, error: stale
+          ? "Team settings changed. Reload and try again." : "Team settings could not be saved. Try again later." });
+      }
+      return;
+    }
     if (input.kind === "owner-notice") {
       await sendOwnerNotice(input, identity, response);
       return;
@@ -436,7 +462,7 @@ async function sendOwnerNotice(input, identity, response) {
 async function saveLabelBatch(input, identity, response) {
   if (!labels) { sendJson(response, 503, { success: false, error: "Shared label storage is unavailable." }); return; }
   let changes;
-  try { changes = parseEc2LabelBatch(input, configuration, { ownerEmailDomains, teamProfiles: labelTags.teamProfiles }); }
+  try { changes = parseEc2LabelBatch(input, configuration, { ownerEmailDomains, teamProfiles: labelTags.teamProfiles, teamClearProfiles: labelTags.teamClearProfiles }); }
   catch (error) { sendJson(response, 400, { success: false, error: error.message }); return; }
   const results = [];
   for (const change of changes) {
@@ -444,7 +470,7 @@ async function saveLabelBatch(input, identity, response) {
     const result = { accountId: target.accountId, region: target.region, resourceId: target.resourceId };
     const row = fleet.findResource(target);
     if (!row) { results.push({ ...result, error: "The resource is not in the latest scan of this account and region." }); continue; }
-    if (ownerExclusion(row, configuration.ownerExcludeGlobs) && (change.team || change.owner || change.ownerEmail)) {
+    if (ownerExclusion(row, configuration.ownerExcludeGlobs) && (change.team !== undefined || change.owner || change.ownerEmail)) {
       results.push({ ...result, error: "Excluded instances cannot be assigned an individual owner." });
       continue;
     }
@@ -490,6 +516,16 @@ async function handleOverview(request, response, url) {
       labelStatus = "unavailable";
     }
   }
+  let settings = { teamOwners: defaultTeams, suggestInventory: true, revision: 0 };
+  let settingsAvailable = Boolean(teamSettings);
+  if (teamSettings) {
+    try { settings = await teamSettings.load(); }
+    catch (error) {
+      console.warn("[ec2-team-settings] Read failed", { error: error.name });
+      settingsAvailable = false;
+      settings = { teamOwners: [], suggestInventory: false, revision: null };
+    }
+  }
   const teamMember = await teamMembership.isMember(request.caipeIdentity);
   instances = instances.map((row) => ({
     ...row, ownerExclusion: ownerExclusion(row, configuration.ownerExcludeGlobs),
@@ -503,7 +539,9 @@ async function handleOverview(request, response, url) {
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
     labelsWritable: Boolean(labels && labelWritesEnabled),
-    teamProfiles: labelTags.teamProfiles, teamOwners,
+    teamProfiles: labelTags.teamProfiles, teamClearProfiles: labelTags.teamClearProfiles, teamOwners: settings.teamOwners, suggestInventory: settings.suggestInventory,
+    teamSettingsRevision: settings.revision, teamSettingsAvailable: settingsAvailable,
+    canManageTeamSettings: settingsAvailable && labelWritesEnabled && canManageTeamSettings(request.caipeIdentity),
     labelAccounts, labelTagKeys: labelTags.enabled ? labelTagKeys(labelTags) : null,
     // Label editors (admins, listed editors, editor teams), where the bot is set up and notices can be recorded.
     canNotifyOwners: Boolean(webexBot && labels && priorities && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),

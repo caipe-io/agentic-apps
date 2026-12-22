@@ -22,6 +22,7 @@ constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
 
 | Member | What it is |
 |---|---|
+| `saveTeamSettings({revision, teamOwners, suggestInventory})` | Save the directory as an administrator. Refreshes owner email suggestions and rejects stale revisions. |
 | `root` | The panel element, `<section id="view-<id>" role="tabpanel">` |
 | `boot` | `{ basePath, appPath, compact, configuration }`; configuration has `accounts` [{profile, accountId, label}], `regions`, `agentId`, `powerProfiles`, `labelsEnabled`, `resourceExplorer` (bool), `shutdown` ({title, stopDate, resumeDate}) |
 | `lib` | This view's `lib` functions |
