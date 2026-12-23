@@ -138,8 +138,15 @@ appears when you enter a query. See [Tabs](#tabs) for other views.
   scopes at a time. It reuses the cached instance inventory and adds 14 days of
   daily CloudWatch `CPUUtilization` (`GetMetricData`), EBS volumes
   (`DescribeVolumes`) and Elastic IPs (`DescribeAddresses`). It repeats on the
-  inventory cache lifetime; **Rescan** starts one early. A failed scope keeps its
-  last good result and shows the error. `GET /api/overview` returns the merged
+  inventory cache lifetime (every eight hours by default). Each scheduled run
+  reads inventory from AWS before updating the dashboard. The scan controls
+  apply across all configured accounts and regions, regardless of current filters.
+  **Rescan** recalculates findings using cached inventory. **Force refresh from AWS**
+  bypasses the inventory cache first. Both are read-only. Concurrent refreshes
+  share one run. A failed scope keeps its last good result and shows the error.
+  `GET /api/overview?refresh=aws` requests a fresh read, while `?refresh=1`
+  requests a cached rescan. Poll `GET /api/overview` until `scanning` is false.
+  `GET /api/overview` returns the merged
   result, waste findings, label proposals and the caller's edit and power access.
 - **Waste rules** (`waste.mjs`), all labeled as rules in the UI:
   idle running instance (busiest day under 5% CPU over at least 7 days; saves the

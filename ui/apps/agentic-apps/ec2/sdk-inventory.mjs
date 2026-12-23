@@ -144,7 +144,6 @@ export function createAwsInventoryService(configuration, { clientsForScope = cre
   async function refreshAll() {
     if (refreshTask) return refreshTask;
     refreshState.refreshing = true; refreshState.startedAt = new Date(now()).toISOString(); refreshState.completedScopes = 0; refreshState.failures = [];
-    refreshState.nextRefreshAt = new Date(now() + ttl).toISOString();
     const queue = configuration.accounts.flatMap((account) => configuration.regions.map((region) => ({ profile: account.profile, accountId: account.accountId || null, region })));
     refreshTask = (async () => {
       const worker = async () => {
@@ -184,12 +183,14 @@ export function createAwsInventoryService(configuration, { clientsForScope = cre
     })();
     return refreshTask;
   }
-  function startBackgroundRefresh({ setTimer = setTimeout, clearTimer = clearTimeout, onRefresh = () => {} } = {}) {
+  function startBackgroundRefresh({ setTimer = setTimeout, clearTimer = clearTimeout, refresh = refreshAll, onRefresh = () => {} } = {}) {
     if (!backgroundStopped) return () => {};
     backgroundStopped = false;
     const run = async () => {
       if (backgroundStopped) return;
-      const result = await refreshAll(); onRefresh(result);
+      refreshState.nextRefreshAt = new Date(now() + ttl).toISOString();
+      await refresh();
+      onRefresh(cacheStatus());
       if (backgroundStopped) return;
       const delay = refreshState.failures.length ? Math.min(ttl, 5 * 60_000) : Math.max(1000, Date.parse(refreshState.nextRefreshAt) - now());
       refreshState.nextRefreshAt = new Date(now() + delay).toISOString();

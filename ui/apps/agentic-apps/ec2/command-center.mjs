@@ -100,7 +100,11 @@ ${symbols}
   <button type="button" id="dashboard-nav-toggle" class="ghost" aria-expanded="false" aria-controls="mobile-navigation" aria-label="Open navigation">${icon("menu")}</button>
   <div class="wordmark"><span class="mark">${icon("layers")}</span>AWS Resources</div>
   <div class="agents" id="agents" aria-label="Agents"></div>
-  <p class="scan small" id="scan" role="status"></p>
+  <div class="scan small" id="scan">
+    <span id="scan-status" role="status">Connecting…</span>
+    <button type="button" class="ghost small" id="rescan" aria-disabled="true" aria-label="Rescan" title="Recalculate findings using cached inventory">${icon("refresh")}<span>Rescan</span></button>
+    <button type="button" class="ghost small" id="force-refresh" aria-disabled="true" title="Read fresh inventory from AWS for all configured accounts and regions">Force refresh from AWS</button>
+  </div>
   <button type="button" class="ghost small" id="notify-webex" hidden title="Message the owners of what is on screen, or of the selected resources">${CHAT}Notify on Webex</button>
   <button type="button" id="ask-aws" aria-expanded="false" hidden>${icon("chat_bubble")}Ask AWS</button>
 </div></header>
@@ -910,31 +914,54 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
   function renderScan() {
     const data = state.data;
-    if (!data) { $("scan").textContent = "Connecting…"; return; }
-    const ready = data.scopes.filter((scope) => ["ready", "stale"].includes(scope.status)).length;
-    const time = data.completedAt ? new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(data.completedAt)) : null;
-    $("scan").replaceChildren(data.scanning ? h("span", { class: "pulse", "aria-hidden": "true" }) : "", h("span", {}, data.scanning ? "Scanning " + ready + "/" + data.scopes.length + " account regions" : time ? "Scanned at " + time : "Waiting for first scan"),
-      h("button", { type: "button", class: "ghost small", disabled: data.scanning || null, onclick: () => load(true), "aria-label": "Rescan" }, symbol("refresh"), h("span", {}, "Rescan")));
+    if (!data) return;
+    const time = (stamp) => new Date(stamp).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const status = $("scan-status");
+    const failed = data.scopes.filter((scope) => ["stale", "error"].includes(scope.status)).length;
+    if (data.scanning) {
+      const phase = data.readingInventory ? "Reading AWS" : "Scanning";
+      status.textContent = phase + " · " + data.completedScopes + "/" + data.scopes.length;
+    } else {
+      status.textContent = data.completedAt ? "Scanned at " + time(data.completedAt) : "Waiting for first scan";
+      if (failed) status.textContent += " · " + failed + " failed";
+    }
+    status.title = data.nextRefreshAt ? "Next automatic AWS refresh at " + time(data.nextRefreshAt) : "";
+    $("rescan").setAttribute("aria-disabled", String(data.scanning));
+    $("force-refresh").setAttribute("aria-disabled", String(data.scanning));
     setAgent("Inventory agent", data.scanning);
     setAgent("Waste agent", data.scanning);
   }
 
   // ---------- Loading ----------
   let pollTimer;
+  for (const [id, mode] of [["rescan", "1"], ["force-refresh", "aws"]]) {
+    $(id).onclick = () => {
+      if ($(id).getAttribute("aria-disabled") === "true") return;
+      $("rescan").setAttribute("aria-disabled", "true");
+      $("force-refresh").setAttribute("aria-disabled", "true");
+      $("scan-status").textContent = mode === "aws" ? "Contacting AWS…" : "Starting scan…";
+      void load(mode);
+    };
+  }
   async function load(refresh = false) {
     clearTimeout(pollTimer);
     const version = labelVersion;
     try {
-      const response = await fetch(route("/api/overview" + (refresh ? "?refresh=1" : "")), { credentials: "same-origin", headers: { accept: "application/json" } });
+      const response = await fetch(route("/api/overview" + (refresh ? "?refresh=" + refresh : "")), { credentials: "same-origin", headers: { accept: "application/json" } });
       const payload = await readJson(response, "The AWS overview is unavailable.");
       // A snapshot started before a completed write may still carry the old revisions.
       if (version !== labelVersion) { pollTimer = setTimeout(() => load(false), 1000); return; }
       const wasScanning = state.data?.scanning;
+      const wasRefreshing = state.data?.refreshing;
       state.data = payload.data;
       normalize(state.data);
       $("banner").hidden = true;
       if (state.data.labelStatus === "unavailable") { $("banner").hidden = false; $("banner").textContent = "Shared labels could not be read. Owner, priority and lifecycle labels may be missing."; }
-      if (refresh) activity("Inventory agent", "started a fresh scan of " + state.data.scopes.length + " account regions.");
+      if (refresh) activity("Inventory agent", (refresh === "aws" ? "requested fresh AWS inventory for " : "requested a rescan of ") + state.data.scopes.length + " account regions.");
+      if (wasRefreshing && !state.data.scanning) {
+        const failed = state.data.scopes.filter((scope) => ["stale", "error"].includes(scope.status)).length;
+        toast(failed ? "AWS refresh incomplete. Check account coverage in Fleet overview." : "AWS inventory refreshed.");
+      }
       if (wasScanning && !state.data.scanning) activity("Waste agent", "found " + state.data.findings.length + " recommendations worth " + money(state.data.findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0)) + "/month.");
       preserveEditor(() => {
         renderScan(); render();
@@ -942,7 +969,12 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       });
       resolveNotice();
       if (state.data.scanning) pollTimer = setTimeout(() => load(false), 5000);
+      else if (state.data.nextRefreshAt) {
+        const untilRefresh = Date.parse(state.data.nextRefreshAt) - Date.now();
+        pollTimer = setTimeout(() => load(false), Math.max(30_000, untilRefresh + 5000));
+      }
     } catch (error) {
+      renderScan();
       $("banner").hidden = false; $("banner").textContent = error.message;
       pollTimer = setTimeout(() => load(false), 15_000);
     }
@@ -2142,7 +2174,22 @@ svg.symbol{width:18px;height:18px;flex:none;fill:currentColor;pointer-events:non
 #nav-collapse,#dashboard-nav-toggle{padding:8px}
 #ask-aws{color:var(--accent-ink);border-color:color-mix(in oklab,var(--accent) 30%,var(--line));background:var(--accent-wash);font-size:13px}
 #ask-aws:hover,#ask-aws[aria-expanded=true]{border-color:var(--accent)}
-#scan button{border-color:var(--line);min-height:32px}
+#scan button{border-color:var(--line);min-height:32px;white-space:nowrap}
+#scan #force-refresh{background:var(--accent-wash);color:var(--accent-ink);border-color:var(--accent)}
+#scan button[aria-disabled=true]{opacity:.6;cursor:wait}
+#scan #force-refresh[aria-disabled=false]:hover{background:var(--accent);color:var(--on-accent)}
+@media(max-width:640px){
+  #dashboard-status #rescan span{display:none}
+  #dashboard-status .agents{display:none}
+  #dashboard-status #scan{gap:4px}
+  #dashboard-status #scan-status{flex-basis:100%}
+  #dashboard-status #force-refresh{padding-inline:4px}
+}
+@media(max-width:360px){
+  #dashboard-status #scan{display:grid;grid-template-columns:auto minmax(0,1fr)}
+  #dashboard-status #scan-status{grid-column:1/-1;line-height:1.2}
+  #dashboard-status #force-refresh{white-space:normal;line-height:1.2}
+}
 #mobile-navigation{margin:0;width:min(300px,90vw);border-radius:0 16px 16px 0}
 #mobile-navigation #dashboard-nav-links{overflow:auto;padding:14px}
 #mobile-navigation a{min-height:44px}
@@ -2162,7 +2209,8 @@ svg.symbol{width:18px;height:18px;flex:none;fill:currentColor;pointer-events:non
 }
 @media(max-width:640px){
   .top-inner{padding-inline:8px;font-size:13px}
-  .top-inner .mark,.top-inner #scan span,.top-inner #notify-webex .i{display:none}
+  .top-inner .mark,.top-inner #rescan span,.top-inner #notify-webex .i{display:none}
+  .top-inner #scan{flex-wrap:wrap;justify-content:end}
   .top-inner #scan button,#ask-aws{padding:7px}
   .top-inner #notify-webex{font-size:11px}
 }

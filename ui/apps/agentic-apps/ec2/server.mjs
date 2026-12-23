@@ -212,21 +212,24 @@ const server = createServer(async (request, response) => {
 });
 
 let stopBackgroundRefresh;
-let stopFleetScan;
 let labelTagTimer;
 server.listen(Number(process.env.EC2_APP_PORT || "3043"), () => {
   console.log(`AWS Resource Dashboard listening on http://localhost:${server.address().port}`);
-  if (configuration.backgroundRefreshEnabled) stopFleetScan = fleet.start();
   // Labels another deployment saved as tags show up within one refresh, without a full rescan.
   if (labelTags.enabled) {
     const refreshLabels = () => { void fleet.refreshTags(labelTagKeys(labelTags)).then((updated) => { if (updated) console.info("[ec2-label-tags] Label tags refreshed", { updated }); }).finally(() => { labelTagTimer = setTimeout(refreshLabels, labelTags.refreshMs); labelTagTimer.unref?.(); }); };
     labelTagTimer = setTimeout(refreshLabels, labelTags.refreshMs); labelTagTimer.unref?.();
   }
-  if (configuration.backgroundRefreshEnabled) stopBackgroundRefresh = inventory.startBackgroundRefresh({ onRefresh: (status) => console.log("[ec2] Background cache refresh", { completedScopes: status.completedScopes, totalScopes: status.totalScopes, failures: status.failures, nextRefreshAt: status.nextRefreshAt }) });
+  if (configuration.backgroundRefreshEnabled) {
+    stopBackgroundRefresh = inventory.startBackgroundRefresh({
+      refresh: () => fleet.scan({ refreshInventory: true }),
+      onRefresh: ({ completedScopes, totalScopes, failures, nextRefreshAt }) =>
+        console.log("[ec2] Background cache refresh", { completedScopes, totalScopes, failures, nextRefreshAt }),
+    });
+  }
 });
 server.on("close", () => {
   stopBackgroundRefresh?.();
-  stopFleetScan?.();
   clearTimeout(labelTagTimer);
   void priorityMongo?.close();
 });
@@ -506,9 +509,11 @@ async function saveLabelBatch(input, identity, response) {
 }
 
 async function handleOverview(request, response, url) {
-  if (url.searchParams.get("refresh") === "1") void fleet.scan({ force: !fleet.snapshot().scanning });
-  else void fleet.scan();
+  const refresh = url.searchParams.get("refresh");
+  void fleet.scan({ force: refresh === "1", refreshInventory: refresh === "aws" });
   const snapshot = fleet.snapshot();
+  const { refreshing: readingInventory, completedScopes, nextRefreshAt } = inventory.cacheStatus();
+  if (readingInventory) snapshot.completedScopes = completedScopes;
   let labelStatus = labels ? "ready" : "disabled";
   let { instances, volumes, addresses } = snapshot;
   if (labels) {
@@ -541,7 +546,7 @@ async function handleOverview(request, response, url) {
   }));
   const proposals = proposeLabels({ instances, volumes, addresses, findings: snapshot.findings }, configuration.ownerTagKeys);
   sendJson(response, 200, { success: true, data: {
-    ...snapshot, instances, volumes, addresses, proposals, labelStatus,
+    ...snapshot, readingInventory, nextRefreshAt, instances, volumes, addresses, proposals, labelStatus,
     rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys, ownerAliasTagKeys,
     powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),

@@ -14,7 +14,8 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
   let running = null;
   let startedAt = null;
   let completedAt = null;
-  let timer;
+  let refreshing = false;
+  let completedScopes = 0;
 
   function key(scope) { return scope.profile + ":" + scope.region; }
 
@@ -81,12 +82,17 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
     }));
   }
 
-  async function scanScope(scope) {
+  async function scanScope(scope, failures) {
     const entry = results.get(key(scope));
     entry.status = "scanning";
     const warnings = [];
     const signal = AbortSignal.timeout(120_000);
     try {
+      // A failed AWS refresh leaves the old cache readable. Never label it as fresh.
+      if (failures.has(key(scope))) {
+        Object.assign(entry, { status: entry.scannedAt ? "stale" : "error", error: failures.get(key(scope)) });
+        return;
+      }
       const { rows, warnings: inventoryWarnings, accountId } = await readInstances(scope);
       warnings.push(...inventoryWarnings);
       const clients = clientsForScope(scope);
@@ -104,20 +110,43 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
     }
   }
 
-  function scan({ force = false } = {}) {
-    if (running) return running;
-    if (!force && completedAt && Date.parse(completedAt) + ttl > now()) return Promise.resolve();
+  async function collect(refreshInventory) {
     startedAt = new Date(now()).toISOString();
+    completedScopes = 0;
+    const failures = new Map();
+    if (refreshInventory) {
+      // Finish the inventory pass first so we never race the background cache writer.
+      const status = await inventory.refreshAll();
+      for (const failure of status.failures) failures.set(key(failure), failure.error);
+    }
     const queue = [...scopes];
-    const worker = async () => { while (queue.length) await scanScope(queue.shift()); };
-    running = Promise.all([worker(), worker()]).finally(() => { running = null; completedAt = new Date(now()).toISOString(); });
-    return running;
+    const worker = async () => {
+      while (queue.length) {
+        await scanScope(queue.shift(), failures);
+        completedScopes += 1;
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    completedAt = new Date(now()).toISOString();
+  }
+
+  function scan({ force = false, refreshInventory = false } = {}) {
+    if (running && (!refreshInventory || refreshing)) return running;
+    if (!refreshInventory && !force && completedAt && Date.parse(completedAt) + ttl > now()) return Promise.resolve();
+    // Queue at most one live refresh behind a cached rescan. Other callers join it.
+    const previous = running;
+    refreshing = refreshInventory;
+    const task = (previous ? previous.then(() => collect(true)) : collect(refreshInventory)).finally(() => {
+      if (running === task) { running = null; refreshing = false; }
+    });
+    running = task;
+    return task;
   }
 
   function snapshot() {
     const entries = [...results.values()];
     return {
-      scanning: Boolean(running), startedAt, completedAt,
+      scanning: Boolean(running), refreshing, completedScopes, startedAt, completedAt,
       scopes: entries.map(({ profile, accountId, region, status, scannedAt, warnings, error, instances, volumes }) => ({ profile, accountId, region, status, scannedAt, warnings, error: error || null, instanceCount: instances.length, volumeCount: volumes.length })),
       instances: entries.flatMap((entry) => entry.instances),
       volumes: entries.flatMap((entry) => entry.volumes.filter((volume) => volume.state === "available")),
@@ -209,11 +238,5 @@ export function createFleetScan(configuration, { inventory, clientsForScope, now
     return updated;
   }
 
-  function start() {
-    const run = () => { void scan({ force: true }).finally(() => { timer = setTimeout(run, ttl); timer.unref?.(); }); };
-    run();
-    return () => clearTimeout(timer);
-  }
-
-  return { scan, snapshot, start, applyInstanceState, hasResource, findInstance, findResource, applyTags, refreshTags };
+  return { scan, snapshot, applyInstanceState, hasResource, findInstance, findResource, applyTags, refreshTags };
 }
