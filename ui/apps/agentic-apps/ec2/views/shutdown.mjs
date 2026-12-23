@@ -251,35 +251,35 @@ export const shutdownView = {
 #view-shutdown th,#view-shutdown td{padding:8px 10px;border-block-end:1px solid var(--line);text-align:start;vertical-align:middle}
 #view-shutdown thead th{position:sticky;inset-block-start:0;background:var(--raised);z-index:1;font-weight:600}
 #view-shutdown td.num,#view-shutdown th.num{text-align:end;font-variant-numeric:tabular-nums}
-#view-shutdown .sd-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem}
+#view-shutdown .sd-id,#view-shutdown + #shutdown-keep-dialog .sd-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem}
 #view-shutdown .sd-link{background:none;border:0;padding:0;color:var(--text);font:inherit;text-align:start;cursor:pointer;text-decoration:underline;text-decoration-color:var(--line-2);text-underline-offset:3px}
 #view-shutdown .sd-plan[data-plan=stop-here]{color:var(--text)}
 #view-shutdown .sd-plan[data-plan=owner]{color:var(--muted)}
 #view-shutdown .sd-plan[data-plan=stopped]{color:var(--muted)}
 #view-shutdown .sd-empty{padding:28px;text-align:center}
 #view-shutdown .sd-note{margin:0 0 10px}
-#view-shutdown dialog{max-inline-size:min(40rem,94vw);border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text);padding:20px}
-#view-shutdown dialog::backdrop{background:rgb(0 0 0 / .45)}
-#view-shutdown .sd-progress{list-style:none;margin:12px 0;padding:0;max-block-size:16rem;overflow:auto;font-size:.85rem}
-#view-shutdown .sd-progress li{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-block-end:1px solid var(--line)}
-#view-shutdown .sd-progress [data-status=failed]{color:var(--crit)}
-#view-shutdown .sd-progress [data-status=requested]{color:var(--good)}
+#view-shutdown dialog,#view-shutdown + #shutdown-keep-dialog{max-inline-size:min(40rem,94vw);border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text);padding:20px}
+#view-shutdown dialog::backdrop,#view-shutdown + #shutdown-keep-dialog::backdrop{background:rgb(0 0 0 / .45)}
+#view-shutdown .sd-progress,#view-shutdown + #shutdown-keep-dialog .sd-progress{list-style:none;margin:12px 0;padding:0;max-block-size:16rem;overflow:auto;font-size:.85rem}
+#view-shutdown .sd-progress li,#view-shutdown + #shutdown-keep-dialog .sd-progress li{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-block-end:1px solid var(--line)}
+#view-shutdown .sd-progress [data-status=failed],#view-shutdown + #shutdown-keep-dialog .sd-progress [data-status=failed]{color:var(--crit)}
+#view-shutdown .sd-progress [data-status=requested],#view-shutdown + #shutdown-keep-dialog .sd-progress [data-status=requested]{color:var(--good)}
 #view-shutdown .sd-notices{max-block-size:22rem;overflow:auto;display:grid;gap:8px}
 #view-shutdown .sd-notices details{border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px}
 #view-shutdown .sd-notices summary{cursor:pointer;font-weight:600}
 #view-shutdown .sd-notices pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;margin:8px 0 0;font-family:inherit}
-#view-shutdown .sd-actions{display:flex;justify-content:flex-end;gap:8px;margin-block-start:12px}
-#view-shutdown .sd-keep{list-style:none;margin:12px 0;padding:0;display:grid;gap:6px;max-block-size:18rem;overflow:auto}
-#view-shutdown .sd-keep li{display:grid;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius)}
-#view-shutdown .sd-keep li[data-disabled]{opacity:.75}
-#view-shutdown .sd-keep fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 14px}
-#view-shutdown .sd-keep legend{padding:0}
-#view-shutdown .sd-keep-all{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#view-shutdown .sd-actions,#view-shutdown + #shutdown-keep-dialog .sd-actions{display:flex;justify-content:flex-end;gap:8px;margin-block-start:12px}
+#view-shutdown + #shutdown-keep-dialog .sd-keep{list-style:none;margin:12px 0;padding:0;display:grid;gap:6px;max-block-size:18rem;overflow:auto}
+#view-shutdown + #shutdown-keep-dialog .sd-keep li{display:grid;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius)}
+#view-shutdown + #shutdown-keep-dialog .sd-keep li[data-disabled]{opacity:.75}
+#view-shutdown + #shutdown-keep-dialog .sd-keep fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 14px}
+#view-shutdown + #shutdown-keep-dialog .sd-keep legend{padding:0}
+#view-shutdown + #shutdown-keep-dialog .sd-keep-all{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 #view-shutdown .sd-reply{white-space:nowrap}
 #view-shutdown .sd-reply[data-reply=confirmed]{color:var(--good)}
 #view-shutdown .sd-reply[data-reply=awaiting]{color:var(--warn)}
 #view-shutdown .sd-reply[data-reply=not-notified]{color:var(--muted)}
-#view-shutdown textarea{inline-size:100%;box-sizing:border-box;margin-block:4px 8px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text)}
+#view-shutdown + #shutdown-keep-dialog textarea{inline-size:100%;box-sizing:border-box;margin-block:4px 8px;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text)}
 #view-shutdown .sd-kept{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-block-end:12px;padding:10px 14px}
 #view-shutdown .sd-kept p{margin:0}
 #view-shutdown .sd-reply[data-reply=kept]{color:var(--accent,var(--good))}
@@ -337,7 +337,7 @@ export const shutdownView = {
   <div class="sd-actions"><button type="button" class="ghost" id="shutdown-cancel">Cancel</button><button type="button" class="primary" id="shutdown-go" disabled>Stop</button></div>
 </dialog>
 <dialog id="shutdown-keep-dialog" aria-labelledby="shutdown-keep-title">
-  <h3 id="shutdown-keep-title">Can we stop these over the break?</h3>
+  <h3 id="shutdown-keep-title">Review shutdown request</h3>
   <p id="shutdown-keep-summary"></p>
   <div class="sd-keep-all" id="shutdown-keep-all"><span class="small muted">Set all:</span> <button type="button" class="ghost" id="shutdown-keep-all-stop">OK to stop</button> <button type="button" class="ghost" id="shutdown-keep-all-keep">Keep online</button></div>
   <ul class="sd-keep" id="shutdown-keep-list"></ul>
@@ -355,7 +355,10 @@ export const shutdownView = {
     const config = ctx.boot.configuration;
     const shutdown = config.shutdown || {};
     const accountLabels = Object.fromEntries(config.accounts.map((account) => [account.profile, account.label || account.profile]));
-    const $ = (id) => ctx.root.querySelector("#" + id);
+    // Keep the shared reply dialog visible even when the shutdown plan is hidden.
+    const keepDialog = ctx.root.querySelector("#shutdown-keep-dialog");
+    ctx.root.after(keepDialog);
+    const $ = (id) => (id.startsWith("shutdown-keep-") ? keepDialog : ctx.root).querySelector("#" + id);
     const selected = new Set();
     let plan = { rows: [], totals: {} };
     let kept = [];
@@ -694,7 +697,6 @@ export const shutdownView = {
 
     // Owner reply: notice links open here (#view=shutdown&respond=i-…[&choice=stop|keep]; older links use keep=).
     // The owner answers OK to stop or Keep online per instance; the server checks the signed-in email against each owner email.
-    const keepDialog = $("shutdown-keep-dialog");
     const linkRequest = (params) => {
       const respond = params?.get("respond");
       const legacy = params?.get("keep");
@@ -713,11 +715,11 @@ export const shutdownView = {
     }
     function openKeep() {
       if (!pendingKeep.ids.length || !ctx.data() || keeping) return;
-      const { ids, choice } = pendingKeep;
+      const { ids, choice, row } = pendingKeep;
       pendingKeep = { ids: [], choice: null };
       const viewer = ctx.data().viewer || {};
       const writable = Boolean(ctx.canKeepOnline?.());
-      keepChoices = lib.replyChoices(ctx.resources(), ids, { viewerEmail: viewer.email, canEdit: ctx.canEditLabels(), choice });
+      keepChoices = lib.replyChoices(row ? [row] : ctx.resources(), ids, { viewerEmail: viewer.email, canEdit: ctx.canEditLabels(), choice });
       keepInputs.clear();
       const eligible = keepChoices.filter((item) => item.status === "eligible");
       $("shutdown-keep-list").replaceChildren(...keepChoices.map((item, index) => {
@@ -801,6 +803,19 @@ export const shutdownView = {
         update(ctx.resources());
         ctx.refresh?.();
       }
+    });
+    ctx.onReviewReply?.({
+      canReview(row) {
+        const { viewer, labelAccounts } = ctx.data();
+        if (!ctx.canKeepOnline() || (labelAccounts && !labelAccounts.includes(row.profile))) return false;
+        return lib.replyChoices([row], [row.resourceId], {
+          viewerEmail: viewer?.email, canEdit: ctx.canEditLabels(),
+        })[0].status === "eligible";
+      },
+      open(row) {
+        pendingKeep = { ids: [row.resourceId], choice: null, row };
+        openKeep();
+      },
     });
     ctx.onLink?.((params) => { pendingKeep = linkRequest(params); openKeep(); });
 

@@ -24,6 +24,13 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
 - Collapse the sidebar with the panel icon. The shutdown board defaults to
   the icon rail. A manual preference applies to both layouts in this browser.
   On small screens, use the menu button to open navigation.
+- On the **Shutdown board**, drag a card by its body or use the dotted grip on
+  touch screens. The highlighted column opens the same review as the card button.
+  **Tagged → Notified** opens a Webex preview. **Notified → Ready to stop** lets
+  owners and authorized editors review a reply. **Ready to stop → Stopped**
+  opens the stop confirmation for users with power access. Dropping a card
+  never sends a notice, saves a reply or stops an instance on its own.
+  Use **Details** to edit labels, assign a team or exclude the instance.
 - Click a team, owner email or priority to filter by that exact value. Click
   again or remove its chip to undo. Filters combine with search and state.
   **Clear filters** preserves exclusions. Shared URLs include active filters,

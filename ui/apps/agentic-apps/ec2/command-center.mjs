@@ -1696,6 +1696,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       },
       canEditLabels: () => Boolean(state.data?.canEditLabels), canManagePower: () => Boolean(state.data?.canManagePower),
       canPower,
+      onReviewReply: (handler) => { entry.reply = handler; },
+      canReviewReply: (row) => views.get("shutdown")?.reply?.canReview(row),
+      reviewReply: (row) => views.get("shutdown")?.reply?.open(row),
       reviewStop: (key) => {
         const resource = state.byKey.get(key);
         if (resource?.state === "running" && canPower(resource)) void openPower(resource, "stop");

@@ -184,10 +184,11 @@ export function shutdownStage(row) {
   return row.notice ? "notified" : "tagged";
 }
 
-export function shutdownDropTarget(row, { canReviewNotice, canStop }) {
+export function shutdownDropTarget(row, { canReviewNotice, canReviewReply, canStop }) {
   if (row.state !== "running") return null;
   const stage = shutdownStage(row);
   if (stage === "tagged" && canReviewNotice && row.ownerEmail && !row.ownerExclusion) return "notified";
+  if (stage === "notified" && canReviewReply) return "confirmed";
   if (stage === "confirmed" && canStop) return "stopped";
   return null;
 }
@@ -907,7 +908,7 @@ export const workspaceView = {
       });
       return h("div", {}, display, editor);
     }
-    function fields(row) {
+    function fields(row, compact = false) {
       const name = row.name || row.resourceId;
       const check = h("input", { type: "checkbox", checked: selected.has(row.key), disabled: saving,
         "aria-label": "Select " + name, onchange: () => {
@@ -933,16 +934,17 @@ export const workspaceView = {
       const hide = h("button", { type: "button", class: "ws-exclude", disabled: saving,
         "aria-label": "Exclude " + name + " " + row.resourceId, title: "Exclude this resource from your workspace and Webex batches",
         onclick: () => exclude([row], open) }, symbol("visibility_off"));
-      const info = h("div", { class: "ws-info" }, open,
-        instance ? identifier(row) : note(row.resourceId),
+      const id = instance ? identifier(row) : note(row.resourceId);
+      const info = h("div", { class: "ws-info" }, compact ? null : open, compact ? null : id,
+        compact ? note(kind) : null,
         row.wizard?.resourceGroupId || row.wizard?.consoleGroup ? h("div", { class: "ws-wizard" },
           row.wizard.resourceGroupId ? rowFilter(wizard, "tag", "Launch Wizard", "Wizard tag", "ws-wizard-tag", "label") : null,
           row.wizard.consoleGroup ? rowFilter(wizard, "security-group", "security group pattern", "Wizard group", "ws-wizard-group", "shield") : null) : null,
         instance && sort.value === "last-active" ? activeLabel(row) : null,
         !ctx.canEditResource(row) ? note(ctx.labelReadOnlyReason(row)) : null);
       const state = h("div", { class: "ws-resource-state" },
-        ctx.stateBadge(row), note(kind), ctx.accountBadge(row.profile, { region: row.region }),
-        instance && status !== row.state ? note(status) : null);
+        ctx.stateBadge(row), compact ? null : note(kind), ctx.accountBadge(row.profile, { region: row.region }),
+        !compact && instance && status !== row.state ? note(status) : null);
       const keep = row.ownerReply?.decision === "keep";
       const badge = ctx.priorityBadge(row);
       if (keep && badge?.tagName === "SELECT" && row.priority !== "non-essential") {
@@ -958,7 +960,7 @@ export const workspaceView = {
       const priorityField = instance ? h("div", { class: "ws-pair", "data-priority": group },
         rowFilter(priority, group, "priority", groups.get(group), "ws-priority"),
         badge?.matches("select") ? editBadge(badge, "Priority", name) : null) : note("Not applicable");
-      return { check, info, state, ownership, priority: priorityField, life: editBadge(ctx.lifecycleBadge(row), "Lifecycle", name),
+      return { check, open, id, info, state, ownership, priority: priorityField, life: editBadge(ctx.lifecycleBadge(row), "Lifecycle", name),
         cost: h("strong", { class: "num", text: ctx.money(row.monthly) }), hide };
     }
     function priorityHeader() {
@@ -996,82 +998,156 @@ export const workspaceView = {
         })));
     }
     const boardResults = el("results");
+    const expandedCards = new Set();
     let boardDrag;
     const dropTarget = (row) => lib.shutdownDropTarget(row, {
-      canReviewNotice: ctx.canReviewNotices() && ctx.canEditResource(row), canStop: ctx.canPower(row),
+      canReviewNotice: ctx.canReviewNotices() && ctx.canEditResource(row),
+      canReviewReply: row.notice && ctx.canReviewReply(row),
+      canStop: ctx.canPower(row),
     });
     function reviewBoardDrop(key, destination) {
       const row = rows.find((item) => item.key === key);
       if (!row || dropTarget(row) !== destination) return;
       if (destination === "notified") ctx.notify([key], { scope: row.name || row.resourceId });
-      else ctx.reviewStop(key);
+      else if (destination === "confirmed") ctx.reviewReply(row);
+      else if (destination === "stopped") ctx.reviewStop(key);
     }
     function endBoardDrag() {
       if (!boardDrag) return;
-      delete boardDrag.card.dataset.dragging;
-      delete boardDrag.lane.dataset.dropTarget;
+      const { card, lane } = boardDrag;
+      delete card.dataset.dragging;
+      delete lane.dataset.dropTarget;
+      delete lane.dataset.over;
       boardDrag = null;
     }
-    function startBoardDrag(event, card, row, destination) {
+    function beginBoardDrag(card, row, destination) {
       endBoardDrag();
       const lane = boardResults.querySelector('[data-stage="' + destination + '"]');
-      if (!lane || !event.dataTransfer) { event.preventDefault(); return; }
-      const bounds = card.getBoundingClientRect();
-      event.dataTransfer.setData("application/x-ec2-board-card", "card");
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setDragImage(card, event.clientX - bounds.left, event.clientY - bounds.top);
+      if (!lane || dropTarget(row) !== destination) return false;
       boardDrag = { key: row.key, card, lane };
       card.dataset.dragging = "";
       lane.dataset.dropTarget = "";
+      return true;
     }
-    boardResults.addEventListener("dragover", (event) => {
-      if (!boardDrag?.lane.contains(event.target)) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-    });
-    boardResults.addEventListener("drop", (event) => {
-      if (!boardDrag?.lane.contains(event.target)) return;
-      event.preventDefault();
+    function finishBoardDrag(target) {
       const { key, lane } = boardDrag;
       endBoardDrag();
-      reviewBoardDrop(key, lane.dataset.stage);
+      if (lane.contains(target)) reviewBoardDrop(key, lane.dataset.stage);
+    }
+    boardResults.addEventListener("dragover", (event) => {
+      if (!boardDrag) return;
+      event.preventDefault();
+      const over = boardDrag.lane.contains(event.target);
+      boardDrag.lane.toggleAttribute("data-over", over);
+      event.dataTransfer.dropEffect = over ? "move" : "none";
     });
+    boardResults.addEventListener("drop", (event) => {
+      if (!boardDrag) return;
+      event.preventDefault();
+      finishBoardDrag(event.target);
+    });
+    function enableCardDrag(card, grip, row, destination) {
+      card.draggable = true;
+      card.addEventListener("pointerdown", (event) => {
+        card.draggable = !event.target.closest("input, select, textarea, .ws-card-details");
+      });
+      card.addEventListener("pointerup", () => { card.draggable = true; });
+      card.addEventListener("pointercancel", () => { card.draggable = true; });
+      card.addEventListener("dragstart", (event) => {
+        if (event.target !== card || !event.dataTransfer || !beginBoardDrag(card, row, destination)) {
+          event.preventDefault();
+          return;
+        }
+        event.dataTransfer.setData("application/x-ec2-board-card", "card");
+        event.dataTransfer.effectAllowed = "move";
+      });
+      card.addEventListener("dragend", endBoardDrag);
+      // Allow scrolling through the card on touch screens. Only the grip captures swipes.
+      grip.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "mouse" || !event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        if (beginBoardDrag(card, row, destination)) grip.setPointerCapture(event.pointerId);
+      });
+      function touchTarget(event) {
+        const bounds = boardResults.getBoundingClientRect();
+        // Reveal the next column at the right edge, leaving a little room under the finger.
+        if (event.clientX > bounds.right + 12) return null;
+        if (event.clientX > bounds.right - 36) {
+          const overflow = boardDrag.lane.getBoundingClientRect().right - bounds.right;
+          if (overflow > 0) boardResults.scrollLeft += overflow;
+        }
+        return document.elementFromPoint(Math.min(event.clientX, bounds.right - 2), event.clientY);
+      }
+      grip.addEventListener("pointermove", (event) => {
+        if (!grip.hasPointerCapture(event.pointerId) || boardDrag?.card !== card) return;
+        const { lane } = boardDrag;
+        lane.toggleAttribute("data-over", lane.contains(touchTarget(event)));
+      });
+      grip.addEventListener("pointerup", (event) => {
+        if (grip.hasPointerCapture(event.pointerId) && boardDrag?.card === card) {
+          finishBoardDrag(touchTarget(event));
+        }
+      });
+      grip.addEventListener("lostpointercapture", endBoardDrag);
+    }
+    function boardCard(row) {
+      const { check, open, id, info, state, priority, life, ownership, cost, hide } = fields(row, true);
+      const destination = dropTarget(row);
+      const name = row.name || row.resourceId;
+      const lane = stages.find((stage) => stage.id === destination);
+      const grip = lane ? h("span", { class: "ws-grip", "aria-hidden": "true", title: "Drag to " + lane.title },
+        symbol("drag_indicator")) : null;
+      const details = h("div", { class: "ws-card-details" }, info, ownership,
+        h("div", { class: "ws-row" }, priority, life, hide));
+      const toggle = h("button", { type: "button", class: "ghost ws-card-toggle", "aria-label": "Details for " + name,
+        onclick: () => {
+          if (details.hidden) expandedCards.add(row.key); else expandedCards.delete(row.key);
+          expand(details.hidden);
+        } }, "Details");
+      const ownerSummary = row.ownerEmail && !row.ownerExclusion
+        ? rowFilter(owner, lib.teamKey(row.ownerEmail), "owner email", row.ownerEmail, "ws-email", "mail")
+        : note(row.ownerExclusion || "Missing owner email");
+      function expand(show) {
+        details.hidden = !show;
+        ownerSummary.hidden = show;
+        toggle.setAttribute("aria-expanded", String(show));
+      }
+      expand(expandedCards.has(row.key) || ctx.hasEmailDraft(row.key));
+      cost.title = "Estimated monthly cost";
+      if (row.monthly != null) cost.append("/mo");
+      const card = h("article", { "aria-label": name },
+        h("div", { class: "ws-card-title" }, grip, open, check),
+        h("div", { class: "ws-card-id" }, id, cost), state, ownerSummary);
+      const actions = h("div", { class: "ws-card-actions" }, toggle);
+      if (lane) {
+        const [icon, label] = {
+          notified: ["chat", "Review notice"], confirmed: ["task_alt", "Review reply"], stopped: ["stop_circle", "Review stop"],
+        }[destination];
+        actions.append(h("button", {
+          type: "button", class: "ws-review", title: "Drag to " + lane.title + " or click to " + label.toLowerCase(),
+          "aria-label": label + " for " + name, "aria-haspopup": "dialog",
+          onclick: () => reviewBoardDrop(row.key, destination),
+        }, symbol(icon), label));
+        enableCardDrag(card, grip, row, destination);
+      } else if (row.state === "running") {
+        actions.append(note(row.ownerReply?.decision === "stop" ? "Owner stops" : row.notice ? "Awaiting owner" :
+          row.ownerExclusion ? "Notices excluded" : !row.ownerEmail ? "Email required" : "Read only"));
+      }
+      card.append(actions, details);
+      return h("li", {}, card);
+    }
     function board(lanes) {
       const columns = stages.map(({ id, title, description, empty }) => {
         const items = lanes.get(id);
         const heading = "workspace-stage-" + id;
-        const cards = items.slice(0, limit).map((row) => {
-          const { check, info, state, priority, life, ownership, cost, hide } = fields(row);
-          const card = h("article", {},
-            h("div", { class: "ws-row" }, info, check), state, ownership,
-            h("div", { class: "ws-row" }, priority, life),
-            h("div", { class: "ws-card-cost" }, hide, note("Est. monthly cost"), cost));
-          const destination = dropTarget(row);
-          if (destination) {
-            const label = destination === "notified" ? "Review Webex notice" : "Review stop";
-            const lane = destination === "notified" ? "Notified" : "Stopped";
-            card.append(h("button", {
-              type: "button", class: "ws-drag-handle", draggable: "true",
-              title: "Drag to " + lane + " or select to " + label.toLowerCase(),
-              "aria-label": label + " for " + (row.name || row.resourceId),
-              ondragstart: (event) => startBoardDrag(event, card, row, destination),
-              ondragend: endBoardDrag,
-              onclick: () => reviewBoardDrop(row.key, destination),
-            }, symbol("drag_indicator"), symbol(destination === "notified" ? "chat" : "stop_circle"), label));
-          } else {
-            card.append(h("button", { type: "button", class: "ws-review", onclick: () => ctx.openResource(row.key) },
-              symbol("info"), id === "notified" ? "Review notice details" : "View instance"));
-
-          }
-          return h("li", {}, card);
-        });
+        const cards = items.slice(0, limit).map(boardCard);
         return h("section", { "data-stage": id, "aria-labelledby": heading },
           h("div", { class: "ws-stage-heading" },
             h("h2", { id: heading, tabindex: "-1" },
               symbol({ tagged: "sell", notified: "mark_email_read", confirmed: "task_alt", stopped: "stop_circle" }[id]), title),
             h("span", { class: "ws-stage-count", text: items.length, "aria-hidden": "true" }),
             h("span", { class: "sr-only", text: items.length + " instances" }),
-            h("p", { text: description })),
+            h("p", {}, h("span", { text: description }), h("span", { class: "ws-drop-hint", text: "Drop to review" }))),
           cards.length ? h("ul", {}, cards) : h("p", { class: "ws-stage-empty", text: empty }));
       });
       return h("div", { class: "ws-board" }, columns);
@@ -1090,7 +1166,7 @@ export const workspaceView = {
       el("title").textContent = cards && scope.value === "non-essential" ? "Shutdown board"
         : scope.value === "teams" && currentTeam ? currentTeam.name + " resources" : scope.selectedOptions[0].textContent;
 
-      el("note").textContent = cards ? "Drag eligible cards to Notified or Stopped to review the next action." : {
+      el("note").textContent = cards ? "Drag a card to the highlighted column or use its action to review the next step." : {
         mine: viewer ? "Resources linked to " + viewer + " across AWS accounts." : "No signed-in email available. Choose All Resources to browse inventory.",
         critical: "Critical instances stay online during shutdown.",
         "non-essential": "Only running instances enter the shutdown plan." + (shutdown?.stopDate ? " Target date " + shutdown.stopDate + "." : ""),
@@ -1386,15 +1462,12 @@ export const workspaceView = {
 #view-workspace .ws-resource-state .state[data-state=running]{color:light-dark(#067042,#6ce5ae)}
 #view-workspace .ws-resource-state .state:is([data-state=running],[data-state=stopped]) i{background:currentColor}
 #view-workspace .ws-board-scroll{position:relative;overflow-x:auto;scrollbar-width:thin;padding-block-end:8px}
-#view-workspace .ws-board{display:grid;grid-template-columns:repeat(4,minmax(235px,1fr));gap:12px;align-items:stretch}
+#view-workspace .ws-board{display:grid;grid-template-columns:repeat(4,minmax(235px,1fr));gap:8px;align-items:stretch}
 #view-workspace .ws-stage-jumps{display:none;flex-wrap:wrap;gap:6px}
 @container (width < 977px){#view-workspace .ws-stage-jumps{display:flex}}
 @container (width < 540px){#view-workspace .ws-board{grid-template-columns:repeat(4,clamp(235px,83cqi,320px));gap:10px}}
-#view-workspace .ws-board section{--stage:var(--c0);display:grid;align-content:start;gap:10px;min-width:0;min-height:190px;background:color-mix(in oklab,var(--stage) 5%,var(--bg));border:1px solid var(--line);border-radius:14px;padding:10px}
+#view-workspace .ws-board section{--stage:var(--c0);display:grid;align-content:start;gap:6px;min-width:0;min-height:190px;background:color-mix(in oklab,var(--stage) 5%,var(--bg));border:1px solid var(--line);border-radius:12px;padding:7px}
 #view-workspace .ws-board [data-drop-target]{border-color:var(--accent);background:var(--accent-wash);outline:2px dashed var(--accent);outline-offset:-4px}
-#view-workspace .ws-board [data-dragging]{opacity:.5}
-#view-workspace .ws-drag-handle{justify-self:start;display:inline-flex;align-items:center;gap:6px;min-height:32px;max-width:100%;white-space:normal;text-align:start;cursor:grab;-webkit-user-select:none;user-select:none}
-#view-workspace .ws-drag-handle:active{cursor:grabbing}
 @media(forced-colors:active){#view-workspace .ws-board [data-drop-target]{outline-color:Highlight}}
 #view-workspace .ws-board [data-stage=tagged]{--stage:var(--warn)}
 #view-workspace .ws-board [data-stage=notified]{--stage:var(--c1)}
@@ -1402,22 +1475,41 @@ export const workspaceView = {
 #view-workspace .ws-stage-heading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 6px;align-items:start;border-top:3px solid var(--stage);padding:8px 2px 2px}
 #view-workspace .ws-board h2{font-size:14px;font-weight:700;display:flex;align-items:center;gap:7px}
 #view-workspace .ws-board :is(h2 svg,.ws-stage-count){color:color-mix(in oklab,var(--stage) 68%,var(--text))}
-#view-workspace .ws-board :is(.ws-review,.ws-drag-handle){width:100%;font-size:12px;min-height:34px;border-color:var(--line);color:var(--accent-ink)}
-#view-workspace .ws-board .ws-drag-handle{background:var(--accent-wash)}
-#view-workspace .ws-board .ws-drag-handle:hover{border-color:var(--accent)}
 #view-workspace .ws-board :is(ul,li,article){min-width:0;grid-template-columns:minmax(0,1fr)}
 #view-workspace :is(.ws-stage-heading p,.ws-stage-empty){color:var(--muted);font-size:12px}
 #view-workspace .ws-stage-heading p{grid-column:1/-1}
 #view-workspace .ws-stage-count{background:var(--raised);border-radius:12px;padding:1px 7px;font-size:12px;font-variant-numeric:tabular-nums}
 #view-workspace .ws-stage-empty{padding:12px 9px;border:1px dashed var(--line-2);border-radius:8px}
-#view-workspace .ws-board ul{display:grid;gap:8px}
-#view-workspace .ws-board article{display:grid;gap:9px;padding:11px;background:var(--surface);border-radius:10px;border:1px solid var(--line);min-width:0}
-#view-workspace .ws-card-cost{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:7px}
+#view-workspace .ws-board ul{display:grid;gap:6px}
+#view-workspace .ws-board article{display:grid;gap:2px;padding:7px 9px;background:var(--surface);border-radius:9px;border:1px solid var(--line);font-size:12px}
+#view-workspace .ws-board article[draggable=true],#view-workspace .ws-grip{cursor:grab}
+#view-workspace .ws-board article[draggable=true]:hover{border-color:color-mix(in oklab,var(--stage) 50%,var(--line))}
+#view-workspace .ws-grip{display:grid;place-items:center;flex:none;color:var(--muted);touch-action:none;-webkit-user-select:none;user-select:none;margin-inline-start:-5px;width:20px;height:24px}
+#view-workspace .ws-board article[data-dragging]{opacity:.5;cursor:grabbing}
+#view-workspace .ws-board [data-over]{outline-style:solid;background:color-mix(in oklab,var(--accent) 18%,var(--bg))}
+#view-workspace .ws-drop-hint,#view-workspace [data-drop-target] .ws-stage-heading p span:first-child{display:none}
+#view-workspace [data-drop-target] .ws-drop-hint{display:inline;font-weight:650;color:var(--accent-ink)}
+#view-workspace :is(.ws-card-title,.ws-card-id,.ws-card-actions){display:flex;gap:5px;align-items:center;justify-content:space-between;min-width:0}
+#view-workspace .ws-card-title input{flex:none;margin:0}
+#view-workspace .ws-board article .ws-name{font-size:13px;min-width:0;min-height:24px;line-height:1.25;margin-inline-end:auto}
+#view-workspace .ws-card-id .num{flex:none;font-size:12px;white-space:nowrap}
+#view-workspace .ws-card-id code{overflow-wrap:anywhere}
+#view-workspace .ws-card-id .ws-copy{flex:none;min-width:24px;min-height:24px}
+#view-workspace .ws-board .ws-resource-state{gap:1px 7px}
+#view-workspace .ws-board .ws-resource-state .acct{width:auto;min-width:0;font-size:12px}
+#view-workspace .ws-board article>.ws-email{justify-self:start;max-width:100%;padding:0;min-height:24px}
+#view-workspace .ws-board article svg{width:15px;height:15px;flex:none}
+#view-workspace .ws-card-details{display:grid;gap:4px;min-width:0;padding-block:4px}
+#view-workspace .ws-card-details .ws-row{gap:4px}
+#view-workspace .ws-card-actions{margin-top:2px;border-top:1px solid var(--line);padding-top:4px;flex-wrap:wrap}
+#view-workspace .ws-card-actions button{min-height:26px;padding:2px 6px;font-size:12px;border-radius:6px}
+#view-workspace .ws-card-toggle{color:var(--muted);margin-inline-start:-5px}
+#view-workspace .ws-card-toggle::before{content:"";border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);width:6px;height:6px}
+#view-workspace .ws-card-toggle[aria-expanded=true]::before{transform:rotate(45deg) translateY(-2px)}
+#view-workspace .ws-board .ws-review{background:var(--accent-wash);color:var(--accent-ink);border-color:transparent}
+#view-workspace .ws-board .ws-review:hover{border-color:var(--accent)}
 #view-workspace :is(tr,article):has(input:checked){background:var(--accent-wash)}
 #view-workspace .ws-board article :is(.ws-info,.life,.email-edit,.ws-row){max-width:100%;min-width:0}
-#view-workspace .ws-board article>div:first-child{align-items:start}
-#view-workspace .ws-board article>div:first-child input{flex:none}
-#view-workspace .ws-board article .ws-name{font-size:14px}
 #view-workspace input[type=checkbox]{cursor:pointer}
 #workspace-compact-summary{display:none}
 @container (width < 980px){
@@ -1450,7 +1542,9 @@ export const workspaceView = {
  #view-workspace .ws-switch button,#workspace-notify{font-size:12px;padding:6px}
 }
 @media(pointer:coarse){
- #view-workspace :is(.ws-copy,.ws-edit-label,.ws-email-edit,.ws-exclude,.ws-facet,.ws-name,.ws-review,.ws-drag-handle){min-height:40px}
+ #view-workspace .ws-grip{width:36px;height:40px}
+ #view-workspace .ws-board article :is(.ws-name,.ws-email,.ws-card-toggle,.ws-review,.ws-copy){min-height:40px}
+ #view-workspace :is(.ws-copy,.ws-edit-label,.ws-email-edit,.ws-exclude,.ws-facet,.ws-name){min-height:40px}
  #view-workspace :is(.ws-copy,.ws-email-edit,.ws-exclude,.ws-edit-label){min-width:40px}
  #view-workspace [data-column=hide]{width:52px}
  #view-workspace [data-column=priority]{width:170px}
