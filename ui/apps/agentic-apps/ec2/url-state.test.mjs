@@ -81,3 +81,28 @@ test("text filters respect the input's own length limit", () => {
   writeQueryFields(() => text, { q: "q" }, new URLSearchParams("q=abcdefgh"));
   assert.equal(text.value, "abcde");
 });
+
+test("Webex Open targets a single exact instance without stealing searches or replies", () => {
+  for (const id of ["i-01234567", "i-0123456789abcdef0"]) {
+    const parsed = readDashboardLocation("?q=" + id, "", LEGACY_TABS);
+    assert.equal(parsed.view, "workspace");
+    assert.equal(parsed.noticeId, id);
+    assert.equal(parsed.params.get("scope"), "all");
+    assert.equal(parsed.params.get("q"), id);
+    assert.equal(parsed.overviewQuery, null);
+    assert.equal(readDashboardLocation("?q=" + id + "&__grid_app_alias=example", "", LEGACY_TABS).noticeId, id);
+    for (const view of ["workspace", "shutdown", "overview", "gpu"]) {
+      const query = dashboardSearch(view, [["q", id]]);
+      const scoped = readDashboardLocation(query, "", LEGACY_TABS);
+      assert.equal(scoped.view, view);
+      assert.equal(scoped.noticeId, undefined);
+    }
+    const reply = readDashboardLocation("?q=" + id, "#view=shutdown&respond=" + id + "&choice=keep", LEGACY_TABS);
+    assert.equal(reply.view, "shutdown");
+    assert.equal(reply.hash, "#respond=" + id + "&choice=keep");
+    assert.equal(reply.noticeId, undefined);
+  }
+  for (const query of ["?q=i-123", "?q=i-012345678", "?q=i-01234567&q=i-12345678", "?q=i-01234567+idle", "?q=i-zzzzzzzz"]) {
+    assert.equal(readDashboardLocation(query, "", LEGACY_TABS).noticeId, undefined);
+  }
+});

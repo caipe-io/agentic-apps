@@ -31,7 +31,7 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
   opens the stop confirmation for users with power access. Dropping a card
   never sends a notice, saves a reply or stops an instance on its own.
   Use **Details** to edit labels, assign a team or exclude the instance.
-- Click a team, owner email or priority to filter by that exact value. Click
+- Click a team, owner email, priority or lifecycle to filter by that exact value. Click
   again or remove its chip to undo. Filters combine with search and state.
   **Clear filters** preserves exclusions. Shared URLs include active filters,
   including the full email address when filtering by email.
@@ -78,6 +78,11 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
   Essential, then Non-essential. Click again to reverse the order. Unclassified
   instances, volumes and IPs stay last. The shutdown board only shows Non-essential
   instances, so priority sorting is available in the table.
+- In the table and shutdown board, choose **Filters → Lifecycle** to show
+  **DELETE**, **Check with owner**, **Recheck in 6 months** or **No lifecycle**.
+  Counts reflect the current scope, state, priority and other filters.
+  Click the **Lifecycle** heading or choose **Sort → Lifecycle** to order labels
+  alphabetically. Unlabeled resources stay last in either direction.
 - Both layouts support sorting by **Running / Stopped**, **Team**, **Email**, **Name** or **Last active**.
   Choose the same field again to reverse the order. **Clear sort** restores the
   inventory order. Sorting keeps your selection and orders cards within each column.
@@ -116,8 +121,11 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
 
 ## Overview search, waste and agent labels
 
-**Fleet overview** searches across configured accounts and regions. Choose
-**View table** to jump to the matching resources. See [Tabs](#tabs) for other views.
+**Fleet overview** summarizes costs, coverage and savings across the fleet.
+Select a state or priority to open **All Resources** with that filter. Your
+workspace exclusions still apply, so you may see fewer rows than the fleet total.
+Use **Advanced search** for fleet queries and bulk edits. The results table
+appears when you enter a query. See [Tabs](#tabs) for other views.
 
 - **Savings opportunities** lists the four largest estimated monthly savings first.
   Expand a row for evidence, confidence and available actions. **Show more**
@@ -241,7 +249,7 @@ Grid's own address bar. See [Links](#links).
 | Tab | What it shows |
 |---|---|
 | **Workspace** | My Resources by default, with priority views, inline edits, bulk classification and Webex review. |
-| **Overview** | Search, KPIs, AI waste recommendations, the resource table, bulk agent labeling, lifecycle and coverage. |
+| **Overview** | Fleet totals, state and priority filters, savings opportunities, advanced search, bulk agent labeling, lifecycle and coverage. |
 | **Shutdown plan** | Running instances labeled **Non-essential**, slated to stop by `EC2_SHUTDOWN_STOP_DATE`. Copy the list grouped by owner, download CSV, and, where the caller may use power controls, stop a selection with one confirmation (type the count). Each stop uses the same audited prepare and confirm requests as a single Stop. Instances in accounts without dashboard stop are marked "Owner stops". **Notify owners on Webex** opens the page's Webex dialog (see [Webex owner notices](#webex-owner-notices)) with the plan's running instances. With `EC2_DASHBOARD_URL` set, each message asks the owner to answer **OK to stop** or **Keep online** per instance, with links (`#view=shutdown&respond=i-…[&choice=stop|keep]`; older `#keep=` links still work). Sent notices are recorded, so each row shows its **Owner reply**: Not notified, Awaiting, or OK to stop. Tiles, filters and the CSV track the replies, reminders leave out confirmed instances, and **Select owner-confirmed** picks the instances to stop. The owner's signed Grid email must match the instance's owner email; editors may answer for anyone. **Keep online** relabels the instance Essential, so it leaves the plan. **Show → Owner overrides (kept online)**, or **View overrides** in the summary above the table, lists those instances with who answered (owner or editor), when, and their reason. Answers are label writes (`EC2_LABEL_WRITES_ENABLED=true`) on the existing `/api/workload-priority` route (`kind: "owner-reply"` and `"owner-notice"`), so no new host policy action is needed. See [PLAYBOOK.md](PLAYBOOK.md) for the admin procedure. The tab shows the count still running. |
 | **Costs & analytics** | Estimated monthly cost and counts by account, region, owner, family, type, state, priority, lifecycle, resource type, CPU architecture, GPU and OS; waste savings by rule; top spenders. Click a bar to search Overview. |
 | **GPU** | GPU instances by model with running and idle cost (average CPU under 5% or an idle finding). |
@@ -293,6 +301,13 @@ Owner email and AWS account show as badges across the page: the email as a pill 
 configured account in configuration order, with the account ID in the tooltip.
 
 ## Links
+
+- **Open** links from existing Webex notices use a bare instance ID such as
+  `?q=i-0123456789abcdef0`. A unique match opens its details over **My Resources**
+  for its owner or **All Resources** for other viewers. Missing IDs show an
+  availability message. Multiple matches require an account choice.
+- **View in shutdown plan** includes stopped instances. Back returns to the
+  original details. Opening a link never submits a reply or changes a VM.
 
 - The query holds the open tab and its filters, so any view can be shared or bookmarked:
   `?view=workspace&scope=non-essential&layout=board`, `?q=no+owner` (Overview search), `?view=shutdown&show=kept&q=jane`,

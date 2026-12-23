@@ -46,7 +46,7 @@ test("the landing page embeds escaped configuration and the shared clients", () 
   assert.doesNotThrow(() => new Function(script));
 });
 
-test("fleet overview keeps search, scan warnings and the resource table accessible with details closed", () => {
+test("fleet overview starts with breakdowns and keeps search results hidden until a query", () => {
   const html = renderCommandCenter({ basePath: "/apps/ec2", appPath: "/apps/ec2", compact: true,
     configuration: { accounts: [], regions: [], powerProfiles: [] } });
   const overview = html.slice(html.indexOf('<section id="view-overview"'), html.indexOf('id="rows-more"'));
@@ -55,8 +55,8 @@ test("fleet overview keeps search, scan warnings and the resource table accessib
   assert.match(details, /<summary>[^]*?id="coverage-status"[^]*?<\/summary>/);
   for (const id of ["accounts", "feed", "life-stack", "chart-owner"]) assert.ok(details.includes('id="' + id + '"'));
   const visible = overview.replace(details, "");
-  for (const id of ["q", "kpis", "waste-cards", "chart-cat", "quick", "rows"]) assert.ok(visible.includes('id="' + id + '"'));
-  assert.match(visible, /id="fleet-results" aria-labelledby="results-title" tabindex="-1"/);
+  for (const id of ["advanced-search", "q", "kpis", "fleet-breakdown", "inventory-link", "waste-cards", "chart-cat", "quick", "rows"]) assert.ok(visible.includes('id="' + id + '"'));
+  assert.match(visible, /id="fleet-results" aria-labelledby="results-title" tabindex="-1" hidden/);
 });
 
 test("view helpers reach each other by name once sent to the browser", async () => {

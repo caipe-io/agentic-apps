@@ -46,6 +46,45 @@ test("priority counts include alternatives within the chosen state and account",
   assert.equal(counts.get("non-essential"), 1);
 });
 
+test("lifecycle and priority counts respect other filters while showing alternatives", () => {
+  const { lib } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace");
+  const match = { ...primary, lifecycle: "delete" };
+  const stopped = { ...match, state: "stopped" };
+  const recheck = { ...primary, lifecycle: "recheck-6m" };
+  const inventory = [match, stopped, recheck, primary, { ...secondary, lifecycle: "delete" }, volume];
+  const priorities = new Map(), lifecycles = new Map();
+  const rows = lib.workspaceRows(inventory, {
+    scope: "all", priority: "critical", lifecycle: "delete", state: "running",
+  }, priorities, lifecycles);
+  assert.deepEqual(Object.fromEntries(priorities), { "": 2, critical: 1, "non-essential": 1 });
+  assert.deepEqual(Object.fromEntries(lifecycles), { "": 3, delete: 1, "recheck-6m": 1, none: 1 });
+  assert.deepEqual(lib.workspaceStateGroups(rows), { "": [match, stopped], running: [match], stopped: [stopped] });
+  assert.deepEqual(lib.workspaceRows(inventory, { lifecycle: "none" }), [primary, volume]);
+  assert.deepEqual(lib.workspaceRows(inventory, { lifecycle: "recheck-6m", scope: "mine", viewer: ownerEmail }), [recheck]);
+});
+
+test("board lifecycle counts and matches exclude ineligible and hidden instances", () => {
+  const match = { ...secondary, lifecycle: "check-owner" };
+  const counts = new Map();
+  const rows = workspaceRows([match, secondary, { ...match, key: "hidden" }, { ...match, ownerReply: { decision: "keep" } },
+    { ...primary, lifecycle: "check-owner" }, volume], {
+    board: true, lifecycle: "check-owner", excludeKeys: new Set(["hidden"]),
+  }, null, counts);
+  assert.deepEqual(rows, [match]);
+  assert.deepEqual(Object.fromEntries(counts), { "": 2, "check-owner": 1, none: 1 });
+});
+
+test("lifecycle sort follows label order, breaks ties by name and keeps unlabeled rows last", () => {
+  const { lib } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace");
+  const check = { ...secondary, lifecycle: "check-owner" };
+  const first = { ...volume, lifecycle: "delete", name: "example-2" };
+  const second = { ...primary, lifecycle: "delete", name: "example-10" };
+  const recheck = { ...secondary, lifecycle: "recheck-6m" };
+  const input = Object.freeze([unknown, second, recheck, first, check]);
+  assert.deepEqual(lib.sortWorkspaceRows(input, "lifecycle", "asc"), [check, first, second, recheck, unknown]);
+  assert.deepEqual(lib.sortWorkspaceRows(input, "lifecycle", "desc"), [recheck, first, second, check, unknown]);
+});
+
 test("priority sorting ranks instances by importance, breaks ties by name and keeps missing values last", () => {
   const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
   const workspace = views.find((view) => view.id === "workspace").lib;
@@ -81,7 +120,8 @@ test("board state counts include only eligible cards and keep transitions in All
   const stopped = { ...secondary, state: "stopped" };
   const pending = { ...secondary, state: "pending" };
   const kept = { ...secondary, ownerReply: { decision: "keep" } };
-  assert.deepEqual(workspaceStateGroups([...resources, stopped, pending, kept], true), {
+  const cards = workspaceRows([...resources, stopped, pending, kept], { board: true });
+  assert.deepEqual(workspaceStateGroups(cards), {
     "": [secondary, stopped, pending], running: [secondary], stopped: [stopped],
   });
 });
@@ -259,7 +299,7 @@ test("row filters compose exactly across table, shutdown board and state counts"
   const filters = { scope: "all", team: "example services", ownerEmail: " SECOND@example.org ", priority: "non-essential" };
   const rows = lib.workspaceRows(inventory, filters);
   assert.deepEqual(rows, [match, stopped]);
-  assert.deepEqual(lib.workspaceStateGroups(rows, true), { "": rows, running: [match], stopped: [stopped] });
+  assert.deepEqual(lib.workspaceStateGroups(lib.workspaceRows(inventory, { ...filters, board: true })), { "": rows, running: [match], stopped: [stopped] });
   assert.deepEqual(lib.workspaceRows(inventory, { ...filters, ownerEmail: "second" }), []);
   assert.deepEqual(lib.workspaceRows(inventory, { ...filters, scope: "mine", viewer: ownerEmail }), []);
   assert.deepEqual(lib.workspaceRows(inventory, { ...filters, query: "unrelated" }), []);
@@ -291,4 +331,17 @@ test("team editing explains disabled actions and respects each account and resou
     assert.match(lib.teamEditReason({ ...primary, tags: [{ key }] }, profiles), /casing/);
   }
   assert.equal(lib.teamEditReason({ ...primary, tags: [{ key: "Team" }] }, profiles), "");
+});
+
+test("notice resolution follows workspace ownership and never guesses from names or duplicate IDs", () => {
+  const { noticeTarget } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace").lib;
+  const id = "i-0123456789abcdef0";
+  const instance = { ...primary, resourceId: id, state: "stopped" };
+  const unrelated = [{ ...secondary, name: id }, { ...volume, resourceId: id }];
+  assert.deepEqual(noticeTarget(unrelated, id, ownerEmail), { row: null, scope: "all", ambiguous: false });
+  assert.deepEqual(noticeTarget([...unrelated, instance], id, " OWNER@example.org "), { row: instance, scope: "mine", ambiguous: false });
+  assert.equal(noticeTarget([instance], id, secondary.ownerEmail).scope, "all");
+  assert.equal(noticeTarget([instance], id, "").scope, "all");
+  assert.equal(noticeTarget([{ ...instance, ownerExclusion: "EKS node" }], id, ownerEmail).scope, "all");
+  assert.deepEqual(noticeTarget([instance, { ...secondary, resourceId: id }], id, ownerEmail), { row: null, scope: "all", ambiguous: true });
 });
