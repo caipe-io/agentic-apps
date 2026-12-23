@@ -571,6 +571,8 @@ export const shutdownView = {
       return h("span", { class: "sd-reply", "data-reply": row.reply, title, text });
     }
     function renderButtons() {
+      const visible = visibleRows();
+      ctx.assistantSelection?.({ visibleKeys: visible.map((row) => row.key) }, visible.length, selected);
       const canStop = ctx.canManagePower() && !running;
       const keptView = $("shutdown-status").value === "kept";
       $("shutdown-stop").disabled = !canStop || !selected.size;

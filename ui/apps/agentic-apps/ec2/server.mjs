@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+import { handleAppMcpRequest } from "../../_lib/app-mcp-server.mjs";
+import { registerDashboardTools } from "./mcp.mjs";
+import { noticeHistory } from "./notice-history.mjs";
 import { createServer } from "node:http";
 import { MongoClient } from "mongodb";
 import { correlateInfrastructureSource } from "../../_lib/infrastructure-sources.mjs";
@@ -35,6 +38,7 @@ const priorityMongo = process.env.EC2_PRIORITY_MONGODB_URI
   ? new MongoClient(process.env.EC2_PRIORITY_MONGODB_URI, { serverSelectionTimeoutMS: 3_000, socketTimeoutMS: 5_000 })
   : null;
 const labelDatabase = priorityMongo?.db(process.env.EC2_PRIORITY_MONGODB_DATABASE || "ec2_dashboard");
+const history = noticeHistory(labelDatabase?.collection("owner_notice_receipts"), configuration.partition);
 const fleet = createFleetScan(configuration, { inventory, clientsForScope: createAwsScopeClients(configuration) });
 // EC2_LABEL_STORE=tags keeps labels as AWS tags on the resources, so every deployment that scans the
 // same accounts shows the same labels. Otherwise labels live in this deployment's database.
@@ -95,6 +99,19 @@ const server = createServer(async (request, response) => {
     if (!verified.ok) { sendJson(response, verified.status, { error: "unauthorized" }); return; }
     request.caipeIdentity = verified.identity;
   }
+  if (url.pathname === "/mcp") {
+    // The Grid runtime proxy verifies the caller and mints an app-scoped read token.
+    const identity = request.caipeIdentity;
+    const access = authorizeAgenticAppRuntimeRequest({ identity, appId: "ec2", method: request.method, readScope: "ec2:read", invokeScope: "ec2:read" });
+    if (!access.ok || !identity?.subject) { sendJson(response, access.status || 403, { error: "dashboard_read_required" }); return; }
+    return handleAppMcpRequest(request, response, {
+      name: "mcp-ec2-dashboard", maxBodyBytes: 32768,
+      registerTools: (server) => registerDashboardTools(server, {
+        snapshot: dashboardSnapshot, history, viewer: identity.email, ownerEmailDomains,
+        accounts: configuration.accounts, dashboardUrl: dashboardUrl || configuredBasePath,
+      }),
+    });
+  }
   const invokeScopes = {
     "/api/reboot-request": EC2_REBOOT_SCOPE,
     "/api/power-request": EC2_POWER_SCOPE,
@@ -106,7 +123,7 @@ const server = createServer(async (request, response) => {
 
   const readRequest = ["GET", "HEAD"].includes(request.method);
   if (url.pathname === "/api/context" && readRequest) {
-    sendJson(response, 200, { version: "1.0", appId: "ec2", route: configuredBasePath, title: "AWS Resource Dashboard", agentId: configuration.agentId, mcpServerId: "mcp-aws", domainAnswersRequireMcp: true, suggestedPrompts: ["Which instances should I investigate for cost savings?", "Show the OS and tags for the selected instance.", "Compare instance sizes using current AWS pricing."] });
+    sendJson(response, 200, { version: "1.0", appId: "ec2", route: configuredBasePath, title: "AWS Resource Dashboard", agentId: configuration.agentId, mcpServerId: "mcp-ec2-dashboard", domainAnswersRequireMcp: true, suggestedPrompts: ["Which owners have not replied yet?", "Summarize costs by team.", "Which instances have approval to stop?"] });
   } else if (url.pathname === "/api/reboot-capability" && readRequest) {
     const caller = ec2RebootCaller(request.caipeIdentity, rebootSettings);
     sendJson(response, 200, { success: true, data: { allowed: Boolean(caller), profiles: caller ? rebootSettings.profiles : [], ownershipTags: caller ? ec2RebootOwnershipTags(caller, rebootSettings) : [] } });
@@ -450,14 +467,16 @@ async function sendOwnerNotice(input, identity, response) {
     title: shutdownSettings.title, reviewText: shutdownSettings.reviewText,
     dashboardUrl, accountLabels,
   }).notices;
+  let messageId;
   try {
-    await sendWebexDirectMessage(webexBot, { toPersonEmail: request.email, markdown: notice.markdown });
+    messageId = await sendWebexDirectMessage(webexBot, { toPersonEmail: request.email, markdown: notice.markdown });
   } catch (error) {
     console.warn("[ec2-owner-notice] Send failed", { subject: identity.subject, decisionId: identity.decisionId, error: error instanceof WebexSendError ? error.message : error?.name || "Error" });
     sendJson(response, 502, { success: false, error: error instanceof WebexSendError ? error.message : "Could not send the Webex message. Try again.", data: { results } });
     return;
   }
   const by = normalizeOwnerEmail(identity?.email) || identity.subject;
+  const receiptStatus = await history.record({ rows, by, recipient: request.email, messageId });
   for (const { target, result } of rows) {
     if (result.inPlan) {
       try { result.notice = await labels.recordNotice({ target, by, subject: identity.subject }); }
@@ -466,7 +485,7 @@ async function sendOwnerNotice(input, identity, response) {
     results.push(result);
   }
   console.info("[ec2-owner-notice] Owner notice sent", { subject: identity.subject, decisionId: identity.decisionId, review: rows.length, skipped: request.targets.length - rows.length });
-  sendJson(response, 200, { success: true, data: { sent: true, instances: rows.length, results } });
+  sendJson(response, 200, { success: true, data: { sent: true, receiptStatus, instances: rows.length, results } });
 }
 
 /** Bulk owner, lifecycle and priority labels. Each item succeeds or fails on its own revision. */
@@ -508,9 +527,8 @@ async function saveLabelBatch(input, identity, response) {
   sendJson(response, 200, { success: true, data: { results } });
 }
 
-async function handleOverview(request, response, url) {
-  const refresh = url.searchParams.get("refresh");
-  void fleet.scan({ force: refresh === "1", refreshInventory: refresh === "aws" });
+// MCP reads this same snapshot without initiating AWS scans or operator actions.
+async function dashboardSnapshot() {
   const snapshot = fleet.snapshot();
   const { refreshing: readingInventory, completedScopes, nextRefreshAt } = inventory.cacheStatus();
   if (readingInventory) snapshot.completedScopes = completedScopes;
@@ -529,6 +547,22 @@ async function handleOverview(request, response, url) {
       labelStatus = "unavailable";
     }
   }
+  instances = instances.map((row) => ({
+    ...row, ownerExclusion: ownerExclusion(row, configuration.ownerExcludeGlobs),
+    infrastructureSource: correlateInfrastructureSource(row, configuration.infrastructureSources),
+  }));
+  return {
+    ...snapshot, readingInventory, nextRefreshAt, instances, volumes, addresses, labelStatus,
+    ownerTagKeys: configuration.ownerTagKeys, ownerAliasTagKeys,
+    labelTagKeys: labelTags.enabled ? labelTagKeys(labelTags) : null,
+    powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
+  };
+}
+
+async function handleOverview(request, response, url) {
+  const refresh = url.searchParams.get("refresh");
+  void fleet.scan({ force: refresh === "1", refreshInventory: refresh === "aws" });
+  const data = await dashboardSnapshot();
   let settings = { teamOwners: defaultTeams, suggestInventory: true, revision: 0 };
   let settingsAvailable = Boolean(teamSettings);
   if (teamSettings) {
@@ -540,22 +574,16 @@ async function handleOverview(request, response, url) {
     }
   }
   const teamMember = await teamMembership.isMember(request.caipeIdentity);
-  instances = instances.map((row) => ({
-    ...row, ownerExclusion: ownerExclusion(row, configuration.ownerExcludeGlobs),
-    infrastructureSource: correlateInfrastructureSource(row, configuration.infrastructureSources),
-  }));
-  const proposals = proposeLabels({ instances, volumes, addresses, findings: snapshot.findings }, configuration.ownerTagKeys);
+  const proposals = proposeLabels(data, configuration.ownerTagKeys);
   sendJson(response, 200, { success: true, data: {
-    ...snapshot, readingInventory, nextRefreshAt, instances, volumes, addresses, proposals, labelStatus,
-    rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES, ownerTagKeys: configuration.ownerTagKeys, ownerAliasTagKeys,
-    powerProfiles: powerSettings.enabled ? powerSettings.profiles : [],
+    ...data, proposals, rules: WASTE_RULES, lifecycles: EC2_LIFECYCLES,
     canEditLabels: Boolean(labels && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canManagePower: canManageEc2Power(request.caipeIdentity, powerSettings, teamMember, { requireScope: false }),
     labelsWritable: Boolean(labels && labelWritesEnabled),
     teamProfiles: labelTags.teamProfiles, teamClearProfiles: labelTags.teamClearProfiles, teamOwners: settings.teamOwners, suggestInventory: settings.suggestInventory,
     teamSettingsRevision: settings.revision, teamSettingsAvailable: settingsAvailable,
     canManageTeamSettings: settingsAvailable && labelWritesEnabled && canManageTeamSettings(request.caipeIdentity, await settingsMembership.isMember(request.caipeIdentity)),
-    labelAccounts, labelTagKeys: labelTags.enabled ? labelTagKeys(labelTags) : null,
+    labelAccounts,
     // Label editors (admins, listed editors, editor teams), where the bot is set up and notices can be recorded.
     canNotifyOwners: Boolean(webexBot && labels && priorities && labelWritesEnabled && canEditEc2Labels(request.caipeIdentity, priorityEditors, teamMember)),
     canKeepOnline: Boolean(labels && priorities && labelWritesEnabled),

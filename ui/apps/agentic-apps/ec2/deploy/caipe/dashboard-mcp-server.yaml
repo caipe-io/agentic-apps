@@ -1,0 +1,24 @@
+# Use the authenticated Grid runtime proxy. Set its origin in deployment configuration.
+id: mcp-ec2-dashboard
+name: EC2 Dashboard
+description: Read-only inventory, ownership, estimates, shutdown decisions and Webex receipts.
+transport: http
+endpoint: https://grid.example.com/api/agentic-apps/runtime/ec2/mcp
+enabled: true
+authentication:
+  mode: forwarded_oidc
+credential_sources:
+  - kind: caller_token
+    name: Authorization
+    target: header
+    fallback_client_credentials: false
+allowedTools:
+  - search_resources
+  - get_resource_details
+  - get_shutdown_plan
+  - get_notification_history
+  - get_owner_responses
+  - get_team_resources
+  - get_cost_summary
+  - get_waste_findings
+  - get_inventory_status
