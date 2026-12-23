@@ -93,17 +93,22 @@ export function noticeTarget(resources, id, viewer) {
   return { row, scope: row && isWorkspaceOwner(row, viewer) ? "mine" : "all", ambiguous: matches.length > 1 };
 }
 
-// Count the alternatives before applying priority. State is applied separately
-// so the Running and Stopped controls can also show their respective totals.
+// Each facet counts alternatives under all the other filters. State groups
+// are calculated from the returned rows before selecting Running or Stopped.
 export function workspaceRows(resources, {
-  scope, viewer, account, priority, state, launchWizard, team, ownerEmail, query,
+  scope, viewer, account, priority, lifecycle, state, launchWizard, team, ownerEmail, query, board = false,
   excludeNames = [], excludeKeys, excludeEks, accounts = [],
-}, priorityCounts) {
+}, priorityCounts, lifecycleCounts) {
+  function count(counts, key) {
+    counts.set(key, (counts.get(key) || 0) + 1);
+    counts.set("", (counts.get("") || 0) + 1);
+  }
   const names = new Map(accounts.map((item) => [item.profile, item.label]));
   const teamFilter = teamKey(team);
   const ownerFilter = teamKey(ownerEmail);
   const terms = teamKey(query).split(/\s+/).filter(Boolean);
   return resources.filter((row) => {
+    if (board && !shutdownStage(row)) return false;
     const instance = row.type === "ec2-instance";
     if (excludeKeys?.has(row.key) || (excludeEks && isEksNode(row)) || (instance && matchesInstanceName(row.name, excludeNames))) return false;
     const group = workspacePriority(row);
@@ -121,17 +126,19 @@ export function workspaceRows(resources, {
         row.region, row.owner, row.ownerEmail, row.instanceType, row.type, ...teams.keys()].map(teamKey);
       if (!terms.every((term) => fields.some((value) => value.includes(term)))) return false;
     }
-    if (priorityCounts && (!state || (instance && row.state === state))) {
-      priorityCounts.set(group, (priorityCounts.get(group) || 0) + 1);
-      priorityCounts.set("", (priorityCounts.get("") || 0) + 1);
+    const life = row.lifecycle || "none";
+    const matchesPriority = !priority || group === priority;
+    const matchesLifecycle = !lifecycle || life === lifecycle;
+    if (!state || (instance && row.state === state)) {
+      if (priorityCounts && matchesLifecycle) count(priorityCounts, group);
+      if (lifecycleCounts && matchesPriority) count(lifecycleCounts, life);
     }
-    return !priority || group === priority;
+    return matchesPriority && matchesLifecycle;
   });
 }
 
 // The full result also includes volumes, IPs and instances in transition.
-export function workspaceStateGroups(matches, board = false) {
-  const all = board ? matches.filter(shutdownStage) : matches;
+export function workspaceStateGroups(all) {
   return {
     "": all,
     running: all.filter((row) => row.type === "ec2-instance" && row.state === "running"),
@@ -158,6 +165,7 @@ export function sortWorkspaceRows(rows, field, direction) {
       case "email": return row.ownerEmail?.trim() || null;
       case "team": return resourceTeams(row).values().next().value ?? null;
       case "last-active": return lastActiveTime(row);
+      case "lifecycle": return row.lifecycle || null;
       case "priority":
         switch (workspacePriority(row)) {
           case "critical": return 3;
@@ -256,6 +264,7 @@ export const workspaceView = {
           <option value="">All resources</option><option value="any">Either signal</option>
           <option value="tag">Resource group tag</option><option value="security-group">Security group</option>
         </select>
+        <select id="workspace-lifecycle" aria-label="Filter by lifecycle" hidden><option value="">All lifecycles</option></select>
         <select id="workspace-priority" aria-label="Filter by priority" hidden><option value="">All priorities</option></select>
         <button type="button" id="workspace-filter-toggle" aria-expanded="false" aria-controls="workspace-filters">${icon("tune")}<span>Filters</span></button>
         <button type="button" id="workspace-sort-toggle" aria-expanded="false" aria-controls="workspace-sort-options">${icon("sort")}<span>Sort</span></button>
@@ -297,7 +306,8 @@ export const workspaceView = {
     <div class="ws-row ws-team-links" id="workspace-team-links" role="group" aria-label="Browse teams" hidden></div>
     <select id="workspace-sort" aria-label="Sort field" hidden>
       <option value="">Default</option><option value="state">Running / Stopped</option>
-      <option value="priority">Priority</option><option value="team">Team</option><option value="email">Email</option>
+      <option value="priority">Priority</option><option value="lifecycle">Lifecycle</option>
+      <option value="team">Team</option><option value="email">Email</option>
       <option value="name">Name</option><option value="last-active">Last active</option>
     </select>
     <select id="workspace-direction" aria-label="Sort direction" hidden>
@@ -354,7 +364,7 @@ export const workspaceView = {
     const { accounts, shutdown } = ctx.boot.configuration;
     const scope = el("scope"), layout = el("layout"), search = el("search");
     const account = el("account"), priority = el("priority"), assign = el("assign"), team = el("team");
-    const owner = el("owner");
+    const owner = el("owner"), lifecycle = el("lifecycle");
     let teams = [];
     let filterText = "";
     let excludeNames = [], storageKey;
@@ -490,7 +500,9 @@ export const workspaceView = {
     const selected = new Set();
     const groups = new Map([["critical", "Critical"], ["essential", "Essential"], ["non-essential", "Non-essential"],
       ["unclassified", "Unclassified"], ["other", "Volumes & IPs"]]);
-    const priorityCounts = new Map();
+    const priorityCounts = new Map(), lifecycleCounts = new Map();
+    const lifecycles = { ...ctx.lifecycleLabels, none: "No lifecycle" };
+    for (const [key, label] of Object.entries(lifecycles)) lifecycle.append(new Option(label, key));
     const colors = ["var(--accent)", "var(--c1)", "var(--acct-5)"];
     const stages = [
       { id: "tagged", title: "Tagged", description: "Non-essential · needs notice", empty: "No instances need a first notice." },
@@ -579,7 +591,7 @@ export const workspaceView = {
       return { item, count, value };
     });
     const note = (text) => h("span", { class: "small muted", text });
-    const filterFields = [["Priority", priority], ["Account", account], ["Team", team], ["Launch Wizard", wizard]];
+    const filterFields = [["Priority", priority], ["Lifecycle", lifecycle], ["Account", account], ["Team", team], ["Launch Wizard", wizard]];
     const filterToggle = el("filter-toggle");
     function renderFilters() {
       const current = [...filterFields, ["Email", owner]].filter(([, input]) => input.value);
@@ -614,8 +626,9 @@ export const workspaceView = {
       const fields = layout.value === "board" ? filterFields.filter(([, input]) => input !== priority) : filterFields;
       options.replaceChildren(...fields.map(([label, input]) => {
         const list = h("div", { class: "ws-filter-values" });
+        const counts = input === priority ? priorityCounts : input === lifecycle ? lifecycleCounts : null;
         const choose = (option) => {
-          const count = input === priority ? h("span", { class: "ws-stage-count", text: priorityCounts.get(option.value) ?? 0 }) : null;
+          const count = counts ? h("span", { class: "ws-stage-count", text: counts.get(option.value) ?? 0 }) : null;
           return h("button", {
             type: "button", "aria-pressed": String(option.value === input.value),
             "data-filter": input.id, "data-value": option.value,
@@ -632,7 +645,7 @@ export const workspaceView = {
           type: "search", "aria-label": "Find a team", placeholder: "Find a team", value: filterText,
           oninput: (event) => { filterText = event.target.value; fill(); },
         }) : null;
-        return h("fieldset", { class: input === priority ? "ws-priorities" : null }, h("legend", { text: label }), find, list,
+        return h("fieldset", { class: counts ? "ws-counted-filter" : null }, h("legend", { text: label }), find, list,
           input === wizard ? note("A launch-wizard security group can be reused. It doesn’t prove how an instance was created.") : null);
       }));
       if (previous?.filter) {
@@ -667,7 +680,7 @@ export const workspaceView = {
       const edit = h("button", { type: "button", class: "ws-edit-label", "aria-label": "Edit " + label.toLowerCase() + " for " + name,
         "aria-description": "Current value: " + select.selectedOptions[0].textContent, "aria-haspopup": "dialog",
         onclick: () => openChoices(label + " for " + name, select) },
-        label === "Priority" ? null : select.selectedOptions[0].textContent, symbol("edit"));
+        symbol("edit"));
       edit.title = edit.getAttribute("aria-label");
       const key = select.dataset.editKey;
       if (key) { edit.dataset.editKey = key; delete select.dataset.editKey; }
@@ -739,7 +752,7 @@ export const workspaceView = {
     function renderTeamLinks() {
       const links = el("team-links");
       links.hidden = !el("filters").hidden || scope.value !== "teams" || layout.value === "board" ||
-        Boolean(team.value || owner.value || account.value || priority.value || search.value) || !teams.length || teams.length > 8;
+        Boolean(team.value || owner.value || account.value || priority.value || lifecycle.value || search.value) || !teams.length || teams.length > 8;
       if (links.hidden) return;
       links.replaceChildren(...lib.workspaceTeams(rows).map(({ key, name, count }) =>
         h("button", { type: "button", onclick: () => {
@@ -972,37 +985,39 @@ export const workspaceView = {
       const priorityField = instance ? h("div", { class: "ws-pair", "data-priority": group },
         rowFilter(priority, group, "priority", groups.get(group), "ws-priority"),
         badge?.matches("select") ? editBadge(badge, "Priority", name) : null) : note("Not applicable");
-      return { check, open, id, info, state, ownership, priority: priorityField, life: editBadge(ctx.lifecycleBadge(row), "Lifecycle", name),
+      const life = row.lifecycle || "none";
+      const filter = rowFilter(lifecycle, life, "lifecycle", lifecycles[life], "ws-lifecycle");
+      return { check, open, id, info, state, ownership, priority: priorityField, life: editBadge(ctx.lifecycleBadge(row, filter), "Lifecycle", name),
         cost: h("strong", { class: "num", text: ctx.money(row.monthly) }), hide };
     }
-    function priorityHeader() {
+    function labelHeader(field, label) {
       const order = h("button", {
-        type: "button", class: "ghost ws-priority-order", "aria-description": "Sortable", title: "Sort by priority",
+        type: "button", class: "ghost ws-label-order", "data-sort": field, "aria-description": "Sortable", title: "Sort by " + field,
         onclick: () => {
-          toggleSort("priority");
-          el("results").querySelector(".ws-priority-order")?.focus({ preventScroll: true });
+          toggleSort(field);
+          el("results").querySelector('[data-sort="' + field + '"]')?.focus({ preventScroll: true });
         },
-      }, "Priority", h("span", { "aria-hidden": "true" }));
+      }, label, h("span", { "aria-hidden": "true" }));
       const filter = h("button", {
-        type: "button", class: "ghost", "aria-label": "Filter by priority", title: "Filter by priority",
+        type: "button", class: "ghost", "aria-label": "Filter by " + field, title: "Filter by " + field,
         onclick: () => {
           if (el("filters").hidden) filterToggle.click();
-          el("filter-options").querySelector('.ws-priorities [aria-pressed="true"]')?.focus();
+          el("filter-options").querySelector('[data-filter="workspace-' + field + '"][aria-pressed="true"]')?.focus();
         },
       }, symbol("tune"));
-      return h("div", { class: "ws-priority-header" }, order, filter);
+      return h("div", { class: "ws-label-header" }, order, filter);
     }
     function table(items) {
       const columns = [
         ["check", "Select"], ["info", "Resource", "name", "last-active"], ["state", "State & account", "state"],
-        ["ownership", "Team & owner", "team", "email"], ["priority", "Priority", "priority"], ["life", "Lifecycle"],
+        ["ownership", "Team & owner", "team", "email"], ["priority", "Priority", "priority"], ["life", "Lifecycle", "lifecycle"],
         ["cost", "Cost / mo"], ["hide", "Exclude"],
       ];
       return h("table", { "aria-label": scope.selectedOptions[0].textContent },
         h("thead", {}, h("tr", {}, columns.map(([key, text, ...sorts]) =>
           h("th", { scope: "col", "data-column": key,
             "aria-sort": sorts.includes(sort.value) ? (direction.value === "desc" ? "descending" : "ascending") : null },
-          key === "priority" ? priorityHeader() :
+          key === "priority" || key === "life" ? labelHeader(sorts[0], text) :
             key === "check" || key === "hide" ? h("span", { class: "sr-only", text }) : text)))),
         h("tbody", {}, items.map((row) => {
           const cells = fields(row);
@@ -1184,20 +1199,21 @@ export const workspaceView = {
         "non-essential": "Only running instances enter the shutdown plan." + (shutdown?.stopDate ? " Target date " + shutdown.stopDate + "." : ""),
         unclassified: "Choose a priority for instances without one.",
         missing: "Add an owner email to enable Webex notices.",
-        all: "Click a team, owner email or priority to filter. Use the pencil to edit.",
+        all: "Click a team, owner email, priority or lifecycle to filter. Use the pencil to edit.",
         teams: "Browse resources by their AWS Team tag.",
       }[scope.value];
       const nodeCount = resources.filter(lib.isEksNode).length;
       el("eks-control").hidden = !eks.checked && (!nodeCount || ["mine", "missing"].includes(scope.value));
       el("eks-count").textContent = nodeCount;
       priorityCounts.clear();
+      lifecycleCounts.clear();
       const notice = ctx.notice();
       const linked = notice && notice.id === search.value && !cards ? notice : null;
       const inventory = linked ? resources.filter((row) => row.type === "ec2-instance" && row.resourceId === linked.id) : resources;
       const matches = lib.workspaceRows(inventory, { viewer, accounts, excludeNames, excludeKeys, excludeEks: eks.checked,
-        scope: scope.value, account: account.value, priority: priority.value, state: instanceState.value,
-        launchWizard: wizard.value, team: team.value, ownerEmail: owner.value, query: search.value }, cards ? null : priorityCounts);
-      const byState = lib.workspaceStateGroups(matches, cards);
+        scope: scope.value, account: account.value, priority: priority.value, lifecycle: lifecycle.value, state: instanceState.value, board: cards,
+        launchWizard: wizard.value, team: team.value, ownerEmail: owner.value, query: search.value }, cards ? null : priorityCounts, lifecycleCounts);
+      const byState = lib.workspaceStateGroups(matches);
       rows = lib.sortWorkspaceRows(byState[instanceState.value], sort.value, direction.value);
       for (const { item, count, value } of stateButtons) {
         item.setAttribute("aria-pressed", String(value === instanceState.value));
@@ -1254,7 +1270,7 @@ export const workspaceView = {
     }
     function switchScope(value) {
       scope.value = value;
-      account.value = priority.value = wizard.value = search.value = team.value = owner.value = instanceState.value = "";
+      account.value = priority.value = lifecycle.value = wizard.value = search.value = team.value = owner.value = instanceState.value = "";
       filterText = "";
       update();
     }
@@ -1268,7 +1284,7 @@ export const workspaceView = {
       ctx.queryChanged();
     };
 
-    search.oninput = account.onchange = priority.onchange = team.onchange = update;
+    search.oninput = account.onchange = priority.onchange = lifecycle.onchange = team.onchange = update;
     el("reset").onclick = () => {
       saveExclusions([]);
       excludeKeys.clear();
@@ -1306,7 +1322,8 @@ export const workspaceView = {
       } finally { saving = false; render(); }
     };
     ctx.bindQuery({ scope: "workspace-scope", layout: "workspace-layout", state: "workspace-state", sort: "workspace-sort", dir: "workspace-direction",
-      q: "workspace-search", email: "workspace-owner", account: "workspace-account", team: "workspace-team", priority: "workspace-priority", launchWizard: "workspace-wizard" }, () => {
+      q: "workspace-search", email: "workspace-owner", account: "workspace-account", team: "workspace-team", priority: "workspace-priority", lifecycle: "workspace-lifecycle",
+      launchWizard: "workspace-wizard" }, () => {
       selected.clear(); limit = page; feedback(""); render();
     });
     ctx.notifyTargets(targets);
@@ -1371,10 +1388,10 @@ export const workspaceView = {
 #view-workspace .ws-filters{display:grid;gap:12px;padding:16px;border:1px solid var(--line);background:var(--surface);border-radius:12px}
 #view-workspace #workspace-filter-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(30%,220px)),1fr));gap:12px 16px;align-items:start}
 #view-workspace .ws-filters fieldset{border:none;padding:0;margin:0;min-width:0}
-#view-workspace .ws-priorities{grid-column:1/-1}
-#view-workspace .ws-priorities button{gap:6px}
-#view-workspace .ws-priorities [data-priority]:not([data-priority=""])::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--tone,var(--muted))}
-@media(pointer:coarse){#view-workspace search .ws-priorities button{min-height:44px}}
+#view-workspace .ws-counted-filter{grid-column:1/-1}
+#view-workspace .ws-counted-filter button{gap:6px}
+#view-workspace .ws-counted-filter [data-priority]:not([data-priority=""])::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--tone,var(--muted))}
+@media(pointer:coarse){#view-workspace search .ws-counted-filter button{min-height:44px}}
 #view-workspace .ws-filters legend{font-size:12px;font-weight:650;color:var(--muted);padding:0 0 6px}
 #view-workspace .ws-filter-values{display:flex;flex-wrap:wrap;gap:6px;max-height:12rem;overflow:auto;padding:3px}
 #view-workspace .ws-filters input{margin-bottom:4px;width:100%}
@@ -1452,13 +1469,13 @@ export const workspaceView = {
 #view-workspace table{table-layout:fixed;background:var(--surface);width:100%;border:1px solid var(--line);border-radius:14px;border-collapse:separate;border-spacing:0;overflow:hidden}
 #view-workspace :is(th,td){padding:10px 6px;text-align:start;vertical-align:middle;font-size:13px;white-space:normal;overflow-wrap:anywhere}
 #view-workspace th{background:var(--raised);color:var(--muted);font-size:12px}
-#view-workspace .ws-priority-header{display:flex;align-items:center;gap:4px}
-#view-workspace .ws-priority-header button{font:inherit;color:inherit;padding:3px;min-width:26px;min-height:26px;gap:5px}
-#view-workspace .ws-priority-header svg{width:15px;height:15px}
-#view-workspace th[aria-sort] .ws-priority-order,#view-workspace .ws-priority-header button:hover{color:var(--accent-ink)}
-#view-workspace .ws-priority-order span::before{content:"↕"}
-#view-workspace th[aria-sort=descending] .ws-priority-order span::before{content:"↓"}
-#view-workspace th[aria-sort=ascending] .ws-priority-order span::before{content:"↑"}
+#view-workspace .ws-label-header{display:flex;align-items:center;gap:4px}
+#view-workspace .ws-label-header button{font:inherit;color:inherit;padding:3px;min-width:26px;min-height:26px;gap:5px}
+#view-workspace .ws-label-header svg{width:15px;height:15px}
+#view-workspace th[aria-sort] .ws-label-order,#view-workspace .ws-label-header button:hover{color:var(--accent-ink)}
+#view-workspace .ws-label-order span::before{content:"↕"}
+#view-workspace th[aria-sort=descending] .ws-label-order span::before{content:"↓"}
+#view-workspace th[aria-sort=ascending] .ws-label-order span::before{content:"↑"}
 #view-workspace td{border-top:1px solid var(--line);border-bottom:0}
 #view-workspace [data-column=check],#view-workspace [data-column=hide]{width:38px;text-align:center}
 #view-workspace [data-column=cost]{width:80px;text-align:end}
@@ -1466,8 +1483,9 @@ export const workspaceView = {
 #view-workspace [data-column=ownership]{width:22%}
 #view-workspace [data-column=life]{width:16%}
 #view-workspace [data-column=state]{width:18%}
-#view-workspace .life{white-space:normal;max-width:100%;flex-wrap:wrap}
-#view-workspace .life .ws-edit-label{flex:1}
+#view-workspace .life{display:inline-grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0 3px;white-space:normal;max-width:100%}
+#view-workspace .life .ws-lifecycle{grid-column:2}
+#view-workspace .life .meta{grid-column:1/-1}
 #view-workspace tbody tr:hover{background:var(--raised)}
 #view-workspace .ws-info{display:grid;grid-template-columns:minmax(0,1fr);gap:3px;justify-items:start;min-width:0;flex:1;overflow-wrap:anywhere}
 #view-workspace .ws-name{white-space:normal;overflow-wrap:anywhere;text-align:start;border:0;padding:0;background:none;font-weight:650}

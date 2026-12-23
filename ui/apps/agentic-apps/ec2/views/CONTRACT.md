@@ -35,7 +35,7 @@ constants). Put shared logic in `lib` and reach it as `ctx.lib.pureHelper`.
 | `onData(fn)` | `fn(raw, resources)` after every load or refresh |
 | `onLabels(fn)` | Refresh the view from normalized resources after an edit without refetching inventory |
 | `canEditResource(row)` / `labelReadOnlyReason(row)` | Check editor and account permissions or explain a read-only row |
-| `ownerEmailEditor(row)` / `priorityBadge(row)` / `lifecycleBadge(row)` / `priorityName(value)` | Shared owner email and lifecycle controls with read-only fallbacks, and the priority display name |
+| `ownerEmailEditor(row)` / `priorityBadge(row)` / `lifecycleBadge(row, filterButton?)` / `lifecycleLabels` / `priorityName(value)` | Shared owner email and lifecycle controls with read-only fallbacks, and the priority display name |
 | `ownerEmails(rows, presets)` | Ranked, valid owner addresses from the supplied resources and configured mailboxes. Use `list="owner-email-options"` on email inputs for suggestions from the full inventory. |
 | `savePriorities(changes)` | Save a list of `{ row, priority }` edits with optimistic revisions. Returns one result per input in order and refreshes label subscribers |
 | `onShow(fn)` | `fn()` each time this tab becomes visible; load lazily here |

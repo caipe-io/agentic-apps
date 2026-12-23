@@ -803,9 +803,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       h("option", { value: "", text: isPriority ? "No priority" : "No lifecycle" }), ...Object.entries(names).map(([value, text]) => h("option", { value, text })));
     select.value = current;
     select.dataset.editKey = resource.key + ":" + field;
-    if (isPriority) return select;
-    return h("span", { class: "life" }, current ? h("i", { style: "background:" + LIFE_COLORS[current], "aria-hidden": "true" }) : null, select,
-      resource.reviewAt ? h("span", { class: "meta", text: resource.reviewAt }) : null);
+    return select;
   }
   function canEditResource(resource) {
     return Boolean(state.data.canEditLabels && (!state.data.labelAccounts || state.data.labelAccounts.includes(resource.profile)));
@@ -815,10 +813,14 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     if (canEditResource(resource)) return inlineLabel(resource, "priority");
     return resource.priority ? h("span", { class: "badge", "data-priority": resource.priority, text: PRIORITIES[resource.priority] }) : h("span", { class: "badge empty", text: "No priority" });
   }
-  function lifecycleBadge(resource) {
-    if (canEditResource(resource)) return inlineLabel(resource, "lifecycle");
-    if (!resource.lifecycle) return h("span", { class: "badge empty", text: "No lifecycle" });
-    return h("span", { class: "life" }, h("i", { style: "background:" + LIFE_COLORS[resource.lifecycle] }), LIFECYCLES[resource.lifecycle] + (resource.reviewAt ? " · " + resource.reviewAt : ""));
+  function lifecycleBadge(resource, filter = null) {
+    const select = canEditResource(resource) ? inlineLabel(resource, "lifecycle") : null;
+    const current = resource.lifecycle;
+    if (!current && !select && !filter) return h("span", { class: "badge empty", text: "No lifecycle" });
+    return h("span", { class: "life" },
+      current ? h("i", { style: "background:" + LIFE_COLORS[current], "aria-hidden": "true" }) : null,
+      filter || (select ? null : LIFECYCLES[current]), select,
+      resource.reviewAt ? h("span", { class: "meta", text: resource.reviewAt }) : null);
   }
   function stateBadge(resource) {
     return h("span", { class: "state", "data-state": resource.state }, h("i", { "aria-hidden": "true" }), resource.state);
@@ -1788,7 +1790,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       openResource: (key) => { const resource = state.byKey.get(key); if (resource) openDetail(resource); else toast("This resource is not in the latest scan."); },
       search: (query) => { showView("overview"); setQuery(String(query || "")); $("q").focus(); },
       toast, activity, refresh: () => load(false),
-      canEditResource, labelReadOnlyReason, ownerEmailEditor, ownerEmails, lifecycleBadge, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
+      canEditResource, labelReadOnlyReason, ownerEmailEditor, ownerEmails, lifecycleBadge, lifecycleLabels: LIFECYCLES, priorityBadge, stateBadge, canReviewNotices, priorityName: (value) => PRIORITIES[value] || "Unclassified",
       onLabels: (listener) => labelListeners.push(listener),
       hasEmailDraft: (key) => emailDrafts.has(key),
       saveTeamSettings: async (settings) => {

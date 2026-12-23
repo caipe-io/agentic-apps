@@ -31,7 +31,7 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
   opens the stop confirmation for users with power access. Dropping a card
   never sends a notice, saves a reply or stops an instance on its own.
   Use **Details** to edit labels, assign a team or exclude the instance.
-- Click a team, owner email or priority to filter by that exact value. Click
+- Click a team, owner email, priority or lifecycle to filter by that exact value. Click
   again or remove its chip to undo. Filters combine with search and state.
   **Clear filters** preserves exclusions. Shared URLs include active filters,
   including the full email address when filtering by email.
@@ -78,6 +78,11 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
   Essential, then Non-essential. Click again to reverse the order. Unclassified
   instances, volumes and IPs stay last. The shutdown board only shows Non-essential
   instances, so priority sorting is available in the table.
+- In the table and shutdown board, choose **Filters → Lifecycle** to show
+  **DELETE**, **Check with owner**, **Recheck in 6 months** or **No lifecycle**.
+  Counts reflect the current scope, state, priority and other filters.
+  Click the **Lifecycle** heading or choose **Sort → Lifecycle** to order labels
+  alphabetically. Unlabeled resources stay last in either direction.
 - Both layouts support sorting by **Running / Stopped**, **Team**, **Email**, **Name** or **Last active**.
   Choose the same field again to reverse the order. **Clear sort** restores the
   inventory order. Sorting keeps your selection and orders cards within each column.
