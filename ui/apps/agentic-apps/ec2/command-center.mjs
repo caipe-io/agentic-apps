@@ -115,74 +115,54 @@ ${symbols}
 <main class="dashboard-main">
 <p class="banner" id="banner" role="alert" hidden></p>
 <section id="view-overview" data-view-panel aria-labelledby="tab-overview" tabindex="-1" hidden>
-  <section class="hero" aria-labelledby="hero-title">
-    <h1 id="hero-title">Find any AWS resource. <span>Let agents do the labeling and cleanup.</span></h1>
-    <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
-      <svg viewBox="0 0 24 24" class="i" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <label for="q" class="sr-only">Search resources</label>
-      <input id="q" type="search" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Try “idle in us-east-2”, “no owner”, “waste over $200”, an instance ID or a tag value">
-      <span class="kbd" aria-hidden="true">/</span>
-      <button class="primary" type="submit">${SPARK}Search</button>
-    </form>
-    <div class="hero-row">
-      <div class="suggestions" id="suggestions" aria-label="Example searches"><span class="small faint">Try</span></div>
+  <header class="fleet-head">
+    <div class="fleet-title">
+      <h1>Fleet overview</h1>
       <div class="segmented" role="group" aria-label="Resource scope" id="scope">
         <button type="button" data-scope="workloads" aria-pressed="true">Workloads</button>
         <button type="button" data-scope="ec2" aria-pressed="false">EC2 instances</button>
         <a id="all-resources" class="seg-link" hidden>All resources</a>
       </div>
     </div>
+    <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
+      ${icon("search")}
+      <label for="q" class="sr-only">Search resources</label>
+      <input id="q" type="search" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Search resources">
+      <span class="kbd" aria-hidden="true">/</span>
+      <button class="primary" type="submit">Search</button>
+    </form>
+    <div class="suggestions" id="suggestions" aria-label="Example searches"><span class="small faint">Try</span></div>
     <p class="interpret" id="interpret" role="status"></p>
-  </section>
-
+  </header>
   <section class="kpis" id="kpis" aria-label="Summary"></section>
   <section class="card waste" aria-labelledby="waste-title">
-    <div class="waste-top">
-      <div>
-        <h2 id="waste-title">${SPARK}AI waste recommendations</h2>
-        <p>The waste agent ranks idle, oversized and orphaned resources by monthly savings, using 14 days of CloudWatch CPU, EBS state and on-demand prices.</p>
-      </div>
-      <div class="waste-total">
-        <div><div class="big num" id="waste-big"></div><div class="small muted" id="waste-meta"></div></div>
-        <button type="button" class="primary" id="waste-agents">${SPARK}Label all with agents</button>
-      </div>
-    </div>
-    <div class="waste-grid">
-      <div><div class="waste-cards" id="waste-cards"></div><div class="more" id="waste-more"></div></div>
-      <aside class="waste-side" aria-label="Waste breakdown">
-        <div><h3 class="chart-title">Recoverable waste by category</h3><p class="chart-sub">Open recommendations in view, $/month</p><div class="bars" id="chart-cat"></div></div>
-        <div><h3 class="chart-title">Spend and waste by owner</h3><p class="chart-sub">Top owners in view, $/month</p><div class="bars" id="chart-owner"></div>
-          <div class="legend"><span><i class="sw-c1"></i>Spend</span><span><i class="sw-c2"></i>Of which waste</span></div></div>
-      </aside>
-    </div>
-  </section>
-  <div class="layout">
-    <section class="card" aria-labelledby="results-title">
-      <div class="results-head">
-        <div><h2 id="results-title">Resources</h2><p class="small muted" id="count" role="status"></p></div>
-        <div class="filters" role="group" aria-label="Quick filters" id="quick">
-          <button type="button" data-quick="all" aria-pressed="true">All</button>
-          <button type="button" data-quick="labels" aria-pressed="false">Needs labels</button>
-          <button type="button" data-quick="waste" aria-pressed="false">Has waste</button>
-          <button type="button" data-quick="owner" aria-pressed="false">Check with owner</button>
-          <label class="sr-only" for="sort">Sort by</label>
-          <select id="sort"><option value="waste">Sort: savings</option><option value="cost">Sort: cost</option><option value="name">Sort: name</option></select>
+    <div class="waste-list">
+      <div class="waste-top">
+        <div>
+          <h2 id="waste-title">Savings opportunities</h2>
+          <p class="small muted" id="waste-meta"></p>
         </div>
+        <button type="button" id="waste-agents">${SPARK}Label all with agents</button>
       </div>
-      <div class="table-wrap" role="region" aria-labelledby="results-title" tabindex="0">
-        <table>
-          <thead><tr>
-            <th scope="col"><input type="checkbox" id="select-all" aria-label="Select all shown resources"></th>
-            <th scope="col">Resource</th><th scope="col">Owner</th><th scope="col">Priority · Lifecycle</th>
-            <th scope="col">CPU · 14 days</th><th scope="col">Cost · savings /mo</th><th scope="col"><span class="sr-only">Actions</span></th>
-          </tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-        <p class="empty-state" id="empty" hidden></p>
-      </div>
-      <div class="more" id="rows-more"></div>
-    </section>
-    <aside class="rail">
+      <div id="waste-cards"></div>
+      <div class="more" id="waste-more"></div>
+    </div>
+    <aside class="waste-side" aria-labelledby="categories-title">
+      <h3 id="categories-title">Monthly savings by category</h3>
+      <div class="bars" id="chart-cat"></div>
+      <p class="small muted">Estimates use 14 days of CPU history, storage state and on-demand prices.</p>
+    </aside>
+  </section>
+  <details class="fleet-insights card">
+    <summary>Fleet details <span class="muted small">Lifecycle, owners, account coverage and agent activity</span><span id="coverage-status"></span></summary>
+    <div class="fleet-panels">
+      <section class="card" aria-labelledby="owner-title">
+        <div class="card-head"><div><h2 id="owner-title">Monthly spend by owner</h2><p>Top owners in view</p></div></div>
+        <div class="card-body">
+          <div class="bars" id="chart-owner"></div>
+          <div class="legend"><span><i class="sw-c1"></i>Spend</span><span><i class="sw-c2"></i>Potential savings</span></div>
+        </div>
+      </section>
       <section class="card" aria-labelledby="life-title">
         <div class="card-head"><div><h2 id="life-title">Lifecycle labels</h2><p>Resources in view by lifecycle</p></div></div>
         <div class="card-body"><div class="stack" id="life-stack"></div><div class="legend" id="life-legend"></div></div>
@@ -195,12 +175,37 @@ ${symbols}
         <div class="card-head"><div><h2 id="feed-title">Agent activity</h2><p>This session, newest first</p></div></div>
         <ol class="feed" id="feed"></ol>
       </section>
-    </aside>
-  </div>
+    </div>
+  </details>
+  <section class="card fleet-results" id="fleet-results" aria-labelledby="results-title" tabindex="-1">
+    <div class="results-head">
+      <div><h2 id="results-title">Resources</h2><p class="small muted" id="count" role="status"></p></div>
+      <div class="filters" role="group" aria-label="Quick filters" id="quick">
+        <button type="button" data-quick="all" aria-pressed="true">All</button>
+        <button type="button" data-quick="labels" aria-pressed="false">Needs labels</button>
+        <button type="button" data-quick="waste" aria-pressed="false">Has waste</button>
+        <button type="button" data-quick="owner" aria-pressed="false">Check with owner</button>
+        <label class="sr-only" for="sort">Sort by</label>
+        <select id="sort"><option value="waste">Sort: savings</option><option value="cost">Sort: cost</option><option value="name">Sort: name</option></select>
+      </div>
+    </div>
+    <div class="table-wrap" role="region" aria-labelledby="results-title" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col"><input type="checkbox" id="select-all" aria-label="Select all shown resources"></th>
+          <th scope="col">Resource</th><th scope="col">Owner</th><th scope="col">Priority · Lifecycle</th>
+          <th scope="col">CPU · 14 days</th><th scope="col">Cost / mo</th><th scope="col"><span class="sr-only">Actions</span></th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty-state" id="empty" hidden></p>
+    </div>
+    <div class="more" id="rows-more"></div>
+  </section>
 </section>
 ${panels}
 </main></div>
-${renderMicrofrontendClient("ec2")}
+${renderMicrofrontendClient("ec2", process.env, { inheritHostPalette: true })}
 </div>
 <footer id="dashboard-status" hidden></footer>
 <datalist id="owner-email-options"></datalist>
@@ -313,7 +318,8 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   const LIFE_COLORS = { delete: "var(--crit)", "recheck-6m": "var(--c1)", "check-owner": "var(--warn)", none: "var(--c0)" };
   const TYPE_LABEL = { "ec2-instance": "EC2 instance", "ebs-volume": "EBS volume", "elastic-ip": "Elastic IP" };
   const PAGE = 60;
-  const state = { data: null, resources: [], byKey: new Map(), query: "", parsed: null, scope: "workloads", quick: "all", sort: "waste", selected: new Set(), shown: PAGE, wasteShown: 6, feed: [], busy: new Set() };
+  const TOP_FINDINGS = 4;
+  const state = { data: null, resources: [], byKey: new Map(), query: "", parsed: null, scope: "workloads", quick: "all", sort: "waste", selected: new Set(), shown: PAGE, wasteShown: TOP_FINDINGS, feed: [], busy: new Set() };
   const views = new Map();
   const dataListeners = [];
   const labelListeners = [];
@@ -586,8 +592,9 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     renderAccounts();
     renderBulk();
   }
-  function tile(title, value, sub, extra, accent) {
-    return h("article", { class: "card tile" + (accent ? " accent" : "") }, h("h2", { text: title }), h("p", { class: "value num" }, value), sub ? h("p", { class: "sub", text: sub }) : null, extra || null);
+  function tile(glyph, title, value, sub, action) {
+    return h("article", { class: "card tile" }, h("h2", {}, symbol(glyph), title, action),
+      value === null ? null : h("p", { class: "value num", text: value }), sub);
   }
   function meter(label, part, total) {
     const percent = total ? Math.round((part / total) * 100) : 0;
@@ -602,40 +609,67 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const owned = rows.filter((row) => row.owner).length;
     const prioritized = instances.filter((row) => row.priority).length;
     const lifecycled = rows.filter((row) => row.lifecycle).length;
+    const subtitle = (text) => h("p", { class: "sub", text });
+    const stopped = instances.filter((row) => row.state === "stopped").length;
+    const other = rows.length - instances.length;
+    const jump = h("button", { class: "ghost", type: "button", "aria-controls": "fleet-results", onclick: () => {
+      $("fleet-results").focus({ preventScroll: true });
+      $("fleet-results").scrollIntoView({ block: "start" });
+    } }, "View table", h("span", { "aria-hidden": "true", text: "↓" }));
     $("kpis").replaceChildren(
-      tile("Monthly spend in view", h("span", { text: money(spend) }), "On-demand list price" + (unpriced ? "; " + unpriced + " running instances unpriced" : "")),
-      tile("Recoverable waste", h("span", { text: money(waste) }, h("small", { text: " /mo" })), spend ? Math.round((waste / Math.max(spend, waste)) * 100) + "% of spend in view" : "From open findings", null, true),
-      tile("Resources tracked", h("span", { text: rows.length.toLocaleString("en-US") }), running.length + " running · " + instances.filter((row) => row.state === "stopped").length + " stopped instances · " + (rows.length - instances.length) + " orphaned"),
-      tile("Label coverage", h("span", { text: rows.length ? Math.round((owned / rows.length) * 100) + "%" : "—" }, h("small", { text: " owned" })), null,
-        h("div", { class: "coverage" }, meter("Owner", owned, rows.length), meter("Priority", prioritized, instances.length), meter("Lifecycle", lifecycled, rows.length))),
+      tile("layers", "Resources", rows.length.toLocaleString("en-US"),
+        subtitle(running.length + " running · " + stopped + " stopped" + (other ? " · " + other + " orphaned" : "")), jump),
+      tile("account_balance_wallet", "Monthly spend", money(spend), subtitle(unpriced ? unpriced + " running without prices" : "On-demand prices")),
+      tile("monitoring", "Potential savings", money(waste), subtitle(spend ? Math.round((waste / Math.max(spend, waste)) * 100) + "% of monthly spend" : "Per month")),
+      tile("label", "Label coverage", null, h("div", { class: "coverage" },
+        meter("Owner", owned, rows.length), meter("Priority", prioritized, instances.length), meter("Lifecycle", lifecycled, rows.length))),
     );
   }
-  function wasteCard(finding) {
+  function wasteCard(finding, expanded) {
     const resource = state.byKey.get(finding.resource.accountId + ":" + finding.resource.region + ":" + finding.resource.resourceId);
     const level = finding.confidence >= 0.85 ? "high" : finding.confidence >= 0.65 ? "medium" : "low";
     const actions = [];
     if (resource && canPower(resource) && finding.action === "stop" && resource.state === "running") actions.push(h("button", { type: "button", class: "danger", onclick: () => openPower(resource, "stop") }, "Stop instance"));
     if (resource && !resource.lifecycle) actions.push(h("button", { type: "button", onclick: () => startRun([resource]) }, SPARK_NODE(), "Label with agents"));
     if (resource) actions.push(h("button", { type: "button", class: "ghost", onclick: () => openDetail(resource) }, "Details"));
-    return h("article", { class: "rec" },
-      h("div", { class: "rec-top" }, h("div", {}, h("p", { class: "rec-cat", text: finding.title }), h("h3", { text: finding.resource.name || finding.resource.resourceId })),
-        h("div", { class: "rec-save" }, h("strong", { class: "num", text: finding.savingsUsd ? money(finding.savingsUsd) : "—" }), h("span", { text: finding.savingsUsd ? "per month" : "savings unknown" }))),
-      h("p", { class: "rec-res small muted", text: [TYPE_LABEL[finding.resource.type], finding.resource.resourceId, accountLabel.get(finding.resource.profile), finding.resource.region].join(" · ") }),
-      h("p", { class: "rec-detail", text: finding.evidence.join(" ") }),
-      h("div", { class: "conf" }, h("span", { class: "pill", "data-level": level, text: level + " confidence" }), h("span", { text: resource?.lifecycle ? "Lifecycle: " + LIFECYCLES[resource.lifecycle] : "Suggests " + LIFECYCLES[finding.lifecycle] })),
-      actions.length ? h("div", { class: "actions" }, actions) : null);
+    const key = JSON.stringify([finding.resource.accountId, finding.resource.region, finding.resource.resourceId, finding.kind]);
+    return h("details", { class: "rec", "data-finding": key, open: expanded.has(key) },
+      h("summary", {},
+        h("strong", { text: finding.resource.name || finding.resource.resourceId }),
+        h("span", { class: "rec-cat", text: finding.title }),
+        h("span", { class: "rec-save num", text: finding.savingsUsd ? money(finding.savingsUsd) + "/mo" : "Unknown" })),
+      h("div", { class: "rec-body" },
+        h("p", { class: "small muted", text: [TYPE_LABEL[finding.resource.type], finding.resource.resourceId, accountLabel.get(finding.resource.profile), finding.resource.region].join(" · ") }),
+        h("p", { text: finding.evidence.join(" ") }),
+        h("div", { class: "conf" }, h("span", { class: "pill", "data-level": level, text: level + " confidence" }), h("span", { text: resource?.lifecycle ? "Lifecycle · " + LIFECYCLES[resource.lifecycle] : "Suggests " + LIFECYCLES[finding.lifecycle] })),
+        actions.length ? h("div", { class: "actions" }, actions) : null));
   }
   function SPARK_NODE() {
     return svg("svg", { viewBox: "0 0 24 24", class: "i", "aria-hidden": "true" }, svg("path", { d: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" }));
   }
   function renderWaste(rows) {
     const findings = rows.flatMap((row) => row.findings).sort((a, b) => (b.savingsUsd || 0) - (a.savingsUsd || 0));
-    const total = findings.reduce((sum, finding) => sum + (finding.savingsUsd || 0), 0);
-    $("waste-big").replaceChildren(money(total), h("small", { text: " /mo" }));
-    $("waste-meta").textContent = findings.length + " recommendations · " + findings.filter((finding) => finding.confidence >= 0.85).length + " high confidence";
+    const expanded = new Set([...$("waste-cards").querySelectorAll("details[open]")].map((item) => item.dataset.finding));
+    $("waste-meta").textContent = findings.length + (findings.length === 1 ? " recommendation" : " recommendations") + " · " +
+      findings.filter((finding) => finding.confidence >= 0.85).length + " high confidence";
+    $("waste-agents").disabled = !rows.length;
+    $("waste-agents").title = "Review agent labels for all " + rows.length + " resources in view";
+    $("chart-cat").parentElement.hidden = !findings.length;
     const scanning = state.data.scanning && !findings.length;
-    $("waste-cards").replaceChildren(...(findings.length ? findings.slice(0, state.wasteShown).map(wasteCard) : [h("p", { class: "empty-state", text: scanning ? "The waste agent is scanning CloudWatch, EBS and Elastic IPs…" : "No waste found in this view." })]));
-    $("waste-more").replaceChildren(...(findings.length > state.wasteShown ? [h("button", { type: "button", onclick: () => { state.wasteShown += 12; render(); } }, "Show " + Math.min(12, findings.length - state.wasteShown) + " more of " + findings.length)] : []));
+    $("waste-cards").replaceChildren(...(findings.length ? findings.slice(0, state.wasteShown).map((finding) => wasteCard(finding, expanded)) : [h("p", { class: "empty-state", text: scanning ? "The waste agent is scanning CloudWatch, EBS and Elastic IPs…" : "No waste found in this view." })]));
+    const more = [];
+    if (findings.length > state.wasteShown) more.push(h("button", { type: "button", class: "ghost", onclick: () => {
+      const start = state.wasteShown;
+      state.wasteShown += 12;
+      renderWaste(rows);
+      $("waste-cards").children[start].querySelector("summary").focus();
+    } }, "Show " + Math.min(12, findings.length - state.wasteShown) + " more"));
+    if (state.wasteShown > TOP_FINDINGS && findings.length > TOP_FINDINGS) more.push(h("button", { type: "button", class: "ghost", onclick: () => {
+      state.wasteShown = TOP_FINDINGS;
+      renderWaste(rows);
+      $("waste-more").firstChild.focus();
+    } }, "Show fewer"));
+    $("waste-more").replaceChildren(...more);
     const categories = new Map();
     for (const finding of findings) categories.set(finding.title, (categories.get(finding.title) || 0) + (finding.savingsUsd || 0));
     const maxCategory = Math.max(1, ...categories.values());
@@ -794,7 +828,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
   function renderTable(rows) {
     const visible = rows.slice(0, state.shown);
-    $("count").textContent = rows.length.toLocaleString("en-US") + " resources" + (rows.length > visible.length ? ", showing " + visible.length : "");
+    $("count").textContent = rows.length.toLocaleString("en-US") + (rows.length === 1 ? " resource" : " resources") + (rows.length > visible.length ? ", showing " + visible.length : "");
     $("empty").hidden = rows.length > 0;
     $("empty").textContent = state.data.scanning && !state.resources.length ? "Agents are scanning your accounts. Resources appear as each account and region finishes." : "No matches. Try a broader search.";
     $("rows").replaceChildren(...visible.map((resource) => {
@@ -839,15 +873,18 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       entry.scopes.push(scope); entry.instances += scope.instanceCount;
       byProfile.set(scope.profile, entry);
     }
+    let issues = 0;
     $("accounts").replaceChildren(...[...byProfile].map(([profile, entry]) => {
       const ready = entry.scopes.filter((scope) => scope.status === "ready").length;
       const failed = entry.scopes.filter((scope) => ["error", "stale"].includes(scope.status));
+      if (failed.length) issues++;
       const status = failed.length ? "warn" : ready === entry.scopes.length ? "ok" : "busy";
       const note = failed.length ? failed.map((scope) => scope.region + ": " + scope.error).join("; ") : entry.scopes.flatMap((scope) => scope.warnings).slice(0, 2).join(" ");
       return h("li", { "data-status": status, title: note || null }, h("span", { class: "ck", "data-level": status === "ok" ? "ok" : status === "warn" ? "warn" : "info", "aria-hidden": "true", text: status === "ok" ? "✓" : status === "warn" ? "!" : "…" }),
         h("span", {}, accountBadge(profile), h("span", { class: "meta", text: " " + entry.instances + " instances · " + ready + "/" + entry.scopes.length + " regions" + (state.data.powerProfiles.includes(profile) ? " · stop enabled" : "") })),
         note ? h("span", { class: "meta warnline", text: note }) : null);
     }));
+    $("coverage-status").textContent = issues ? issues + (issues === 1 ? " account needs attention" : " accounts need attention") : "";
   }
   function renderBulk() {
     const count = state.selected.size;
@@ -1446,7 +1483,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     commitUrl("replace");
   }
   function applyQuery(value) {
-    $("q").value = value; state.query = value.trim(); state.parsed = parseQuery(state.query); state.shown = PAGE; state.wasteShown = 6;
+    $("q").value = value; state.query = value.trim(); state.parsed = parseQuery(state.query); state.shown = PAGE; state.wasteShown = TOP_FINDINGS;
     render();
   }
 
@@ -1906,18 +1943,19 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
 
 const STYLES = `
 :root{color-scheme:light dark;
---bg:light-dark(hsl(220 18% 96%),#0b1017);--surface:light-dark(#fff,#121923);--text:light-dark(hsl(224 71% 4%),hsl(210 40% 98%));
---muted:light-dark(hsl(220 12% 39%),hsl(215 20% 68%));--line:light-dark(hsl(220 13% 87%),#273243);--track:light-dark(hsl(220 14% 94%),hsl(230 20% 12%));
---accent:light-dark(hsl(173 80% 30%),#60ddca);
---raised:color-mix(in oklab,var(--surface) 94%,var(--text));--raised-2:color-mix(in oklab,var(--surface) 88%,var(--text));--line-2:color-mix(in oklab,var(--line) 70%,var(--text));
---faint:color-mix(in oklab,var(--muted) 80%,var(--surface));--accent-ink:color-mix(in oklab,var(--accent) 70%,var(--text));--accent-wash:color-mix(in oklab,var(--accent) 13%,var(--surface));
+--bg:light-dark(hsl(220 18% 94%),hsl(230 25% 5%));--surface:light-dark(white,hsl(230 25% 7%));--text:light-dark(hsl(224 71% 4%),hsl(210 40% 98%));
+--muted:light-dark(hsl(220 9% 42%),hsl(215 20% 62%));--line:light-dark(hsl(220 13% 91%),hsl(230 20% 18%));--track:light-dark(hsl(220 14% 96%),hsl(230 20% 12%));
+--accent:light-dark(hsl(215 48% 45%),hsl(215 48% 64%));--on-accent:light-dark(white,hsl(230 25% 5%));
+--raised:var(--track);--raised-2:color-mix(in oklab,var(--track) 94%,var(--text));--line-2:color-mix(in oklab,var(--line) 82%,var(--text));
+--faint:var(--muted);--accent-ink:color-mix(in oklab,var(--accent) 70%,var(--text));--accent-wash:color-mix(in oklab,var(--accent) 13%,var(--surface));
 --c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c0:light-dark(#b7bfcc,#4b5468);
 --acct-0:light-dark(#0072b2,#56a8e0);--acct-1:light-dark(#d55e00,#f08a3c);--acct-2:light-dark(#009e73,#2cc79a);--acct-3:light-dark(#cc79a7,#e39bc4);
 --acct-4:light-dark(#8a6d00,#e6c84a);--acct-5:light-dark(#5a4fcf,#9d94ff);--acct-6:light-dark(#007f8c,#3cc3d1);--acct-7:light-dark(#8b5a2b,#c9935f);
---good:#0aac23;--warn:light-dark(#b97f00,#fbb315);--crit:#dc3c3d;--radius:14px;
+--good:#0aac23;--warn:light-dark(#b97f00,#fbb315);--crit:var(--caipe-destructive,#dc3c3d);--radius:12px;
 font:calc(14px * var(--app-font-scale,1))/1.5 Inter,ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--text)}
 :root[data-caipe-theme=light]{color-scheme:light}:root[data-caipe-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box}body{margin:0;min-height:100dvh;background:radial-gradient(900px 420px at 18% -8%,color-mix(in oklab,var(--accent) 14%,transparent),transparent 70%),radial-gradient(700px 380px at 92% 0%,color-mix(in oklab,var(--c1) 10%,transparent),transparent 70%),var(--bg)}
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;background:var(--bg)}
+:root[data-caipe-shadows=on] :is(.card,dialog){box-shadow:0 2px 8px rgb(0 0 0 / .12)}
 [hidden]{display:none!important}h1,h2,h3,h4,p,ol,ul,dl,dd{margin:0}ol,ul{padding:0;list-style:none}
 button,input,select{font:inherit;color:inherit}button,input:not([type=checkbox]),select{border:1px solid var(--line-2);border-radius:9px;background:var(--raised);padding:7px 11px}
 button{font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;justify-content:center}button:disabled{opacity:.45;cursor:not-allowed}
@@ -1926,7 +1964,7 @@ input:disabled,select:disabled{opacity:.5;cursor:not-allowed;background:transpar
 button:hover:not(:disabled){border-color:var(--accent);background:var(--raised-2)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;margin:0;vertical-align:middle}input::placeholder{color:var(--faint)}
 a{color:var(--accent-ink)}svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.primary{background:var(--accent);color:var(--on-accent,#04201c);border-color:var(--accent)}.primary:hover:not(:disabled){background:color-mix(in oklab,var(--accent) 85%,white);border-color:var(--accent)}
+.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}.primary:hover:not(:disabled){background:color-mix(in oklab,var(--accent) 90%,var(--text));border-color:var(--accent)}
 .ghost{background:transparent;border-color:transparent;color:var(--muted)}.ghost:hover:not(:disabled){color:var(--text);background:var(--raised)}
 .danger{color:light-dark(#9b1c1c,#ffd2d2);border-color:color-mix(in oklab,var(--crit) 55%,var(--surface));background:color-mix(in oklab,var(--crit) 10%,var(--surface))}.danger:hover:not(:disabled){border-color:var(--crit);background:color-mix(in oklab,var(--crit) 18%,var(--surface))}
 .small{font-size:12px}.muted{color:var(--muted)}.faint{color:var(--faint)}.num{font-variant-numeric:tabular-nums}
@@ -1985,42 +2023,118 @@ svg.symbol{width:18px;height:18px;flex:none;fill:currentColor;pointer-events:non
 .viewpanel:focus-visible{outline:none}
 body:not([data-view=overview]) .bulkbar{display:none!important}
 @media(max-width:1080px){.agents{display:none}.scan{margin-left:auto}}
-.hero{padding-block:30px 16px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px}.hero h1{font-size:clamp(24px,3.4vw,38px);letter-spacing:-.035em;line-height:1.1}
-.hero h1 span{background:linear-gradient(90deg,var(--accent),var(--c1));-webkit-background-clip:text;background-clip:text;color:transparent}
-.searchbox{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 16px;background:linear-gradient(var(--surface),var(--surface)) padding-box,linear-gradient(120deg,var(--accent),var(--c1) 60%,var(--line)) border-box;border:1.5px solid transparent;border-radius:16px;box-shadow:0 14px 50px -22px color-mix(in oklab,var(--accent) 60%,transparent)}
-.searchbox:focus-within{box-shadow:0 0 0 4px color-mix(in oklab,var(--accent) 20%,transparent)}.searchbox>svg{width:22px;height:22px;color:var(--accent-ink)}
-.searchbox input{flex:1;min-width:0;width:0;border:0;background:transparent;font-size:17px;padding:10px 4px}.searchbox input:focus-visible{outline:none}
-.kbd{font:12px ui-monospace,monospace;color:var(--faint);border:1px solid var(--line-2);border-radius:6px;padding:1px 6px}.searchbox .primary{padding:10px 16px;border-radius:11px}
-.hero-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}.suggestions{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+#view-overview{container:fleet / inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-block:20px 90px}
+.fleet-head{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.fleet-title,.waste-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+.fleet-title h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.04em;line-height:1.25}
+.searchbox{display:flex;align-items:center;gap:8px;padding:4px 4px 4px 12px;background:var(--surface);border:1px solid var(--line-2);border-radius:11px}
+.searchbox:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.searchbox>svg{width:19px;height:19px;color:var(--muted)}
+.searchbox input{flex:1;min-width:0;width:0;border:0;background:transparent;padding:6px 2px}
+.searchbox input:focus-visible{outline:none}
+.kbd{font:12px ui-monospace,monospace;color:var(--muted);border:1px solid var(--line-2);border-radius:5px;padding:1px 6px}
+.searchbox .primary{font-size:13px;padding:6px 14px;border-radius:7px}
+.interpret:empty,#view-overview .more:empty,#coverage-status:empty{display:none}
+.suggestions{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
 .suggestions button{font-size:12px;font-weight:500;padding:4px 11px;border-radius:99px;background:var(--surface);color:var(--muted)}.suggestions button:hover{color:var(--text)}
-.segmented{display:inline-flex;align-items:center;padding:3px;background:var(--surface);border:1px solid var(--line);border-radius:11px}.segmented button,.seg-link{border:0;background:transparent;border-radius:8px;padding:6px 12px;color:var(--muted);font-size:13px;font-weight:600;text-decoration:none}
+.segmented{display:inline-flex;flex-wrap:wrap;align-items:center;padding:3px;background:var(--surface);border:1px solid var(--line);border-radius:11px}.segmented button,.seg-link{border:0;background:transparent;border-radius:8px;padding:6px 12px;color:var(--muted);font-size:13px;font-weight:600;text-decoration:none}
 .segmented button[aria-pressed=true]{background:var(--raised-2);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-2)}.seg-link:hover{color:var(--text)}
 .interpret{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:26px;font-size:13px;color:var(--muted)}.interpret .tok{padding:2px 9px;border-radius:99px;background:var(--accent-wash);border:1px solid color-mix(in oklab,var(--accent) 40%,var(--line));color:var(--accent-ink);font-size:12px}
 .banner{margin-bottom:12px;padding:10px 14px;border-radius:12px;border:1px solid color-mix(in oklab,var(--warn) 50%,var(--line));background:color-mix(in oklab,var(--warn) 10%,var(--surface))}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)}.card-head{display:flex;justify-content:space-between;gap:10px;padding:14px 16px 10px}.card-head h2{font-size:15px}.card-head p{font-size:12px;color:var(--muted)}.card-body{padding:4px 16px 16px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.tile{padding:14px 16px;display:grid;gap:6px;align-content:start;min-width:0}
-.tile h2{font-size:12px;font-weight:600;color:var(--muted)}.tile .value{font-size:28px;font-weight:700;letter-spacing:-.03em;line-height:1.1}.tile .value small{font-size:14px;color:var(--muted);letter-spacing:0}.tile .sub{font-size:12px;color:var(--muted)}
-.tile.accent{background:linear-gradient(160deg,var(--accent-wash),var(--surface) 70%);border-color:color-mix(in oklab,var(--accent) 45%,var(--line))}.tile.accent .value{color:var(--accent-ink)}
+.card{background:var(--surface);color:var(--caipe-card-foreground,var(--text));border:1px solid var(--line);border-radius:var(--radius)}.card-head{display:flex;justify-content:space-between;gap:10px;padding:14px 16px 10px}.card-head h2{font-size:15px}.card-head p{font-size:12px;color:var(--muted)}.card-body{padding:4px 16px 16px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.tile{padding:13px 16px;display:grid;gap:6px;align-content:start;overflow-wrap:anywhere}
+.tile h2{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--muted)}
+.tile h2 button{margin-inline-start:auto;padding:0 3px;min-height:24px;margin-block:-3px;font-size:12px;color:var(--accent-ink);gap:3px}
+.tile h2 svg{width:16px;height:16px;flex:none;color:var(--accent-ink)}
+.tile .value{font-size:26px;font-weight:700;letter-spacing:-.03em;line-height:1.15}
+.tile .sub{font-size:12px;color:var(--muted)}
 .meter{display:block;height:6px;border-radius:99px;background:var(--track);overflow:hidden}.meter>span{display:block;height:100%;border-radius:99px;background:var(--c1)}
 .coverage{display:grid;gap:5px}.coverage>div{display:grid;grid-template-columns:62px 1fr 34px;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
-.waste{margin-top:14px;overflow:hidden;background:linear-gradient(var(--surface),var(--surface)) padding-box,linear-gradient(115deg,var(--accent),var(--c2) 55%,var(--line)) border-box;border:1px solid transparent}
-.waste-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line);background:linear-gradient(90deg,var(--accent-wash),transparent 60%)}
-.waste-top h2{font-size:18px;display:flex;align-items:center;gap:8px}.waste-top h2 svg{color:var(--accent-ink);width:20px;height:20px}.waste-top p{font-size:13px;color:var(--muted);max-width:75ch}
-.waste-total{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.waste-total .big{font-size:30px;font-weight:750;letter-spacing:-.03em;color:var(--accent-ink);line-height:1}.waste-total .big small{font-size:13px;color:var(--muted)}
-.waste-grid{display:grid;grid-template-columns:minmax(0,1fr) 330px}.waste-cards{padding:14px 16px 16px;display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));align-content:start}
-.waste-side{border-left:1px solid var(--line);padding:14px 16px 16px;display:grid;gap:18px;align-content:start}
-.rec{display:grid;gap:8px;padding:13px;border:1px solid var(--line);border-radius:12px;background:var(--raised);align-content:start;min-width:0}.rec-top{display:flex;justify-content:space-between;gap:8px}
-.rec-cat{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}.rec h3{font-size:15px;overflow-wrap:anywhere}.rec-save{text-align:right;flex:none}
-.rec-save strong{display:block;font-size:19px;color:var(--accent-ink);line-height:1.15}.rec-save span{font-size:11px;color:var(--muted)}.rec-res{overflow-wrap:anywhere}.rec-detail{font-size:12px;color:var(--muted)}
-.conf{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px;color:var(--muted)}.actions{display:flex;flex-wrap:wrap;gap:6px}.rec .actions button{font-size:12px;padding:5px 10px}
+.waste{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(340px,1fr)}
+.waste:has(.waste-side[hidden]){grid-template-columns:minmax(0,1fr)}
+.waste-top{padding:13px 16px}
+.waste-top h2{font-size:16px;letter-spacing:-.015em}
+.waste-top button,.rec .actions button,#waste-more button{font-size:12px;padding:5px 10px}
+.waste-side{padding:16px;border-inline-start:1px solid var(--line);display:grid;gap:16px;align-content:start}
+.waste-side h3{font-size:14px}
+.waste-side .bars{gap:12px}
+.waste-side .bar-row{grid-template-columns:minmax(0,1fr) auto;gap:4px 8px}
+.waste-side .bar-row .lab{white-space:normal;overflow-wrap:anywhere;color:var(--text)}
+.waste-side .track{grid-row:2;grid-column:1/-1;background:var(--track);height:6px;border-radius:8px;overflow:hidden}
+.waste-side .track span{border-radius:8px}
+.fleet-results .more:not(:empty){padding-block:10px}
+.rec{border-block-start:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.rec summary,.fleet-insights summary{cursor:pointer;list-style:none;align-items:center;gap:10px;padding:11px 16px}
+#view-overview summary::-webkit-details-marker{display:none}
+#view-overview summary::before{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);margin-inline-end:3px}
+#view-overview details[open]>summary::before{transform:rotate(45deg)}
+#view-overview summary:hover{background:var(--raised)}
+.rec summary{display:grid;grid-template-columns:auto minmax(0,1.25fr) minmax(0,1fr) auto}
+.rec[open]{background:var(--accent-wash)}
+.rec-cat,.conf{font-size:12px;color:var(--muted)}
+.rec-save{font-weight:700;color:var(--accent-ink)}
+.rec-body{display:grid;gap:8px;padding:0 16px 14px 36px}
+.conf,.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#waste-more{padding:6px;border-top:1px solid var(--line)}
+#waste-more button{color:var(--accent-ink)}
 .more{padding:0 16px 14px;display:flex;gap:10px}.chart-title{font-size:13px}.chart-sub{font-size:11px;color:var(--muted);margin-bottom:10px}.bars{display:grid;gap:7px}
 .bar-row{display:grid;grid-template-columns:124px 1fr 60px;align-items:center;gap:8px;font-size:12px}.bar-row .lab{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar-row .val{text-align:right;font-variant-numeric:tabular-nums}
 .track{height:12px;display:flex;gap:2px}.track>span{display:block;height:100%;min-width:2px}.track>span:last-child{border-radius:0 4px 4px 0}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;color:var(--muted);margin-top:10px}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}.sw-c1{background:var(--c1)}.sw-c2{background:var(--c2)}
 .stack{display:flex;gap:2px;height:26px;cursor:pointer}.stack>span{display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff;min-width:3px;overflow:hidden}.stack>span:first-child{border-radius:6px 0 0 6px}.stack>span:last-child{border-radius:0 6px 6px 0}.stack>span:only-child{border-radius:6px}
 #tip{position:fixed;z-index:50;pointer-events:none;max-width:260px;padding:6px 9px;font-size:12px;background:var(--raised-2);border:1px solid var(--line-2);border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0/.3)}
-.layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;margin-top:14px;padding-bottom:90px;align-items:start}.rail{display:grid;gap:14px}
-@media(max-width:1120px){.layout,.waste-grid{grid-template-columns:minmax(0,1fr)}.waste-side{border-left:0;border-top:1px solid var(--line)}}
+.fleet-insights summary{display:flex;flex-wrap:wrap;font-weight:600;font-size:13px}
+.fleet-insights summary .muted{font-weight:400}
+#coverage-status{margin-inline-start:auto;color:var(--warn)}
+.fleet-panels{display:grid;gap:12px;padding:0 12px 12px;grid-template-columns:repeat(2,minmax(0,1fr));overflow-wrap:anywhere}
+.fleet-panels .accounts li{grid-template-columns:22px minmax(0,1fr)}
+.fleet-panels .feed,.fleet-panels .accounts{max-height:16rem;overflow:auto}
+.fleet-results .table-wrap{border-radius:0 0 var(--radius) var(--radius)}
+.fleet-results :is(.rname,.owner-cell,.tags-cell){min-width:0;grid-template-columns:minmax(0,1fr)}
+.fleet-results .rname .acct{justify-self:start}
+.fleet-results .usage{flex-wrap:wrap;gap:4px;white-space:normal}
+.fleet-results .life{max-width:100%;flex-wrap:nowrap}
+.fleet-results .life i{flex:none}
+.fleet-results .badge-select{min-width:0;max-width:100%}
+@container (width >= 760px){
+  .fleet-results table{table-layout:fixed}
+  .fleet-results :is(td,th){overflow-wrap:anywhere;padding-inline:7px}
+  .fleet-results thead th{white-space:normal}
+  .fleet-results thead th:first-child{width:36px}
+  .fleet-results thead th:nth-child(4){width:184px}
+  .fleet-results thead th:nth-child(6){width:90px}
+  .fleet-results thead th:last-child{width:72px}
+}
+@container (760px <= width < 1030px){
+  .fleet-results thead th:nth-child(5){width:122px}
+  .fleet-results .usage{display:grid;text-wrap:balance}
+}
+@container fleet (width < 930px){
+  .waste{grid-template-columns:minmax(0,1fr)}
+  .waste-side{border-inline-start:0;border-top:1px solid var(--line)}
+  .waste-side .bars{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+}
+@container fleet (width < 780px){
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container fleet (width < 680px){
+  .fleet-panels{grid-template-columns:minmax(0,1fr)}
+  .fleet-insights summary .muted{display:none}
+  .rec summary{grid-template-columns:auto minmax(0,1fr) auto;gap:2px 8px}
+  .rec-cat{grid-column:2}
+  .rec-save{grid-column:3;grid-row:1}
+  .tile{padding:10px}
+  .tile h2{font-size:12px}
+  .tile h2 button{margin-block:0}
+  .tile:first-child h2 svg{display:none}
+  .tile .value{font-size:22px}
+  .coverage>div{grid-template-columns:54px 1fr auto;gap:4px}
+  .kpis{gap:8px}
+  .suggestions{flex-wrap:nowrap;overflow:auto;padding:4px}
+  .fleet-panels .bar-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+}
+@container fleet (width < 310px){.kpis{grid-template-columns:minmax(0,1fr)}}
 .results-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}.results-head h2{font-size:16px}
 .filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.filters button{font-size:12px;padding:4px 10px;border-radius:99px;background:transparent}.filters button[aria-pressed=true]{color:var(--accent-ink);background:var(--accent-wash);border-color:var(--accent)}.filters select{font-size:12px;padding:4px 8px}
 .table-wrap{overflow:auto;container-type:inline-size;max-height:900px}.boxed{margin-top:10px;border:1px solid var(--line);border-radius:12px;max-height:55dvh}
@@ -2068,8 +2182,8 @@ body[data-view=workspace] #notify-webex{display:none}
 .bulk-email{display:flex;gap:6px;align-items:center}.bulk-email input{width:min(15rem,40vw)}
 .bulkbar{position:fixed;left:50%;bottom:var(--assistant-space);width:max-content;max-height:42dvh;overflow:auto;translate:-50% 0;z-index:6;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 10px 9px 16px;border-radius:14px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 18px 50px -10px rgb(0 0 0/.45);max-width:calc(100vw - 24px)}
 .feed{display:grid;gap:2px;padding:0 8px 10px}.feed li{display:grid;grid-template-columns:28px 1fr;gap:9px;padding:8px;border-radius:9px}.feed li:first-child{background:var(--accent-wash)}
-.avatar{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:11px;font-weight:800;color:var(--on-accent,#04201c);background:var(--accent)}.feed p{font-size:12.5px}.feed time{font-size:11px;color:var(--faint)}
-dialog{border:1px solid var(--line-2);border-radius:16px;background:var(--surface);color:var(--text);padding:0;max-height:calc(100dvh - 24px)}dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+.avatar{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:11px;font-weight:800;color:var(--on-accent);background:var(--accent)}.feed p{font-size:12.5px}.feed time{font-size:11px;color:var(--faint)}
+dialog{border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);color:var(--text);padding:0;max-height:calc(100dvh - 24px)}dialog[open]{display:flex;flex-direction:column;overflow:hidden}
 dialog:modal{overscroll-behavior:contain}dialog::backdrop{background:rgb(3 5 12/.6);backdrop-filter:blur(2px);overflow:hidden;overscroll-behavior:contain}
 .modal{width:min(1080px,calc(100% - 24px))}.modal.narrow{width:min(640px,calc(100% - 24px))}
 .d-head,.d-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:15px 20px;flex:none}.d-head{border-bottom:1px solid var(--line)}.d-head h1{font-size:20px;letter-spacing:-.02em;overflow-wrap:anywhere}.d-foot{border-top:1px solid var(--line);background:var(--raised)}
@@ -2138,5 +2252,5 @@ dialog:not(.sheet){max-height:calc(100dvh - var(--assistant-space) - 12px);inset
 #toasts:not(:empty){display:grid}#toasts:empty{display:none}#toasts li p{overflow-wrap:anywhere;min-width:0}#toasts li{display:flex;align-items:flex-start;gap:8px;padding:11px 12px;border-radius:12px;background:var(--raised-2);border:1px solid var(--accent);box-shadow:0 14px 40px -10px rgb(0 0 0/.45);font-size:13px}#toasts li p{flex:1}#toasts li button{font-size:12px;padding:4px 9px}
 @media(pointer:coarse){button,input:not([type=checkbox]),select{min-height:44px}}
 @media(max-width:640px){.searchbox input{font-size:16px}.kbd{display:none}.bulkbar{left:12px;right:12px;translate:none}.bulk-email{flex-wrap:wrap}.bulk-email input{width:100%}}
-body.compact .hero{padding-block:18px 10px}
+body.compact #view-overview{padding-block-start:14px}
 `;

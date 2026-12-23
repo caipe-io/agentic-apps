@@ -27,6 +27,37 @@ test("priority slices are instance-only and compose with search and account filt
   assert.deepEqual(workspaceRows(resources, { scope: "critical", query: "second" }), []);
 });
 
+test("priority counts include alternatives within the chosen state and account", () => {
+  const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
+  const workspace = views.find((view) => view.id === "workspace").lib;
+  const stopped = { ...primary, state: "stopped" };
+  const essential = { ...primary, priority: "essential" };
+  const inventory = [...resources, stopped, essential];
+  const counts = new Map();
+  const matches = workspace.workspaceRows(inventory, {
+    scope: "all", account: "primary", priority: "critical", state: "running",
+  }, counts);
+  assert.deepEqual(Object.fromEntries(counts), { "": 3, critical: 1, essential: 1, unclassified: 1 });
+  assert.deepEqual(workspace.workspaceStateGroups(matches), { "": [primary, stopped], running: [primary], stopped: [stopped] });
+  counts.clear();
+  assert.deepEqual(workspace.workspaceRows(inventory, { scope: "all", priority: "essential" }, counts), [essential]);
+  assert.equal(counts.get(""), inventory.length);
+  assert.equal(counts.get("other"), 1);
+  assert.equal(counts.get("non-essential"), 1);
+});
+
+test("priority sorting ranks instances by importance, breaks ties by name and keeps missing values last", () => {
+  const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
+  const workspace = views.find((view) => view.id === "workspace").lib;
+  const essential = { ...primary, priority: "essential" };
+  const first = { ...primary, name: "example-2" };
+  const second = { ...primary, name: "example-10" };
+  const other = { ...volume, priority: "critical" };
+  const rows = Object.freeze([unknown, secondary, second, other, essential, first]);
+  assert.deepEqual(workspace.sortWorkspaceRows(rows, "priority", "desc"), [first, second, essential, secondary, unknown, other]);
+  assert.deepEqual(workspace.sortWorkspaceRows(rows, "priority", "asc"), [secondary, essential, first, second, unknown, other]);
+});
+
 test("Missing email counts only exact instance states after other filters, before pagination", () => {
   const views = new Function("return " + serializeViews(DASHBOARD_VIEWS))();
   const workspace = views.find((view) => view.id === "workspace").lib;
