@@ -6,6 +6,14 @@
 - Reuses the canonical app JWT, authorization, iframe context bridge, and authorized
   conversation creation plus `/api/v1/chat/invoke` flow. AWS credentials stay on the server.
 
+## Appearance
+
+The dashboard follows the host theme and shadow preference. An explicit palette
+from the iframe bridge takes precedence. When the host sends only a mode,
+the dashboard reads the same-origin host's theme colors after initialization
+and follows palette changes without resetting the current view. Standalone
+sessions use the browser's light or dark preference.
+
 ## Workspace
 
 The dashboard opens on **My Resources**. It matches the signed-in email to the
@@ -55,7 +63,15 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
   actual values. Security groups can be reused. Neither signal proves ownership.
   Share the view with `?view=workspace&scope=all&launchWizard=any` or use
   `tag` or `security-group`. No additional AWS calls are required.
-- Sort by **Running / Stopped**, **Team**, **Email**, **Name** or **Last active**.
+- In the table, open **Filters → Priority** or click the filter icon in the
+  **Priority** column. Counts reflect the other filters, including instance state.
+  **Unclassified** shows instances without a priority. **Volumes & IPs** shows
+  resources where priority does not apply.
+- Click the **Priority** column heading or choose **Sort → Priority** for Critical,
+  Essential, then Non-essential. Click again to reverse the order. Unclassified
+  instances, volumes and IPs stay last. The shutdown board only shows Non-essential
+  instances, so priority sorting is available in the table.
+- Both layouts support sorting by **Running / Stopped**, **Team**, **Email**, **Name** or **Last active**.
   Choose the same field again to reverse the order. **Clear sort** restores the
   inventory order. Sorting keeps your selection and orders cards within each column.
   **Last active** shows when the inventory last saw an instance running or when it
@@ -93,9 +109,15 @@ volumes and unassociated Elastic IPs. These filters do not change permissions.
 
 ## Overview search, waste and agent labels
 
-The app is one page with tabs. Overview is a search-first view of every configured
-account and region; the other tabs are described under [Tabs](#tabs). The earlier
-classic page was retired; its links open the matching tab.
+**Fleet overview** searches across configured accounts and regions. Choose
+**View table** to jump to the matching resources. See [Tabs](#tabs) for other views.
+
+- **Savings opportunities** lists the four largest estimated monthly savings first.
+  Expand a row for evidence, confidence and available actions. **Show more**
+  reveals additional findings. **Label all with agents** reviews all resources
+  in the current search, including resources without findings.
+- **Fleet details** shows spend by owner, lifecycle labels, account coverage and
+  agent activity. Account scan errors remain flagged when this section is closed.
 
 - **Fleet scan.** A background scan reads each account and region with at most two
   scopes at a time. It reuses the cached instance inventory and adds 14 days of

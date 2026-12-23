@@ -117,10 +117,11 @@ test("renders a same-origin versioned microfrontend client", () => {
   assert.match(html, /event\.origin !== window\.location\.origin/);
   assert.match(html, /"example-app"/);
   assert.match(html, /--app-font-scale/);
+  assert.doesNotMatch(html, /window\.frameElement/);
   assert.match(html, /caipe:microfrontend-initialize/);
 });
 
-test("applies host density and text-scale preferences before notifying the app", () => {
+function hostedClient(options) {
   const callbacks = new Map();
   const styleValues = new Map();
   const classValues = new Map();
@@ -158,9 +159,13 @@ test("applies host density and text-scale preferences before notifying the app",
       }
     },
   });
-  const source = renderMicrofrontendClient("example-app").split("<script>")[1].split("</script>")[0];
+  const source = renderMicrofrontendClient("example-app", {}, options).split("<script>")[1].split("</script>")[0];
   vm.runInContext(source, context);
+  return { callbacks, context, styleValues, classValues, readyMessages, parent };
+}
 
+test("applies host density and text-scale preferences before notifying the app", () => {
+  const { callbacks, styleValues, classValues, readyMessages, parent } = hostedClient();
   callbacks.get("message")({
     origin: "https://example.test",
     source: parent,
@@ -200,6 +205,57 @@ test("applies host density and text-scale preferences before notifying the app",
       origin: "https://example.test",
     },
   ]);
+});
+
+test("opted-in frames follow same-origin theme changes until an explicit palette takes over", () => {
+  const { callbacks, context, styleValues, parent } = hostedClient({ inheritHostPalette: true });
+  const root = {};
+  const colors = { "--background": "220 15% 5%", "--primary": "190 80% 60%", "--primary-foreground": "0 0% 0%" };
+  let observer;
+  context.window.frameElement = { ownerDocument: { documentElement: root } };
+  parent.getComputedStyle = (node) => {
+    assert.equal(node, root);
+    return { getPropertyValue: key => colors[key] ?? "0 0% 50%" };
+  };
+  context.MutationObserver = class {
+    constructor(sync) { this.sync = sync; }
+    observe(node, options) {
+      assert.equal(node, root);
+      assert.ok(options.attributeFilter.includes("data-theme"));
+      assert.equal(observer, undefined);
+      observer = this;
+    }
+    disconnect() { observer = undefined; }
+  };
+  function initialize(palette, source = parent) {
+    callbacks.get("message")({
+      origin: "https://example.test", source,
+      data: { type: "caipe.microfrontend.initialize.v1", version: "1.0", appId: "example-app",
+        context: { surface: "hosted", theme: "dark", preferences: { shadows_enabled: true }, palette } },
+    });
+  }
+  initialize(undefined, {});
+  assert.equal(observer, undefined);
+  initialize();
+  assert.equal(styleValues.get("--accent"), "hsl(190 80% 60%)");
+  assert.equal(styleValues.get("--on-accent"), "hsl(0 0% 0%)");
+  assert.equal(context.document.documentElement.dataset.caipeShadows, "on");
+  colors["--primary"] = "260 40% 75%";
+  observer.sync();
+  assert.equal(styleValues.get("--accent"), "hsl(260 40% 75%)");
+  colors["--background"] = "url(https://example.test)";
+  observer.sync();
+  assert.equal(styleValues.has("--bg"), false);
+  assert.equal(styleValues.has("--accent"), false);
+  initialize();
+  initialize({ background: "0 0% 10%", foreground: "0 0% 90%", card: "0 0% 15%", cardForeground: "0 0% 90%",
+    primary: "20 70% 60%", primaryForeground: "0 0% 0%", secondary: "0 0% 40%", mutedForeground: "0 0% 70%",
+    border: "0 0% 30%", destructive: "0 70% 50%" });
+  assert.equal(observer, undefined);
+  assert.equal(styleValues.get("--accent"), "hsl(20 70% 60%)");
+  initialize();
+  callbacks.get("pagehide")({ persisted: false });
+  assert.equal(observer, undefined);
 });
 
 for (const kind of ["finops", "weather", "litellm"]) {
