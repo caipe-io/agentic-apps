@@ -292,3 +292,16 @@ test("team editing explains disabled actions and respects each account and resou
   }
   assert.equal(lib.teamEditReason({ ...primary, tags: [{ key: "Team" }] }, profiles), "");
 });
+
+test("notice resolution follows workspace ownership and never guesses from names or duplicate IDs", () => {
+  const { noticeTarget } = new Function("return " + serializeViews(DASHBOARD_VIEWS))().find((view) => view.id === "workspace").lib;
+  const id = "i-0123456789abcdef0";
+  const instance = { ...primary, resourceId: id, state: "stopped" };
+  const unrelated = [{ ...secondary, name: id }, { ...volume, resourceId: id }];
+  assert.deepEqual(noticeTarget(unrelated, id, ownerEmail), { row: null, scope: "all", ambiguous: false });
+  assert.deepEqual(noticeTarget([...unrelated, instance], id, " OWNER@example.org "), { row: instance, scope: "mine", ambiguous: false });
+  assert.equal(noticeTarget([instance], id, secondary.ownerEmail).scope, "all");
+  assert.equal(noticeTarget([instance], id, "").scope, "all");
+  assert.equal(noticeTarget([{ ...instance, ownerExclusion: "EKS node" }], id, ownerEmail).scope, "all");
+  assert.deepEqual(noticeTarget([instance, { ...secondary, resourceId: id }], id, ownerEmail), { row: null, scope: "all", ambiguous: true });
+});

@@ -118,23 +118,28 @@ ${symbols}
   <header class="fleet-head">
     <div class="fleet-title">
       <h1>Fleet overview</h1>
+      <div class="fleet-links"><button type="button" class="ghost" id="advanced-search" aria-expanded="false" aria-controls="fleet-search">Advanced search</button>
+        <span id="inventory-link"></span></div>
+    </div>
+    <div id="fleet-search" hidden>
       <div class="segmented" role="group" aria-label="Resource scope" id="scope">
         <button type="button" data-scope="workloads" aria-pressed="true">Workloads</button>
         <button type="button" data-scope="ec2" aria-pressed="false">EC2 instances</button>
         <a id="all-resources" class="seg-link" hidden>All resources</a>
       </div>
+      <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
+        ${icon("search")}
+        <label for="q" class="sr-only">Search resources</label>
+        <input id="q" type="search" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Search resources">
+        <span class="kbd" aria-hidden="true">/</span>
+        <button class="primary" type="submit">Search</button>
+      </form>
+      <div class="suggestions" id="suggestions" aria-label="Example searches"><span class="small faint">Try</span></div>
+      <p class="interpret" id="interpret" role="status"></p>
     </div>
-    <form class="searchbox" role="search" id="search-form" aria-label="Search resources">
-      ${icon("search")}
-      <label for="q" class="sr-only">Search resources</label>
-      <input id="q" type="search" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Search resources">
-      <span class="kbd" aria-hidden="true">/</span>
-      <button class="primary" type="submit">Search</button>
-    </form>
-    <div class="suggestions" id="suggestions" aria-label="Example searches"><span class="small faint">Try</span></div>
-    <p class="interpret" id="interpret" role="status"></p>
   </header>
   <section class="kpis" id="kpis" aria-label="Summary"></section>
+  <div id="fleet-breakdown"></div>
   <section class="card waste" aria-labelledby="waste-title">
     <div class="waste-list">
       <div class="waste-top">
@@ -177,7 +182,7 @@ ${symbols}
       </section>
     </div>
   </details>
-  <section class="card fleet-results" id="fleet-results" aria-labelledby="results-title" tabindex="-1">
+  <section class="card fleet-results" id="fleet-results" aria-labelledby="results-title" tabindex="-1" hidden>
     <div class="results-head">
       <div><h2 id="results-title">Resources</h2><p class="small muted" id="count" role="status"></p></div>
       <div class="filters" role="group" aria-label="Quick filters" id="quick">
@@ -283,6 +288,8 @@ ${renderMicrofrontendClient("ec2", process.env, { inheritHostPalette: true })}
     ${resourceIdentifier("detail", "detail-account")}</div>
     <form method="dialog"><button type="submit" autofocus>Close</button></form></div>
   <div class="d-body">
+  <section id="resource-summary" aria-label="Shutdown status" hidden></section>
+  <details id="label-editor"><summary>Edit resource labels</summary>
   <form id="label-form">
     <h2>Resource labels</h2>
     <label class="field">Owner<input id="label-owner" maxlength="120" autocomplete="off"></label>
@@ -297,6 +304,7 @@ ${renderMicrofrontendClient("ec2", process.env, { inheritHostPalette: true })}
     <div class="label-actions"><button class="primary" type="submit" id="label-save" disabled>Save labels</button>
     <p class="small muted" id="label-status" role="status"></p></div>
   </form>
+  </details>
   <div id="detail-body"></div>
   </div>
 </dialog>
@@ -572,7 +580,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function view() {
     const parsed = state.parsed || parseQuery("");
     const rows = state.resources.filter((resource) => matches(resource, parsed));
-    return { parsed, rows, table: rows.filter(quickMatch).sort(sorter()) };
+    return { parsed, rows, table: state.query ? rows.filter(quickMatch).sort(sorter()) : [] };
   }
   function sorter() {
     if (state.sort === "name") return (a, b) => (a.name || a.resourceId).localeCompare(b.name || b.resourceId);
@@ -587,7 +595,10 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     $("interpret").replaceChildren(...(state.query ? [h("span", { class: "spark", text: "Showing" }), ...interpretChips(current.parsed), h("span", { text: current.rows.length.toLocaleString("en-US") + " matches" })] : []));
     renderKpis(current.rows);
     renderWaste(current.rows);
-    renderTable(current.table);
+    $("fleet-results").hidden = !state.query;
+    $("fleet-breakdown").hidden = !!state.query;
+    if (state.query) renderTable(current.table);
+    else { $("rows").replaceChildren(); renderBreakdown(current.rows); }
     renderLifecycle(current.rows);
     renderAccounts();
     renderBulk();
@@ -612,7 +623,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     const subtitle = (text) => h("p", { class: "sub", text });
     const stopped = instances.filter((row) => row.state === "stopped").length;
     const other = rows.length - instances.length;
-    const jump = h("button", { class: "ghost", type: "button", "aria-controls": "fleet-results", onclick: () => {
+    const jump = state.query && h("button", { class: "ghost", type: "button", "aria-controls": "fleet-results", onclick: () => {
       $("fleet-results").focus({ preventScroll: true });
       $("fleet-results").scrollIntoView({ block: "start" });
     } }, "View table", h("span", { "aria-hidden": "true", text: "↓" }));
@@ -927,6 +938,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         renderScan(); render();
         for (const listener of dataListeners) { try { listener(state.data, state.resources); } catch (error) { console.error("[ec2] view update failed", error); } }
       });
+      resolveNotice();
       if (state.data.scanning) pollTimer = setTimeout(() => load(false), 5000);
     } catch (error) {
       $("banner").hidden = false; $("banner").textContent = error.message;
@@ -1015,13 +1027,94 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
         : "Source unknown. " + (source?.reason || "No source evidence is available.") }),
       h("p", { class: "small", text: hosted ? "Review and edit the question in Ask AWS before sending." : "Copy the question into Ask AWS." }), draft);
   }
+  // Keep the original query in the host address bar while the linked drawer is
+  // open so Back from the plan can resolve the same instance again.
+  function resolveNotice() {
+    if (!notice || notice.row || activeView !== "workspace" || !state.data || state.data.scanning) return;
+    const { id } = notice;
+    const { row, scope, ambiguous } = views.get("workspace").lib.noticeTarget(state.resources, id, state.data.viewer?.email);
+    notice = { id, row, ambiguous };
+    restoreViewFilters("workspace", new URLSearchParams({ scope, q: id }));
+    syncNavigation();
+    if (!row || $("detail").open) return;
+    ($("workspace-results").querySelector(".ws-name") || $("workspace-search")).focus({ preventScroll: true });
+    openDetail(row);
+  }
+
+  function dashboardLink(view, filters, ...children) {
+    const search = new URLSearchParams({ view, ...filters }).toString();
+    return h("a", { href: appPath + "?" + search, onclick: (event) => {
+      if (!navigation || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      navigation.commit(search);
+      restoreLocation();
+      $("view-" + view).focus({ preventScroll: true });
+    } }, ...children);
+  }
+
+  function renderDecision(resource) {
+    const panel = $("resource-summary");
+    panel.hidden = resource.type !== "ec2-instance";
+    if (panel.hidden) return;
+    const mine = views.get("workspace").lib.isWorkspaceOwner(resource, state.data.viewer?.email);
+    const shutdown = views.get("shutdown");
+    const status = shutdown.lib.ownerStatus(resource);
+    const planned = resource.priority === "non-essential" && resource.state !== "terminated";
+    const stopped = resource.state === "stopped";
+    const confirmed = status === "confirmed";
+    const title = stopped ? "Already stopped" : status === "kept" ? "Keep online requested"
+      : !planned ? "Outside the shutdown plan" : confirmed ? "Approved to stop"
+      : status === "awaiting" ? "Awaiting reply" : "No notice sent";
+    const review = mine && planned && !confirmed && resource.state === "running" && shutdown.reply?.canReview(resource);
+    const help = stopped ? "No further action is needed."
+      : !planned ? "Only non-essential instances that haven’t been terminated appear in the plan."
+      : confirmed ? "Stopping this instance still requires a separate confirmation."
+      : review ? "Saving a reply won’t stop this instance or send a Webex message."
+      : "Check the shutdown plan for the latest owner response.";
+    panel.replaceChildren(
+      h("div", { class: "summary-title" }, symbol("layers"), mine ? "My Resources" : "All Resources", " · Current status"),
+      h("div", { class: "summary-chips" }, stateBadge(resource), h("span", { class: "priority-label", text: PRIORITIES[resource.priority] || "Unclassified" })),
+      h("h2", { text: title }), h("p", { text: help }),
+      h("div", { class: "next-links" },
+        review ? h("button", { type: "button", class: "primary", onclick: () => shutdown.reply.open(resource) },
+          symbol("chat"), "Review my reply") : null,
+        planned ? dashboardLink("shutdown", { q: resource.resourceId, show: "all" }, symbol("event_note"), "View in shutdown plan →") : null,
+        mine ? null : dashboardLink("workspace", { scope: "all", q: resource.resourceId }, "View in All Resources →")));
+  }
+
+  function renderBreakdown(rows) {
+    const instances = rows.filter((row) => row.type === "ec2-instance");
+    const groups = [
+      { title: "Instance state", key: "state", items: [["Running", "running", "var(--good)"], ["Stopped", "stopped", "var(--muted)"]] },
+      { title: "Priority", key: "priority", items: [
+        ["Critical", "critical", "var(--crit)"], ["Essential", "essential", "var(--c1)"],
+        ["Non-essential", "non-essential", "var(--accent)"], ["Unclassified", "unclassified", "var(--warn)"],
+      ] },
+    ];
+    $("fleet-breakdown").replaceChildren(...groups.map(({ title, items, key }) => {
+      const counts = items.map(([label, value, color]) => ({
+        label, value, color, count: instances.filter((row) => (row[key] || "unclassified") === value).length,
+      }));
+      const total = counts.reduce((sum, item) => sum + item.count, 0);
+      return h("section", { class: "card fleet-mix" },
+        h("div", { class: "mix-title" }, h("h2", { text: title }), h("span", { class: "small muted", text: total + (total === 1 ? " instance" : " instances") })),
+        h("div", { class: "mix-bar", "aria-hidden": "true" }, counts.filter((item) => item.count).map(({ color, count }) =>
+          h("i", { style: "background:" + color + ";flex:" + count }))),
+        h("div", { class: "mix-list" }, counts.map(({ label, value, color, count }) =>
+          dashboardLink("workspace", { scope: "all", [key]: value }, h("i", { style: "background:" + color }),
+            label, h("strong", { text: count }), h("span", { "aria-hidden": "true" }, "→")))));
+    }));
+  }
+
   function openDetail(resource) {
+    renderDecision(resource);
+    if (!$("detail").open) $("label-editor").open = false;
     // Compare against the values shown when the editor opened, even if another save finishes.
     detailResource = { ...resource };
     $("detail-kind").replaceChildren(h("span", { text: TYPE_LABEL[resource.type] + " · " }), accountBadge(resource.profile, { region: resource.region }));
     $("detail-title").textContent = resource.name || resource.resourceId;
     showDetailIdentifier(resource, "account " + resource.accountId);
-    const facts = [["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
+    const facts = [resource.type === "ec2-instance" ? null : ["State", resource.state], ["Owner", resource.owner ? resource.owner + (resource.ownerSource === "tag" ? " (AWS tag)" : " (label)") : "None"],
       ["Owner email", resource.ownerEmail ? resource.ownerEmail + (resource.ownerEmailSource === "label" ? "" : " (from " + resource.ownerEmailSource + ")") : "None"],
       resource.type === "ec2-instance" ? ["Type", [resource.instanceType, resource.vcpu ? resource.vcpu + " vCPU" : null, resource.memoryGiB ? resource.memoryGiB + " GiB" : null, resource.gpu ? "GPU" : null].filter(Boolean).join(" · ")] : null,
       resource.wizard?.resourceGroupId ? ["Launch Wizard tag", resource.wizard.resourceGroupId] : null,
@@ -1033,7 +1126,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       ["Monthly cost", resource.monthly === null ? "Unpriced" : money(resource.monthly) + " on-demand"],
       resource.lifecycle ? ["Lifecycle", LIFECYCLES[resource.lifecycle] + (resource.reviewAt ? ", review on " + resource.reviewAt : "")] : null].filter(Boolean);
     const body = [h("dl", { class: "kv" }, ...facts.flatMap(([key, value]) => [h("dt", { text: key }), key === "Owner email" ? h("dd", {}, ownerBadge(resource.ownerEmail, { source: resource.ownerEmailSource })) : h("dd", { text: value })]))];
-    if (resource.type === "ec2-instance") body.unshift(sourceCard(resource));
+    if (resource.type === "ec2-instance") body.push(sourceCard(resource));
     for (const finding of resource.findings) body.push(h("div", { class: "rec-box" }, h("strong", { text: finding.title + (finding.savingsUsd ? " · save " + money(finding.savingsUsd) + "/mo" : "") }), h("p", { class: "small", text: finding.evidence.join(" ") }), h("p", { class: "small muted", text: "Rule: " + finding.rule })));
     if (resource.type === "ec2-instance") body.push(h("section", { class: "section" }, h("h2", { text: "CPU · last 14 days" }), cpuChart(resource.usage)));
     const actions = [];
@@ -1482,7 +1575,24 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     applyQuery(value);
     commitUrl("replace");
   }
+  function toggleSearch(open) {
+    $("fleet-search").hidden = !open;
+    $("advanced-search").setAttribute("aria-expanded", String(open));
+    if (!open) {
+      state.scope = "workloads";
+      for (const button of $("scope").querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.dataset.scope === state.scope));
+    }
+  }
+  $("advanced-search").onclick = () => {
+    clearTimeout(inputTimer);
+    toggleSearch($("fleet-search").hidden);
+    if ($("fleet-search").hidden) setQuery("");
+    else $("q").focus();
+  };
+  $("inventory-link").append(dashboardLink("workspace", { scope: "all" }, "All Resources →"));
   function applyQuery(value) {
+    if (value.trim()) toggleSearch(true);
+    else state.selected.clear();
     $("q").value = value; state.query = value.trim(); state.parsed = parseQuery(state.query); state.shown = PAGE; state.wasteShown = TOP_FINDINGS;
     render();
   }
@@ -1491,11 +1601,13 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   // The open tab and its filters live in the query (?view=gpu&q=a100). Inside Grid the
   // history bridge mirrors them into Grid's own address bar: a tab change adds a history
   // entry, typing replaces it, and Back/Forward restore both.
+  let notice = null;
   let navigation = null;
   let restoring = false;
   let urlTimer;
   function currentSearch() {
     if (!URL_STATE) return "";
+    if (notice && activeView === "workspace") return new URLSearchParams({ q: notice.id }).toString();
     if (activeView === "overview") return URL_STATE.search("overview", state.query ? [["q", state.query]] : []);
     const binding = views.get(activeView)?.query;
     return URL_STATE.search(activeView, binding ? URL_STATE.readFields((id) => binding.root.querySelector("#" + id), binding.fields) : []);
@@ -1507,13 +1619,21 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function scheduleUrl() { syncNavigation(); clearTimeout(urlTimer); urlTimer = setTimeout(() => commitUrl("replace"), 300); }
   function restoreLocation() {
     if (!URL_STATE) return;
+    clearTimeout(inputTimer);
     const parsed = URL_STATE.readLocation(location.search, location.hash, URL_STATE.legacyTabs);
+    if ($("detail").open) $("detail").close();
+    notice = parsed.noticeId ? { id: parsed.noticeId, pending: true } : null;
     restoring = true;
     try {
+      if (parsed.view === "overview" && !parsed.overviewQuery && state.scope !== "workloads") {
+        toggleSearch(false);
+        render();
+      }
       if (parsed.overviewQuery !== null && parsed.overviewQuery !== state.query) applyQuery(parsed.overviewQuery.slice(0, 200));
       // Filters go in before the tab shows, so a tab that loads on show loads them once.
       restoreViewFilters(parsed.view, parsed.params);
       showView(parsed.view);
+      resolveNotice();
     } finally { restoring = false; }
     // Older #view= and #q= links move to the query; other fragments, such as owner reply links, stay.
     if (location.hash !== parsed.hash) history.replaceState(null, "", location.pathname + location.search + parsed.hash);
@@ -1531,7 +1651,11 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   document.addEventListener("keydown", (event) => {
     if (event.key !== "/" || event.metaKey || event.ctrlKey || ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) || document.querySelector("dialog[open]")) return;
     const search = activeView === "workspace" ? $("workspace-search") : activeView === "overview" ? $("q") : activeView === "shutdown" ? $("shutdown-find") : null;
-    if (search) { event.preventDefault(); search.focus(); }
+    if (search) {
+      event.preventDefault();
+      if (activeView === "overview") toggleSearch(true);
+      search.focus();
+    }
   });
   $("suggestions").append(...SUGGESTIONS.map((text) => h("button", { type: "button", onclick: () => setQuery(text), text })));
   for (const button of $("scope").querySelectorAll("button")) button.addEventListener("click", () => {
@@ -1601,6 +1725,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   function showView(id, { focus = false } = {}) {
     if (id !== "overview" && !views.has(id)) id = "overview";
     const changed = activeView !== id;
+    if (id !== "workspace") notice = null;
     activeView = id;
     document.body.dataset.view = id;
     $("view-overview").hidden = id !== "overview";
@@ -1621,6 +1746,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   }
   function openResourceScope(scope, layout = "table") {
     commitUrl("replace");
+    notice = null;
     const params = new URLSearchParams({ scope, layout });
     restoreViewFilters("workspace", params);
     const changingView = activeView !== "workspace";
@@ -1637,7 +1763,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     event.preventDefault();
     if (mobileNav.open) mobileNav.close();
     if (link.dataset.scope) {
-      if (link.getAttribute("aria-current") === "page") showView("workspace", { focus: true });
+      if (!notice && link.getAttribute("aria-current") === "page") showView("workspace", { focus: true });
       else openResourceScope(link.dataset.scope, link.dataset.workspaceLayout);
     } else {
       commitUrl("replace");
@@ -1652,7 +1778,7 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
   for (const module of VIEW_MODULES) {
     const root = $("view-" + module.id);
     if (!root) continue;
-    const entry = { root, show: [] };
+    const entry = { root, lib: module.lib, show: [] };
     views.set(module.id, entry);
     const ctx = {
       root, boot, lib: module.lib, route, h, svg, symbol, copyId, money, getJson, postJson,
@@ -1709,7 +1835,12 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
       notify: (keys, options) => openNotify(keys, options),
       accountBadge: (profile, options) => accountBadge(profile, options), ownerBadge: (email, options) => ownerBadge(email, options),
       notifyTargets: (provide) => { notifyProviders.set(module.id, provide); },
-      queryChanged: () => { if (activeView === module.id) scheduleUrl(); },
+      notice: () => notice,
+      queryChanged: () => {
+        if (activeView !== module.id || restoring) return;
+        if (module.id === "workspace") notice = null;
+        scheduleUrl();
+      },
     };
     try { module.init(ctx); }
     catch (error) { console.error("[ec2] view failed to start", module.id, error); root.replaceChildren(h("p", { class: "muted", text: "This view could not load. Reload the page to try again." })); }
@@ -1895,7 +2026,19 @@ export function initializeCommandCenter(boot, PRIORITIES, LIFECYCLES, validateRe
     } }, window.location.origin);
   }
   dataListeners.push(publishContext);
-  $("detail").addEventListener("close", publishContext);
+  $("detail").addEventListener("close", () => {
+    if (notice?.row && !$("detail").open) {
+      notice = null;
+      commitUrl("replace");
+    }
+    publishContext();
+  });
+  $("shutdown-keep-dialog").addEventListener("close", () => {
+    if ($("detail").open && detailResource) {
+      const updated = state.byKey.get(detailResource.key);
+      if (updated && updated.ownerReply?.decision !== detailResource.ownerReply?.decision) openDetail(updated);
+    }
+  });
 
   if (views.has("explorer")) { $("all-resources").href = "?view=explorer"; $("all-resources").hidden = false; $("all-resources").addEventListener("click", (event) => { event.preventDefault(); showView("explorer", { focus: true }); }); }
   addEventListener("hashchange", () => {
@@ -2027,6 +2170,36 @@ svg.symbol{width:18px;height:18px;flex:none;fill:currentColor;pointer-events:non
 body:not([data-view=overview]) .bulkbar{display:none!important}
 @media(max-width:1080px){.agents{display:none}.scan{margin-left:auto}}
 #view-overview{container:fleet / inline-size;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-block:20px 90px}
+#resource-summary{border:1px solid color-mix(in srgb,var(--accent-ink) 30%,var(--line));border-radius:14px;background:linear-gradient(118deg,color-mix(in srgb,var(--accent-ink) 9%,var(--surface)),var(--surface));padding:18px}
+#resource-summary h2{font-size:20px;letter-spacing:-.03em;margin:12px 0 4px}
+#resource-summary p{line-height:1.55;color:var(--muted);font-size:14px;margin:4px 0 16px}
+.summary-title,.summary-chips,.next-links,.mix-title{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.summary-title{font-size:13px;font-weight:600;color:var(--accent-ink)}
+.summary-chips{margin-top:15px;gap:14px;font-size:13px}
+.priority-label{padding:2px 8px;border-radius:6px;background:var(--raised);border:1px solid var(--line)}
+.next-links{gap:10px 18px}.next-links a{min-height:34px}
+#resource-summary svg{height:17px;width:17px}
+#label-editor summary{font-size:14px;font-weight:600;cursor:pointer;padding:7px 0;color:var(--accent-ink)}
+#fleet-breakdown{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.fleet-mix{padding:18px}.mix-title{justify-content:space-between}.mix-title h2{font-size:16px}
+.mix-bar{height:9px;border-radius:8px;display:flex;overflow:hidden;gap:2px;margin:15px 0}
+.mix-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.mix-list a{color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;flex-wrap:wrap}
+.mix-list a:hover{border-color:var(--accent-ink);background:var(--accent-wash)}
+.mix-list a i{width:8px;height:8px;border-radius:50%}.mix-list a strong{margin-left:auto}.mix-list a span{color:var(--accent-ink)}
+.fleet-mix:first-child .mix-list a{display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px}
+.fleet-mix:first-child strong{font-size:26px;grid-column:1/3;margin-left:0}
+.fleet-mix:first-child .mix-list a span{grid-area:1/3/3;align-self:center}
+
+.fleet-links,.fleet-links a,.next-links a,.mix-list a{display:inline-flex;align-items:center;gap:8px}
+.fleet-links a,.next-links a,.mix-list a{color:var(--accent-ink);text-decoration:none;font-size:13px;font-weight:600}
+.mix-list a{display:flex;color:var(--text)}
+.fleet-links a:hover,.next-links a:hover{text-decoration:underline}
+#fleet-search{display:grid;gap:10px;min-width:0}
+#scope{justify-self:start}
+.summary-chips .state{text-transform:capitalize;font-weight:650}
+@container fleet (max-width:850px){#fleet-breakdown{grid-template-columns:1fr}}
+@container fleet (max-width:420px){.mix-list a{font-size:12px;gap:5px;padding:8px}.fleet-mix{padding:12px}}
 .fleet-head{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
 .fleet-title,.waste-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
 .fleet-title h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.04em;line-height:1.25}

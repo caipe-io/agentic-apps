@@ -13,6 +13,13 @@ export const LEGACY_TABS = { resources: "explorer", analytics: "costs", overview
 export function readDashboardLocation(search, hash, legacyTabs) {
   const query = new URLSearchParams(search || "");
   const link = new URLSearchParams(String(hash || "").replace(/^#/, ""));
+  // Webex Open links predate scoped searches. Never reinterpret a tab, filter or reply.
+  const id = query.get("q")?.trim();
+  const unscoped = [...query.keys()].every((key) => key === "q" || key.startsWith("__grid_") || key.startsWith("utm_"));
+  if (id && !link.size && unscoped && query.getAll("q").length === 1 && /^i-(?:[0-9a-f]{8}|[0-9a-f]{17})$/i.test(id)) {
+    const noticeId = id.toLowerCase();
+    return { view: "workspace", params: new URLSearchParams({ scope: "all", q: noticeId }), noticeId, overviewQuery: null, hash: "" };
+  }
   const RESERVED = ["view", "tab", "instanceId", "search"];
   const view = query.get("view") || link.get("view") || (legacyTabs || {})[query.get("tab")] ||
     (query.has("q") || link.has("q") || query.has("instanceId") || query.has("search") ? "overview" : "workspace");
@@ -30,7 +37,8 @@ export function readDashboardLocation(search, hash, legacyTabs) {
 export function dashboardSearch(view, params) {
   const out = new URLSearchParams();
   const entries = Array.from(params || []);
-  if (view && !(view === "workspace" && !entries.length) && !(view === "overview" && entries.some(([key, value]) => key === "q" && value))) out.set("view", view);
+  const shortSearch = view === "overview" && entries.some(([key, value]) => key === "q" && value && !/^i-(?:[0-9a-f]{8}|[0-9a-f]{17})$/i.test(value));
+  if (view && !(view === "workspace" && !entries.length) && !shortSearch) out.set("view", view);
   for (const [key, value] of entries) if (key !== "view" && value !== "" && value !== null && value !== undefined) out.append(key, String(value).slice(0, 500));
   return out.toString();
 }

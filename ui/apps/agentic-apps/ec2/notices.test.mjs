@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { LEGACY_TABS, readDashboardLocation } from "./url-state.mjs";
 import { ownerMessages, reviewNotices } from "./notices.mjs";
 
 const row = (id, extra = {}) => ({
@@ -98,4 +99,15 @@ test("EKS nodes with stale email addresses are skipped even for reminders", () =
   const result = reviewNotices([node, other], { ...options, includeNotified: true }, ownerMessages);
   assert.deepEqual(result.skipped, [{ row: node, reason: "EKS node" }]);
   assert.deepEqual(result.notices[0].rows, [other]);
+});
+
+test("every Open link in a multi-instance notice still resolves independently", () => {
+  const ids = Array.from({ length: 9 }, (_, index) => "i-" + String(index + 1).padStart(17, "0"));
+  const { notices } = ownerMessages(ids.map((id) => row(id, { ownerEmail })), { ...options, reviewText });
+  const targets = notices.flatMap(({ markdown }) => Array.from(markdown.matchAll(/\[Open\]\(([^)]+)\)/g), ([, href]) => {
+    const url = new URL(href);
+    assert.equal(url.pathname, "/apps/ec2");
+    return readDashboardLocation(url.search, url.hash, LEGACY_TABS).noticeId;
+  }));
+  assert.deepEqual(targets, ids);
 });

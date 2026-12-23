@@ -80,13 +80,25 @@ export function workspacePriority(row) {
   return row.type === "ec2-instance" ? row.priority || "unclassified" : "other";
 }
 
+export function isWorkspaceOwner(row, viewer) {
+  const email = String(viewer || "").trim().toLowerCase();
+  return !!email && !row.ownerExclusion && row.ownerEmail?.trim().toLowerCase() === email;
+}
+
+// Resolve only from the inventory the viewer can access. Name matches and
+// duplicate IDs in different regions must never open an arbitrary instance.
+export function noticeTarget(resources, id, viewer) {
+  const matches = resources.filter((row) => row.type === "ec2-instance" && row.resourceId === id);
+  const row = matches.length === 1 ? matches[0] : null;
+  return { row, scope: row && isWorkspaceOwner(row, viewer) ? "mine" : "all", ambiguous: matches.length > 1 };
+}
+
 // Count the alternatives before applying priority. State is applied separately
 // so the Running and Stopped controls can also show their respective totals.
 export function workspaceRows(resources, {
   scope, viewer, account, priority, state, launchWizard, team, ownerEmail, query,
   excludeNames = [], excludeKeys, excludeEks, accounts = [],
 }, priorityCounts) {
-  const email = String(viewer || "").trim().toLowerCase();
   const names = new Map(accounts.map((item) => [item.profile, item.label]));
   const teamFilter = teamKey(team);
   const ownerFilter = teamKey(ownerEmail);
@@ -95,7 +107,7 @@ export function workspaceRows(resources, {
     const instance = row.type === "ec2-instance";
     if (excludeKeys?.has(row.key) || (excludeEks && isEksNode(row)) || (instance && matchesInstanceName(row.name, excludeNames))) return false;
     const group = workspacePriority(row);
-    if (scope === "mine" && (row.ownerExclusion || !email || row.ownerEmail?.trim().toLowerCase() !== email)) return false;
+    if (scope === "mine" && !isWorkspaceOwner(row, viewer)) return false;
     if (scope === "missing" && (row.ownerExclusion || row.ownerEmail)) return false;
     if (["critical", "non-essential", "unclassified"].includes(scope) && group !== scope) return false;
     if (ownerFilter && (row.ownerExclusion || teamKey(row.ownerEmail) !== ownerFilter)) return false;
@@ -211,7 +223,7 @@ export const resourceScopes = [
 export const workspaceView = {
   id: "workspace",
   label: "Workspace",
-  lib: { matchesEc2LaunchWizard, matchesInstanceName, parseInstanceGlobs, isEksNode, workspaceRows, workspaceStateGroups, sortWorkspaceRows, lastActiveTime,
+  lib: { matchesEc2LaunchWizard, matchesInstanceName, parseInstanceGlobs, isEksNode, isWorkspaceOwner, noticeTarget, workspaceRows, workspaceStateGroups, sortWorkspaceRows, lastActiveTime,
     workspacePriority, workspaceStatus, workspaceChanges, shutdownStage, shutdownDropTarget, resourceTeams, workspaceTeams, teamKey,
     validTeamName, teamSuggestions, matchTeams, teamEditReason },
   markup: `
@@ -1179,7 +1191,10 @@ export const workspaceView = {
       el("eks-control").hidden = !eks.checked && (!nodeCount || ["mine", "missing"].includes(scope.value));
       el("eks-count").textContent = nodeCount;
       priorityCounts.clear();
-      const matches = lib.workspaceRows(resources, { viewer, accounts, excludeNames, excludeKeys, excludeEks: eks.checked,
+      const notice = ctx.notice();
+      const linked = notice && notice.id === search.value && !cards ? notice : null;
+      const inventory = linked ? resources.filter((row) => row.type === "ec2-instance" && row.resourceId === linked.id) : resources;
+      const matches = lib.workspaceRows(inventory, { viewer, accounts, excludeNames, excludeKeys, excludeEks: eks.checked,
         scope: scope.value, account: account.value, priority: priority.value, state: instanceState.value,
         launchWizard: wizard.value, team: team.value, ownerEmail: owner.value, query: search.value }, cards ? null : priorityCounts);
       const byState = lib.workspaceStateGroups(matches, cards);
@@ -1199,6 +1214,13 @@ export const workspaceView = {
       renderFilters();
       const results = el("results");
       const scroll = results.scrollLeft;
+      const missing = linked && !linked.pending && !linked.row && !linked.ambiguous;
+      const warning = missing || linked?.ambiguous ? h("section", { class: "empty-state", role: "status" },
+        h("h2", { text: missing ? "Instance unavailable" : "Choose an account" }),
+        h("code", { text: notice.id }),
+        h("p", { text: missing ? "This ID isn’t in the latest inventory. It may have been removed or be outside your access."
+          : "More than one instance matches. Check the account and region before opening a resource." }),
+        button("Browse all resources", () => ctx.openResourceScope("all"))) : null;
       results.classList.toggle("ws-board-scroll", cards);
       if (cards) {
         results.setAttribute("aria-label", "Shutdown board columns");
@@ -1209,7 +1231,8 @@ export const workspaceView = {
         results.removeAttribute("role");
         results.removeAttribute("tabindex");
       }
-      results.replaceChildren(cards ? board(lanes) : rows.length ? table(rows.slice(0, limit)) :
+      results.replaceChildren(...(warning ? [warning] : []));
+      if (!missing) results.append(cards ? board(lanes) : rows.length ? table(rows.slice(0, limit)) :
         h("div", { class: "empty-state" }, ctx.data().scanning ? "Scanning accounts…" : "No matching resources. ",
           button("View all resources", () => ctx.openResourceScope("all"))));
       if (cards) results.scrollLeft = scroll;
