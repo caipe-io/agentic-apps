@@ -144,15 +144,19 @@ test("shutdown stages follow recorded notice, owner reply and EC2 state", () => 
   for (const row of [primary, volume, unknown]) assert.equal(shutdownStage(row), null);
 });
 
-test("board drops open only eligible notice and stop reviews", () => {
-  const permissions = { canReviewNotice: true, canStop: true };
+test("board drops open only the next eligible notice, reply or stop review", () => {
+  const permissions = { canReviewNotice: true, canReviewReply: true, canStop: true };
+  const notified = { ...secondary, notice: { at: "2026-01-01T00:00:00Z" } };
+  assert.equal(shutdownDropTarget(notified, permissions), "confirmed");
+  assert.equal(shutdownDropTarget(notified, { ...permissions, canReviewReply: false }), null);
+  assert.equal(shutdownDropTarget({ ...notified, ownerReply: { decision: "stop" } }, permissions), "stopped");
   const approved = { ...secondary, ownerReply: { decision: "stop" } };
   assert.equal(shutdownDropTarget(secondary, permissions), "notified");
   assert.equal(shutdownDropTarget(approved, permissions), "stopped");
   assert.equal(shutdownDropTarget(secondary, { ...permissions, canReviewNotice: false }), null);
   assert.equal(shutdownDropTarget(approved, { ...permissions, canStop: false }), null);
   for (const row of [
-    { ...secondary, notice: {} },
+    { ...notified, state: "pending" },
     { ...secondary, ownerEmail: null },
     { ...secondary, ownerExclusion: "EKS node" },
     { ...secondary, ownerReply: { decision: "keep" } },
