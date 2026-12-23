@@ -2,7 +2,7 @@
 
 - Route: `/apps/ec2`; port: `3043`; dedicated agent: `agent-ec2`.
 - Inventory uses the server-side AWS SDK v3 with complete service pagination.
-- Questions and anomaly investigations use the existing `mcp-aws` / `aws_cli_execute` agent.
+- Ask AWS uses `mcp-ec2-dashboard` for dashboard data and `mcp-aws` for live AWS verification.
 - Reuses the canonical app JWT, authorization, iframe context bridge, and authorized
   conversation creation plus `/api/v1/chat/invoke` flow. AWS credentials stay on the server.
 
@@ -229,6 +229,36 @@ Without them the page still loads and lists the missing data per account.
   using `agent.yaml`. Reuse the organization-owned AWS MCP endpoint for investigations.
 - Deployment-specific identities and branding belong in deployment configuration.
 
+## Read-only dashboard MCP
+
+1. Register `deploy/caipe/dashboard-mcp-server.yaml` using the Grid origin for this
+   environment. Bind its nine tools to `agent-ec2` alongside `mcp-aws` as shown
+   in [agent.yaml](deploy/caipe/agent.yaml).
+2. Include the `ec2.dashboard.read` policy from [manifest.mjs](manifest.mjs)
+   in the installed app's access policies. Allow only `POST /mcp` with `ec2:read`.
+   Route the user's bearer token through `/api/agentic-apps/runtime/ec2/mcp`.
+   The host checks app access and mints a signed app token. Leave the external
+   MCP passthrough route unset. Direct OIDC tokens cannot authenticate to the runtime.
+3. Verify `tools/list` and call `get_inventory_status` through the proxy with
+   a signed-in account. Check for incomplete scans before interpreting empty results.
+
+The tools reuse the overview snapshot without starting AWS calls. Resource lists
+default to 10 rows and return up to 25 per page. Follow `nextOffset` until null.
+Use exact resource keys for selections. Mark large selections incomplete when
+they exceed the host's 2,048-character selection limit.
+
+With MongoDB configured, accepted Webex sends append one record per message
+to `owner_notice_receipts` in the label database. Each includes the recipient,
+operator, acceptance time, message ID if supplied and resource keys. Message
+bodies and chat history stay out of storage. The lookup returns up to 50 recent
+receipts for resources in the requested page. Older notices may have only a
+shutdown marker. A receipt establishes API acceptance. Delivery, reads and
+conversation replies remain unknown. Dashboard decisions are tracked separately.
+A receipt write failure does not retry the message.
+
+Run `node --test mcp.test.mjs` from this directory after installing the locked
+dependencies at the repository root and in this directory.
+
 ## All resources
 
 - Configure both Resource Explorer settings to enable All resources. The app queries
@@ -269,8 +299,8 @@ tags. Missing, conflicting or unapproved repositories remain unknown. Review
 the question before sending. Standalone mode shows a question to copy.
 See [infrastructure source configuration](../../_lib/infrastructure-sources.md).
 
-**Ask AWS** opens the host assistant with the current tab, search, shutdown
-plan counts and selected resource as context. Hosts advertising both
+**Ask AWS** sends the active view, workspace filters, checked resources, scan time
+and open resource to the host assistant. Hosts advertising both
 `assistant` and `frameLauncher` let the dashboard provide the button in its
 header. Older hosts keep their floating button. Standalone mode has no host
 assistant.

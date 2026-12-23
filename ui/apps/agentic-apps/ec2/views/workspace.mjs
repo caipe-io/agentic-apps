@@ -730,7 +730,9 @@ export const workspaceView = {
         metric("account_balance_wallet", "Est. monthly cost", money(rows),
           unpriced ? unpriced + " without pricing" : accountCount + (accountCount === 1 ? " account" : " accounts")));
     }
+    let assistantFilters = {};
     function selection() {
+      ctx.assistantSelection?.(assistantFilters, rows.length, selected);
       const size = selected.size;
       el("all").checked = size > 0 && size === rows.length;
       el("all").indeterminate = size > 0 && size < rows.length;
@@ -1210,9 +1212,13 @@ export const workspaceView = {
       const notice = ctx.notice();
       const linked = notice && notice.id === search.value && !cards ? notice : null;
       const inventory = linked ? resources.filter((row) => row.type === "ec2-instance" && row.resourceId === linked.id) : resources;
-      const matches = lib.workspaceRows(inventory, { viewer, accounts, excludeNames, excludeKeys, excludeEks: eks.checked,
+      assistantFilters = {
         scope: scope.value, account: account.value, priority: priority.value, lifecycle: lifecycle.value, state: instanceState.value, board: cards,
-        launchWizard: wizard.value, team: team.value, ownerEmail: owner.value, query: search.value }, cards ? null : priorityCounts, lifecycleCounts);
+        launchWizard: wizard.value, team: team.value, ownerEmail: owner.value, query: search.value.trim(),
+        excludeNames, excludeKeys: [...excludeKeys.keys()], excludeEks: eks.checked,
+        resourceId: linked?.id,
+      };
+      const matches = lib.workspaceRows(inventory, { ...assistantFilters, viewer, accounts, excludeKeys }, cards ? null : priorityCounts, lifecycleCounts);
       const byState = lib.workspaceStateGroups(matches);
       rows = lib.sortWorkspaceRows(byState[instanceState.value], sort.value, direction.value);
       for (const { item, count, value } of stateButtons) {
