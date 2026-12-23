@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createAwsInventoryService } from "./sdk-inventory.mjs";
 import { createFleetScan } from "./fleet-scan.mjs";
 
 const configuration = { accounts: [{ profile: "dev", accountId: "111111111111" }, { profile: "prod", accountId: "222222222222" }], regions: ["us-east-1"], cacheTtlMs: 60_000 };
@@ -100,4 +101,85 @@ test("label tags refresh from AWS without a rescan, and a tag write updates one 
   assert.equal(prod.name, "api");
   assert.equal(warnings.length, 1);
   assert.equal(fleet.findResource({ profile: "dev", region: "us-east-1", accountId: "222222222222", resourceId: "i-00000000000000001" }), null);
+});
+
+function refreshFixture() {
+  const account = { profile: "primary", accountId: "111111111111" };
+  const config = { accounts: [account], regions: ["us-east-1"], cacheTtlMs: 8 * 60 * 60_000 };
+  const source = { reads: 0, state: "running", fail: false, time: now() };
+  const clientsForScope = () => ({
+    sts: { send: async () => ({ Account: account.accountId }) },
+    ec2: { send: async (command) => {
+      if (command.constructor.name !== "DescribeInstancesCommand") return {};
+      source.reads += 1;
+      if (source.fail) throw Object.assign(new Error("unavailable"), { name: "AccessDenied" });
+      return { Reservations: [{ OwnerId: account.accountId, Instances: [
+        { InstanceId: "i-0123456789abcdef0", InstanceType: "t3.small", State: { Name: source.state } },
+      ] }] };
+    } },
+    ssm: { send: async () => ({}) },
+    pricing: { send: async () => ({}) },
+    cloudwatch: { send: async () => ({}) },
+  });
+  const options = { clientsForScope, now: () => source.time };
+  const inventory = createAwsInventoryService(config, options);
+  const fleet = createFleetScan(config, { ...options, inventory });
+  return { source, inventory, fleet, ttl: config.cacheTtlMs };
+}
+
+test("force refresh bypasses warm inventory and coalesces behind a cached rescan", async () => {
+  const { source, fleet } = refreshFixture();
+  await fleet.scan();
+  source.state = "stopped";
+  await fleet.scan({ force: true });
+  assert.equal(fleet.snapshot().instances[0].state, "running");
+  assert.equal(source.reads, 1);
+  const cached = fleet.scan({ force: true });
+  const live = fleet.scan({ refreshInventory: true });
+  assert.equal(fleet.scan({ refreshInventory: true }), live);
+  assert.equal(fleet.scan(), live);
+  await cached;
+  assert.equal(fleet.snapshot().refreshing, true);
+  await live;
+  assert.equal(source.reads, 2);
+  assert.equal(fleet.snapshot().instances[0].state, "stopped");
+  assert.equal(fleet.snapshot().scanning, false);
+  assert.equal(fleet.snapshot().completedScopes, 1);
+  source.fail = true;
+  await fleet.scan({ refreshInventory: true });
+  assert.equal(fleet.snapshot().scopes[0].status, "stale");
+  assert.equal(fleet.snapshot().scopes[0].error, "AccessDenied");
+  assert.equal(fleet.snapshot().instances[0].state, "stopped");
+});
+
+test("scheduled scans read fresh AWS data every eight hours, independently of manual refresh", async () => {
+  const { source, inventory, fleet, ttl } = refreshFixture();
+  let run, delay, scheduled = Promise.withResolvers();
+  const stop = inventory.startBackgroundRefresh({
+    refresh: () => fleet.scan({ refreshInventory: true }),
+    setTimer: (fn, ms) => { run = fn; delay = ms; scheduled.resolve(); },
+    clearTimer: () => {},
+  });
+  await scheduled.promise;
+  assert.equal(delay, ttl);
+  assert.equal(source.reads, 1);
+  source.time += ttl / 2;
+  await fleet.scan({ refreshInventory: true });
+  assert.equal(Date.parse(inventory.cacheStatus().nextRefreshAt), now() + ttl);
+  source.time += ttl / 2;
+  source.state = "stopped";
+  scheduled = Promise.withResolvers();
+  run();
+  await scheduled.promise;
+  assert.equal(source.reads, 3);
+  assert.equal(fleet.snapshot().instances[0].state, "stopped");
+  assert.equal(delay, ttl);
+  source.fail = true;
+  scheduled = Promise.withResolvers();
+  run();
+  await scheduled.promise;
+  assert.equal(delay, 300_000);
+  assert.equal(fleet.snapshot().scopes[0].status, "stale");
+  stop();
+  assert.equal(inventory.cacheStatus().nextRefreshAt, null);
 });

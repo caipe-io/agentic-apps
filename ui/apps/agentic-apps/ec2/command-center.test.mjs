@@ -41,6 +41,9 @@ test("the landing page embeds escaped configuration and the shared clients", () 
   }
   assert.match(html, /caipe\.microfrontend\.initialize\.v1/);
   assert.match(html, /<option value="recheck-6m">Recheck in 6 months<\/option>/);
+  assert.match(html, /id="scan-status" role="status"/);
+  assert.match(html, /<button type="button"[^>]+id="rescan"[^>]*>.*Rescan/);
+  assert.match(html, /<button type="button"[^>]+id="force-refresh"[^>]*>Force refresh from AWS<\/button>/);
   // The serialized client must parse on its own.
   const script = html.slice(html.lastIndexOf("<script>(") + 8, html.lastIndexOf(");</script>") + 2);
   assert.doesNotThrow(() => new Function(script));
